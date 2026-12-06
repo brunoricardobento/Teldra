@@ -45,7 +45,7 @@ Os dados (sessão, tokens, chaves de encriptação, definições) ficam em `%LOC
 
 O Teldra é grátis e de código aberto. Se te dá jeito e quiseres ajudar a mantê-lo, podes contribuir em:
 
-- DONATIVOS_AQUI
+**[☕ ko-fi.com/teldra](https://ko-fi.com/teldra)** (cartão ou PayPal, sem precisares de conta)
 
 ## Licença
 

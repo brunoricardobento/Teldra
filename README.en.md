@@ -43,7 +43,7 @@ Your data (session, tokens, encryption keys, settings) is kept in `%LOCALAPPDATA
 
 Teldra is free and open source. If you find it useful and would like to help keep it going, you can chip in at:
 
-- DONATIONS_HERE
+**[☕ ko-fi.com/teldra](https://ko-fi.com/teldra)** (card or PayPal, no account needed)
 
 ## License
 
