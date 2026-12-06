@@ -1,0 +1,14 @@
+[Unit]
+Description=Teldra (cliente multi-nuvem Windows/Linux via WebDAV+FUSE)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__APP_DIR__
+ExecStart=/usr/bin/env node __APP_DIR__/server.js serve --porta 8388 --montar auto
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

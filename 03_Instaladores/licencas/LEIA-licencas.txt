@@ -1,0 +1,12 @@
+Licencas dos programas que o Teldra traz consigo
+
+- Teldra: MIT (LICENSE-teldra.txt).
+- Node.js: MIT e outras licencas livres dos seus componentes (LICENSE-node.txt).
+- rclone: MIT (LICENSE-rclone.txt). Codigo-fonte: https://github.com/rclone/rclone
+- WinFsp (so no Windows): GPLv3 com uma excecao para software livre (LICENSE-winfsp.txt).
+  O instalador winfsp.msi e distribuido sem alteracoes.
+  Codigo-fonte: https://github.com/winfsp/winfsp
+- FFmpeg (ffmpeg e ffprobe, com as suas bibliotecas): GPL versao 3 (LICENSE-ffmpeg.txt).
+  Vai como programa a parte, sem alteracoes, a partir dos builds de https://github.com/BtbN/FFmpeg-Builds
+  Codigo-fonte: https://ffmpeg.org/download.html e https://github.com/BtbN/FFmpeg-Builds
+- Pacotes npm em node_modules: cada um traz a sua licenca na propria pasta.

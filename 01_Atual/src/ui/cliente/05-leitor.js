@@ -1,0 +1,866 @@
+// ==================== PLAYER COMPLETO + MINI-PLAYER + LEGENDAS ====================
+async function openItem(idx) {
+  const it = state.items[idx];
+  if (!it) return;
+  if (it.type === 'dir') return go(it.vpath || it.path);
+  if (videoSoNoSistema(it)) return abrirNoSistema(it.path, { media: true }); // o painel não lê (ex.: .rmvb): VLC
+  const acao = acaoAbrirPredefinida(it);
+  if (acao === 'sistema') return abrirNoSistema(it.path, { media: it.category === 'audio' || it.category === 'video' });
+  if (acao === 'browser') return openInBrowser(idx);
+  openInternalWindow(idx);
+}
+
+/** Vídeos que nenhum navegador lê (RealMedia): são vídeo na lista, mas abrem sempre no VLC / programa do sistema. */
+function videoSoNoSistema(it) { return !!it && it.type === 'file' && /\.(rmvb|rm)$/i.test(it.name || it.path || ''); }
+
+async function startMediaPlayer(item) {
+  if (videoSoNoSistema(item)) return abrirNoSistema(item.path, { media: true });
+  // Leitor de música minimizado: outra música do painel toca nele e fica minimizado (pedido do Bruno, 06/12)
+  if (item.category === 'audio' && player.kind === 'audio' && player.minimized) {
+    const lista = state.items.filter(x => x.type === 'file' && x.category === 'audio');
+    player.playlist = lista.length ? lista : [item];
+    player.index = Math.max(0, player.playlist.findIndex(x => x.path === item.path));
+    updateRepeatShuffleBtns();
+    return loadCurrentMedia();
+  }
+  const dock = document.getElementById('videoMiniDock');
+  if (dock && dock.firstChild) {
+    const oldV = dock.querySelector('video');
+    if (oldV) { oldV.pause(); oldV.removeAttribute('src'); oldV.load?.(); }
+    clearVideoTracks();
+    dock.classList.remove('show');
+    dock.innerHTML = '';
+  }
+  const kind = item.category;
+  const list = state.items.filter(x => x.type === 'file' && x.category === kind && !videoSoNoSistema(x)); // a lista do leitor salta os .rmvb
+  player.kind = kind;
+  player.playlist = list.length ? list : [item];
+  player.index = Math.max(0, player.playlist.findIndex(x => x.path === item.path));
+  player.minimized = false;
+  player.ccOpen = false;
+  player.vidCtxOpen = false;
+  player.activeSubPath = '';
+  const bg = document.getElementById('bgAudio');
+  if (kind === 'video') bg.pause();
+  document.getElementById('miniPlayer').classList.remove('show');
+  document.getElementById('content').classList.remove('has-mini');
+  renderPlayerModal();
+  await loadCurrentMedia();
+}
+
+function renderPlayerModal() {
+  const it = player.playlist[player.index];
+  if (!it) return;
+  const url = encPath(it.path);
+  document.getElementById('pvTitle').textContent = it.name + ' (' + (player.index + 1) + '/' + player.playlist.length + ')';
+  document.getElementById('pvMinBtn').style.display = player.kind === 'audio' ? '' : 'none';
+  document.getElementById('pvMaxBtn').style.display = player.kind === 'audio' ? '' : 'none';
+  document.getElementById('pvSistema').style.display = '';
+  const dl = document.getElementById('pvDownload');
+  dl.href = url + '?download=1'; dl.setAttribute('download', it.name);
+
+  const sizePresets = [[2,'Pequeno'],[2.75,'Médio'],[3.5,'Grande'],[4.5,'Extra']];
+  const ccPopHtml = player.kind === 'video'
+    ? '<div class="cc-pop" id="ccPopover" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" oncontextmenu="event.stopPropagation()">'
+      + '<div class="cc-row"><span class="cc-lbl">Legenda:</span>'
+      + '<select class="vid-ov-sel" id="subSelect" style="flex:1;max-width:none" onchange="rememberSubChoice(this.value);selectSubtitle(this.value)"><option value="">Desligadas</option></select>'
+      + '<button class="vid-ov-btn" onclick="document.getElementById(\'localSubPick\').click()" title="Carregar ficheiro de legendas do PC">📂 PC</button>'
+      + '<input id="localSubPick" type="file" accept=".srt,.vtt,.ass,.ssa,.sub,.sbv" hidden onchange="loadLocalSubtitle(this.files[0])"></div>'
+      + '<div class="cc-row"><span class="cc-lbl">Tamanho:</span>'
+      + sizePresets.map(([rem, nm]) => '<button class="vid-ov-btn ' + (Math.abs(player.subSizeRem - rem) < 0.05 ? 'on' : '') + '" data-ss="' + rem + '" onclick="setSubSizePreset(' + rem + ')">' + nm + '</button>').join('')
+      + '</div>'
+      + '<div class="cc-row"><span class="cc-lbl"></span>'
+      + '<button class="vid-ov-btn" onclick="stepSubSize(-0.25)" title="Diminuir">A-</button>'
+      + '<span class="cc-val" id="subSizeLbl">' + player.subSizeRem + 'rem</span>'
+      + '<button class="vid-ov-btn" onclick="stepSubSize(0.25)" title="Aumentar">A+</button></div>'
+      + '<div class="cc-row"><span class="cc-lbl">Posição:</span>'
+      + '<button class="vid-ov-btn" onclick="stepSubLine(-5)" title="Subir legenda">↑</button>'
+      + '<input class="cc-num" id="subLineInp" type="number" min="12" max="94" step="1" value="' + player.subLine + '" title="Altura da legenda em % a partir do topo (12 a 94)" onchange="setSubLine(this.value)" onkeydown="event.stopPropagation();if(event.key===\'Enter\')this.blur()"><span class="cc-unit">%</span>'
+      + '<button class="vid-ov-btn" onclick="stepSubLine(5)" title="Descer legenda">↓</button>'
+      + '<span class="cc-hint">12 = topo, 94 = fundo</span></div>'
+      + '<div class="cc-row"><span class="cc-lbl">Atraso:</span>'
+      + '<button class="vid-ov-btn" onclick="shiftSubOffset(-0.5)" title="Legenda mais cedo">-0.5s</button>'
+      + '<input class="cc-num" id="subOffInp" type="number" step="0.1" value="' + player.subOffset.toFixed(1) + '" title="Atraso da legenda em segundos (negativo = mais cedo)" onchange="setSubOffset(this.value)" onkeydown="event.stopPropagation();if(event.key===\'Enter\')this.blur()"><span class="cc-unit">s</span>'
+      + '<button class="vid-ov-btn" onclick="shiftSubOffset(0.5)" title="Legenda mais tarde">+0.5s</button>'
+      + '<button class="vid-ov-btn" onclick="resetSubOffset()" title="Repor atraso a 0.0s">↺</button></div>'
+      + '<div class="cc-row"><span class="cc-lbl">Cor:</span>'
+      + [['#ffffff','Branco'],['#facc15','Amarelo'],['#38bdf8','Ciano'],['#4ade80','Verde']].map(([c,t]) => '<button class="cc-sw ' + (player.subColor === c ? 'active' : '') + '" data-sc="' + c + '" style="background:' + c + '" title="Cor: ' + t + '" onclick="setSubColor(\'' + c + '\')"></button>').join('')
+      + '</div><div class="cc-row"><span class="cc-lbl">Fundo:</span>'
+      + [['rgba(0,0,0,.78)','Escuro','rgba(0,0,0,.85)','E'],['#000000','Preto','#000','P'],['rgba(0,0,0,.4)','Suave','rgba(15,23,42,.55)','S'],['transparent','Sem fundo','repeating-linear-gradient(45deg,#334155,#334155 4px,#1e293b 4px,#1e293b 8px)','∅']].map(([bg,t,vis,ch]) => '<button class="cc-sw ' + (player.subBg === bg ? 'active' : '') + '" data-sb="' + bg + '" style="background:' + vis + ';color:#fff" title="Fundo: ' + t + '" onclick="setSubBg(\'' + bg + '\')">' + ch + '</button>').join('')
+      + '</div>'
+      + '<div class="cc-row cc-foot"><span class="cc-hint">As escolhas ficam guardadas para a próxima vez.</span><button class="vid-ov-btn" onclick="resetSubPrefs()" title="Repor tamanho, posição, atraso, cor e fundo">Repor tudo</button></div>'
+      + '</div>'
+    : '';
+
+  const stageHtml = player.kind === 'video'
+    ? '<div class="player-stage show-ov" id="videoStage" onmousemove="pingVideoOverlay()" onpointermove="pingVideoOverlay()" oncontextmenu="openVideoCtx(event)">'
+      + '<video id="vidEl" playsinline crossorigin="anonymous" controlsList="nodownload"></video>'
+      + '<div class="vid-hit" onclick="onVideoClick()" ondblclick="onVideoDblClick()" oncontextmenu="openVideoCtx(event)"></div>'
+      + '<button class="vid-win-pp" id="winPlayBtn" onclick="event.stopPropagation();playerTogglePlay()" onmousemove="pingVideoOverlay()" title="Play/Pause (Espaço)">▶</button>'
+      + '<div class="vid-ov-hud" id="vidHud"></div>'
+      + ccPopHtml
+      + '<div class="vid-ctx" id="vidCtxMenu" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" oncontextmenu="event.preventDefault();event.stopPropagation()"></div>'
+      + '<div class="vid-overlay" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" onmousemove="pingVideoOverlay()">'
+      + '<div class="p-seek"><span id="ovCur">0:00</span><input type="range" id="ovSeek" min="0" max="1000" value="0" oninput="playerSeekInput(this.value)"><span id="ovDur">0:00</span></div>'
+      + '<div class="vid-ov-row"><div class="p-btns">'
+      + '<button class="vid-ov-btn" onclick="playerPrev()" title="Anterior (P)">⏮ Anterior</button>'
+      + '<button class="vid-ov-btn" id="ovPlayBtn" onclick="playerTogglePlay()" title="Play/Pause (Espaço)">▶ Play</button>'
+      + '<button class="vid-ov-btn stop-red" onclick="playerStopVideo()" title="Parar e fechar o leitor">⏹ Stop</button>'
+      + '<button class="vid-ov-btn" onclick="playerNext()" title="Seguinte (N)">Seguinte ⏭</button>'
+      + '</div><div class="p-btns">'
+      + '<button class="vid-ov-btn" id="ovMuteBtn" onclick="playerToggleMute()" title="Silenciar (M)">🔊</button>'
+      + '<input type="range" id="ovVol" min="0" max="1" step="0.05" value="1" style="width:76px;accent-color:var(--accent)" oninput="playerSetVol(this.value)">'
+      + '<select class="vid-ov-sel" id="ovSpeed" onchange="playerSetSpeed(this.value)" title="Velocidade"><option value="0.75">0.75x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select>'
+      + '<button class="vid-ov-btn" id="btnCcOvToggle" onclick="toggleCcMenu(event)" title="Legendas (CC)">💬 CC</button>'
+      + '<button class="vid-ov-btn" onclick="playerPiP()" title="Picture-in-Picture (liberta o painel)">⧉ PiP</button>'
+      + '<button class="vid-ov-btn" onclick="playerFullscreen()" title="Ecrã inteiro (F / duplo clique)">⛶</button>'
+      + '</div></div></div></div>'
+    : '<div class="player-stage"><div class="audio-art"><div class="audio-disc">🎵</div><div style="font-size:17px;font-weight:600" id="audName">' + esc(it.name) + '</div><div style="font-size:12px;color:var(--muted)" id="audMeta">' + fmtBytes(it.size) + ' · Faixa ' + (player.index + 1) + ' de ' + player.playlist.length + '</div></div></div>';
+
+  const controlsHtml = '<div class="p-controls">'
+    + '<div class="p-seek"><span id="pCur">0:00</span><input type="range" id="pSeek" min="0" max="1000" value="0" oninput="playerSeekInput(this.value)"><span id="pDur">0:00</span></div>'
+    + '<div class="p-row"><div class="p-btns">'
+    + '<button class="p-btn" onclick="playerPrev()" title="Anterior (P)">⏮ Anterior</button>'
+    + '<button class="p-btn play" id="pPlayBtn" onclick="playerTogglePlay()" title="Play/Pause (Espaço)">▶ Play</button>'
+    + '<button class="p-btn stop-red" onclick="playerStopVideo()" title="Parar e fechar o leitor">⏹ Stop</button>'
+    + '<button class="p-btn" onclick="playerNext()" title="Seguinte (N)">Seguinte ⏭</button>'
+    + '<button class="p-btn ' + (player.repeat !== 'off' ? 'on' : '') + '" id="pRepeatBtn" onclick="playerCycleRepeat()" title="Repetir"></button>'
+    + '<button class="p-btn ' + (player.shuffle ? 'on' : '') + '" id="pShuffleBtn" onclick="playerToggleShuffle()" title="Aleatório">🔀</button>'
+    + '</div><div class="p-btns">'
+    + '<button class="p-btn" id="pMuteBtn" onclick="playerToggleMute()" title="Silenciar (M)">🔊</button>'
+    + '<input type="range" id="pVol" min="0" max="1" step="0.05" value="1" style="width:76px;accent-color:var(--accent)" oninput="playerSetVol(this.value)">'
+    + '<select class="sel" id="pSpeed" onchange="playerSetSpeed(this.value)"><option value="0.75">0.75x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select>'
+    + (player.playlist.length > 1 ? '<button class="p-btn" onclick="togglePlaylist()">📃 Lista (' + player.playlist.length + ')</button>' : '')
+    + (player.kind === 'video' ? '<button class="p-btn" id="btnCcToggle" onclick="toggleCcMenu(event)" title="Legendas (CC)">💬 CC</button>' : '')
+    + (player.kind === 'video' ? '<button class="p-btn" onclick="playerPiP()" title="Picture-in-Picture (liberta o painel)">⧉ PiP</button>' : '')
+    + (player.kind === 'video' ? '<button class="p-btn" onclick="playerFullscreen()" title="Ecrã inteiro (F)">⛶</button>' : '')
+    + '</div></div></div>';
+
+  const plHtml = '<div class="playlist-box" id="plBox">'
+    + player.playlist.map((x, i) => '<div class="pl-item ' + (i === player.index ? 'now' : '') + '" onclick="playerJump(' + i + ')"><span>' + (i + 1) + '. ' + esc(x.name) + '</span><span style="color:var(--muted)">' + fmtBytes(x.size) + '</span></div>').join('')
+    + '</div>';
+
+  document.getElementById('pvBody').innerHTML = stageHtml + controlsHtml + plHtml;
+  player.ccOpen = false;
+  player.vidCtxOpen = false;
+  for (const sid of ['pSpeed', 'ovSpeed']) { const sx = document.getElementById(sid); if (sx) sx.value = String(player.speed || 1); }
+  if (player.kind === 'video') pingVideoOverlay();
+  document.getElementById('previewModal').classList.add('show');
+  updateRepeatShuffleBtns();
+}
+
+async function loadCurrentMedia() {
+  const it = player.playlist[player.index];
+  if (!it) return;
+  const url = encPath(it.path);
+  const el = player.kind === 'video' ? document.getElementById('vidEl') : document.getElementById('bgAudio');
+  player.el = el;
+  if (document.getElementById('pvTitle')) document.getElementById('pvTitle').textContent = it.name + ' (' + (player.index + 1) + '/' + player.playlist.length + ')';
+  if (document.getElementById('audName')) document.getElementById('audName').textContent = it.name;
+  if (document.getElementById('audMeta')) document.getElementById('audMeta').textContent = fmtBytes(it.size) + ' · Faixa ' + (player.index + 1) + ' de ' + player.playlist.length;
+  if (document.getElementById('mpTitle')) document.getElementById('mpTitle').textContent = (player.kind === 'video' ? '🎬 ' : '🎵 ') + it.name;
+  const dl = document.getElementById('pvDownload');
+  if (dl) { dl.href = url + '?download=1'; dl.setAttribute('download', it.name); }
+  document.querySelectorAll('#plBox .pl-item').forEach((row, i) => row.classList.toggle('now', i === player.index));
+
+  player.compat = null;
+  if (el.src !== location.origin + url) el.src = url;
+  el.playbackRate = player.speed;
+  bindMediaEvents(el);
+  el.play().catch(() => {});
+  if (player.kind === 'video') videoCompatMedir(el, it); // direto: vê se a imagem acompanha o som
+  if (player.kind === 'video') videoCompatIniciar(it, el);
+  if (player.kind === 'video') await discoverSubtitles(it.path);
+}
+
+function bindMediaEvents(el) {
+  if (el._tddBound) return;
+  el._tddBound = true;
+  const syncUi = () => {
+    const cur = el.id === 'vidEl' ? videoCompatTempo(el) : (el.currentTime || 0);
+    const dur = el.id === 'vidEl' ? videoCompatDuracao(el) : (el.duration || 0);
+    const ratio = dur > 0 ? Math.round((cur / dur) * 1000) : 0;
+    const playing = !el.paused && !el.ended;
+    const set = (id, v) => { const x = document.getElementById(id); if (x) x.textContent = v; };
+    const setVal = (id, v) => { const x = document.getElementById(id); if (x) x.value = v; };
+    set('pCur', fmtTime(cur)); set('pDur', fmtTime(dur)); setVal('pSeek', ratio);
+    set('ovCur', fmtTime(cur)); set('ovDur', fmtTime(dur)); setVal('ovSeek', ratio);
+    set('mpCur', fmtTime(cur)); set('mpDur', fmtTime(dur)); setVal('mpSeek', ratio);
+    set('pPlayBtn', playing ? '⏸ Pause' : '▶ Play');
+    set('ovPlayBtn', playing ? '⏸ Pause' : '▶ Play');
+    set('winPlayBtn', playing ? '⏸' : '▶');
+    set('mpPlayBtn', playing ? '⏸' : '▶');
+    const muteIco = el.muted || el.volume === 0 ? '🔇' : '🔊';
+    set('pMuteBtn', muteIco);
+    set('ovMuteBtn', muteIco);
+    setVal('pVol', el.muted ? 0 : el.volume);
+    setVal('ovVol', el.muted ? 0 : el.volume);
+  };
+  ['timeupdate','loadedmetadata','play','pause','volumechange'].forEach(ev => el.addEventListener(ev, syncUi));
+  if (el.tagName === 'VIDEO') {
+    el.addEventListener('enterpictureinpicture', () => {
+      if (player.kind !== 'video') return;
+      player.minimized = true;
+      if (player.ccOpen) toggleCcMenu(null, false);
+      closeVideoCtx();
+      document.getElementById('previewModal').classList.remove('show');
+      const st = document.getElementById('videoStage');
+      const dock = document.getElementById('videoMiniDock');
+      if (st && dock) {
+        dock.innerHTML = '';
+        dock.appendChild(st);
+        dock.classList.remove('show');
+        dock.classList.add('vid-pip-host');
+      }
+      document.getElementById('miniPlayer').classList.add('show');
+      document.getElementById('content').classList.add('has-mini');
+      updateRepeatShuffleBtns();
+    });
+    el.addEventListener('leavepictureinpicture', () => {
+      if (player.kind === 'video' && player.minimized) restoreMediaModal();
+    });
+  }
+  el.addEventListener('error', () => { videoCompatErro(el); });
+  el.addEventListener('seeked', () => {
+    if (player.activeSubPath && player.activeSubPath.startsWith('embedded:')) {
+      ensureEmbeddedSubForTime(el.currentTime || 0);
+    }
+  });
+  el.addEventListener('ended', () => {
+    if (player.repeat === 'one') { el.currentTime = 0; el.play().catch(() => {}); }
+    else playerNext(true);
+  });
+}
+
+let _vidClickTimer = null, _ovHideTimer = null, _hudHideTimer = null;
+function onPreviewBackdropClick(ev) {
+  if (ev.target !== ev.currentTarget) return;
+  if (player.kind === 'video' || player.kind === 'audio') {
+    if (player.ccOpen) toggleCcMenu(null, false);
+    if (player.vidCtxOpen) closeVideoCtx();
+    return;
+  }
+  closePreview();
+}
+function onVideoClick() {
+  if (player.vidCtxOpen) { closeVideoCtx(); return; }
+  if (player.ccOpen) { toggleCcMenu(null, false); return; }
+  pingVideoOverlay();
+  clearTimeout(_vidClickTimer);
+  _vidClickTimer = setTimeout(() => { playerTogglePlay(); }, 220);
+}
+function onVideoDblClick() {
+  clearTimeout(_vidClickTimer);
+  if (player.ccOpen) toggleCcMenu(null, false);
+  closeVideoCtx();
+  if (player.minimized) { restoreMediaModal(); return; }
+  playerFullscreen();
+}
+function pingVideoOverlay() {
+  const st = document.getElementById('videoStage');
+  if (!st) return;
+  st.classList.add('show-ov');
+  clearTimeout(_ovHideTimer);
+  if (!player.ccOpen && !player.vidCtxOpen) {
+    _ovHideTimer = setTimeout(() => {
+      if (!player.ccOpen && !player.vidCtxOpen) st.classList.remove('show-ov');
+    }, 5000);
+  }
+}
+function toggleCcMenu(ev, force) {
+  if (ev && ev.stopPropagation) ev.stopPropagation();
+  closeVideoCtx();
+  const pop = document.getElementById('ccPopover');
+  if (!pop) return;
+  const next = typeof force === 'boolean' ? force : !player.ccOpen;
+  player.ccOpen = next;
+  pop.classList.toggle('show', next);
+  for (const id of ['btnCcToggle', 'btnCcOvToggle']) {
+    const b = document.getElementById(id);
+    if (b) b.classList.toggle('on', next);
+  }
+  pingVideoOverlay();
+}
+function closeVideoCtx() {
+  player.vidCtxOpen = false;
+  const m = document.getElementById('vidCtxMenu');
+  if (m) m.classList.remove('show');
+}
+function openVideoCtx(ev) {
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (player.minimized) return;
+  if (player.ccOpen) toggleCcMenu(null, false);
+  const st = document.getElementById('videoStage');
+  const m = document.getElementById('vidCtxMenu');
+  if (!st || !m) return;
+  const tracks = player.audioTracks || [];
+  let html = '<div class="vid-ctx-hd">🔊 Faixa de Áudio</div>';
+  html += '<button class="dd-item" onclick="closeVideoCtx();selectAudioTrack(\'\')"><span>' + (player.activeAudio === '' ? '✓' : '&nbsp;') + '</span><span>Original (direto)</span></button>';
+  for (const a of tracks) {
+    const on = String(player.activeAudio) === String(a.audioIndex);
+    html += '<button class="dd-item" onclick="closeVideoCtx();selectAudioTrack(\'' + a.audioIndex + '\')"><span>' + (on ? '✓' : '&nbsp;') + '</span><span>' + (a.default ? '★ ' : '') + esc(a.label) + '</span></button>';
+  }
+  if (!tracks.length) {
+    html += '<div style="padding:4px 8px;font-size:11.5px;color:var(--muted)">Sem faixas alternativas detetadas</div>';
+  }
+  const activeSubLbl = player.activeSubPath
+    ? (player.activeSubPath.startsWith('embedded:')
+      ? ((player.embeddedSubs || []).find(e => ('embedded:' + e.subIndex) === player.activeSubPath)?.label || 'Embutida')
+      : player.activeSubPath.split('/').pop())
+    : 'Desligadas';
+  html += '<div class="ctx-sep"></div>';
+  html += '<button class="dd-item" onclick="closeVideoCtx();toggleCcMenu(event,true)"><span>💬</span><span><b>Legendas (CC)</b> · ' + esc(activeSubLbl) + '</span></button>';
+  html += '<div class="ctx-sep"></div>';
+  html += '<button class="dd-item" onclick="closeVideoCtx();abrirAtualNoSistema()"><span>↗</span><span>Abrir no programa do sistema</span></button>';
+  m.innerHTML = html;
+  m.classList.add('show');
+  player.vidCtxOpen = true;
+  const rect = st.getBoundingClientRect();
+  const mw = m.offsetWidth || 240, mh = m.offsetHeight || 160;
+  const left = Math.max(8, Math.min(ev.clientX - rect.left, Math.max(8, rect.width - mw - 8)));
+  const top = Math.max(8, Math.min(ev.clientY - rect.top, Math.max(8, rect.height - mh - 8)));
+  m.style.left = left + 'px';
+  m.style.top = top + 'px';
+  pingVideoOverlay();
+}
+if (!window._tddFsListeners) {
+  window._tddFsListeners = true;
+  ['mousemove', 'pointermove'].forEach(ev => {
+    document.addEventListener(ev, () => {
+      const st = document.getElementById('videoStage');
+      if (!st) return;
+      const fs = document.fullscreenElement || document.webkitFullscreenElement;
+      if (fs === st) pingVideoOverlay();
+    }, { passive: true });
+  });
+  ['fullscreenchange', 'webkitfullscreenchange'].forEach(ev => {
+    document.addEventListener(ev, () => { pingVideoOverlay(); });
+  });
+}
+function showVideoHud(txt) {
+  const h = document.getElementById('vidHud');
+  if (!h) return;
+  h.textContent = txt;
+  h.classList.add('show');
+  clearTimeout(_hudHideTimer);
+  _hudHideTimer = setTimeout(() => h.classList.remove('show'), 1100);
+}
+function playerTogglePlay() { if (player.el) { if (player.el.paused) { player.el.play().catch(() => {}); showVideoHud('▶ Play'); } else { player.el.pause(); showVideoHud('⏸ Pause'); } } }
+// O Stop para e fecha o leitor, tal como o ✕ (pedido do Bruno, 05/12).
+function playerStopVideo() { closePreview(); }
+function playerSkip(delta) { if (player.compat && player.el && player.el.id === 'vidEl') { videoCompatSaltar(videoCompatTempo(player.el) + delta); showVideoHud((delta > 0 ? '+' : '') + delta + 's'); return; } if (player.el) { player.el.currentTime = Math.max(0, Math.min(player.el.duration || 0, (player.el.currentTime || 0) + delta)); showVideoHud((delta > 0 ? '+' : '') + delta + 's'); } }
+function playerSeekInput(val) { if (player.compat && player.el && player.el.id === 'vidEl') { videoCompatSaltar((Number(val) / 1000) * videoCompatDuracao(player.el)); return; } if (player.el && player.el.duration) player.el.currentTime = (Number(val) / 1000) * player.el.duration; }
+function playerSetVol(v) { if (player.el) { player.el.volume = Math.max(0, Math.min(1, Number(v))); player.el.muted = false; showVideoHud('🔊 ' + Math.round(player.el.volume * 100) + '%'); } }
+function playerStepVol(delta) { if (player.el) { const nv = Math.max(0, Math.min(1, (player.el.muted ? 0 : player.el.volume) + delta)); player.el.volume = nv; player.el.muted = nv === 0; showVideoHud((nv === 0 ? '🔇 ' : '🔊 ') + Math.round(nv * 100) + '%'); } }
+function playerToggleMute() { if (player.el) { player.el.muted = !player.el.muted; showVideoHud(player.el.muted ? '🔇 Mudo' : ('🔊 ' + Math.round(player.el.volume * 100) + '%')); } }
+function playerSetSpeed(v) {
+  player.speed = Number(v);
+  if (player.el) player.el.playbackRate = player.speed;
+  for (const sid of ['pSpeed', 'ovSpeed']) { const sx = document.getElementById(sid); if (sx) sx.value = String(player.speed); }
+}
+function playerFullscreen() {
+  const st = document.getElementById('videoStage');
+  if (!st) return;
+  if (document.fullscreenElement) document.exitFullscreen(); else st.requestFullscreen?.();
+}
+function playerJump(i) { if (i >= 0 && i < player.playlist.length) { player.index = i; loadCurrentMedia(); } }
+function playerPrev() {
+  if (!player.playlist.length) return;
+  if (player.el && player.el.currentTime > 4) { player.el.currentTime = 0; return; }
+  player.index = (player.shuffle && player.playlist.length > 1)
+    ? Math.floor(Math.random() * player.playlist.length)
+    : (player.index - 1 + player.playlist.length) % player.playlist.length;
+  loadCurrentMedia();
+}
+function playerNext(fromEnded = false) {
+  if (!player.playlist.length) return;
+  if (player.shuffle && player.playlist.length > 1) {
+    let nxt = player.index;
+    while (nxt === player.index) nxt = Math.floor(Math.random() * player.playlist.length);
+    player.index = nxt;
+    return loadCurrentMedia();
+  }
+  if (player.index + 1 < player.playlist.length) { player.index++; return loadCurrentMedia(); }
+  if (player.repeat === 'all' || !fromEnded) { player.index = 0; return loadCurrentMedia(); }
+}
+function playerCycleRepeat() {
+  player.repeat = player.repeat === 'off' ? 'all' : (player.repeat === 'all' ? 'one' : 'off');
+  localStorage.setItem('tdd_repeat', player.repeat);
+  updateRepeatShuffleBtns();
+  toast(player.repeat === 'off' ? 'Repetição desligada' : (player.repeat === 'all' ? 'Repetir lista inteira' : 'Repetir faixa atual'));
+}
+function playerToggleShuffle() {
+  player.shuffle = !player.shuffle;
+  localStorage.setItem('tdd_shuffle', player.shuffle ? '1' : '0');
+  updateRepeatShuffleBtns();
+  toast(player.shuffle ? 'Modo aleatório ligado' : 'Modo aleatório desligado');
+}
+function updateRepeatShuffleBtns() {
+  const lbl = player.repeat === 'one' ? '🔂 1' : (player.repeat === 'all' ? '🔁 Lista' : '🔁');
+  for (const id of ['pRepeatBtn', 'mpRepeatBtn']) { const b = document.getElementById(id); if (b) { b.textContent = lbl; b.classList.toggle('on', player.repeat !== 'off'); } }
+  for (const id of ['pShuffleBtn', 'mpShuffleBtn']) { const b = document.getElementById(id); if (b) b.classList.toggle('on', player.shuffle); }
+}
+function togglePlaylist() { document.getElementById('plBox')?.classList.toggle('show'); }
+
+function minimizeMediaModal() {
+  if (player.kind !== 'audio' && player.kind !== 'video') return;
+  if (player.ccOpen) toggleCcMenu(null, false);
+  closeVideoCtx();
+  const fs = document.fullscreenElement || document.webkitFullscreenElement;
+  if (fs) { try { (document.exitFullscreen || document.webkitExitFullscreen)?.call(document); } catch {} }
+  player.minimized = true;
+  document.getElementById('previewModal').classList.remove('show');
+  if (player.kind === 'video') {
+    const st = document.getElementById('videoStage');
+    const dock = document.getElementById('videoMiniDock');
+    if (st && dock) {
+      dock.innerHTML = '';
+      dock.appendChild(st);
+      dock.classList.add('show');
+    }
+  } else {
+    document.getElementById('pvBody').innerHTML = '';
+  }
+  document.getElementById('miniPlayer').classList.add('show');
+  document.getElementById('content').classList.add('has-mini');
+  updateRepeatShuffleBtns();
+}
+function restoreMediaModal() {
+  if (player.kind !== 'audio' && player.kind !== 'video') return;
+  player.minimized = false;
+  document.getElementById('miniPlayer').classList.remove('show');
+  document.getElementById('content').classList.remove('has-mini');
+  if (player.kind === 'video') {
+    if (document.pictureInPictureElement) { try { document.exitPictureInPicture?.().catch(() => {}); } catch {} }
+    const dock = document.getElementById('videoMiniDock');
+    const st = dock ? dock.querySelector('#videoStage') : null;
+    const body = document.getElementById('pvBody');
+    if (st && body) {
+      body.prepend(st);
+      dock.classList.remove('show');
+      dock.classList.remove('vid-pip-host');
+      document.getElementById('previewModal').classList.add('show');
+    } else {
+      renderPlayerModal();
+    }
+  } else {
+    renderPlayerModal();
+  }
+  if (player.el) player.el.dispatchEvent(new Event('timeupdate'));
+}
+function stopPlayer() {
+  if (typeof videoCompatPararMedicao === 'function') videoCompatPararMedicao();
+  if (player.ccOpen) toggleCcMenu(null, false);
+  closeVideoCtx();
+  if (document.pictureInPictureElement) { try { document.exitPictureInPicture?.().catch(() => {}); } catch {} }
+  const fs = document.fullscreenElement || document.webkitFullscreenElement;
+  if (fs) { try { (document.exitFullscreen || document.webkitExitFullscreen)?.call(document); } catch {} }
+  const dock = document.getElementById('videoMiniDock');
+  if (dock) {
+    const v = dock.querySelector('video');
+    if (v) { v.pause(); v.removeAttribute('src'); v.load?.(); }
+    dock.classList.remove('show');
+    dock.classList.remove('vid-pip-host');
+    dock.innerHTML = '';
+  }
+  if (player.el) { player.el.pause(); player.el.removeAttribute('src'); player.el.load?.(); }
+  clearVideoTracks();
+  document.getElementById('miniPlayer').classList.remove('show');
+  document.getElementById('content').classList.remove('has-mini');
+  document.getElementById('previewModal').classList.remove('show');
+  document.getElementById('pvBody').innerHTML = '';
+  player.minimized = false;
+  player.kind = null;
+}
+
+async function discoverSubtitles(videoPath) {
+  const sel = document.getElementById('subSelect');
+  if (!sel) return;
+  player.currentVideoPath = videoPath;
+  player.activeAudio = '';
+  sel.innerHTML = '<option value="">A detetar faixas...</option>';
+  try {
+    const r = await api('/_api/subtitles?video=' + encodeURIComponent(videoPath));
+    player.videoSizeBytes = Number(r.size || 0);
+    player.subtitles = r.subtitles || [];
+    player.embeddedSubs = r.embedded || [];
+    player.audioTracks = r.audioTracks || [];
+
+    let html = '<option value="">Desligadas</option>';
+    if (player.embeddedSubs.length) {
+      html += '<optgroup label="🎬 Embutidas no vídeo">'
+        + player.embeddedSubs.map(e => '<option value="embedded:' + e.subIndex + '"' + (e.isBitmap ? ' disabled' : '') + '>' + (e.default ? '★ ' : '') + esc(e.label) + '</option>').join('')
+        + '</optgroup>';
+    }
+    if (player.subtitles.length) {
+      html += '<optgroup label="📄 Ficheiros externos">'
+        + player.subtitles.map(s => '<option value="' + esc(s.path) + '">' + (s.match ? '★ ' : '') + esc(s.name) + '</option>').join('')
+        + '</optgroup>';
+    }
+    sel.innerHTML = html;
+    const pref = subChoicePref();
+    const prefEmb = pref.startsWith('emb:') ? player.embeddedSubs.find(e => !e.isBitmap && e.label === pref.slice(4)) : null;
+    const autoExt = player.subtitles.find(s => s.match && s.ext !== '.idx');
+    if (pref === 'off') {
+      sel.value = '';
+    } else if (prefEmb) {
+      sel.value = 'embedded:' + prefEmb.subIndex;
+      await selectSubtitle(sel.value);
+    } else if (autoExt) {
+      sel.value = autoExt.path;
+      await selectSubtitle(autoExt.path);
+    } else if (player.embeddedSubs.length || player.audioTracks.length) {
+      toast('Detetadas ' + player.embeddedSubs.length + ' legenda(s) e ' + player.audioTracks.length + ' faixa(s) de áudio (botão direito no vídeo para Áudio/CC)', 4200);
+    }
+  } catch (e) {
+    sel.innerHTML = '<option value="">Desligadas</option>';
+    console.error(e);
+  }
+}
+
+function selectAudioTrack(val) {
+  const v = document.getElementById('vidEl');
+  if (!v || !player.currentVideoPath) return;
+  const cur = v.currentTime || 0;
+  const wasPaused = v.paused;
+  player.activeAudio = val;
+  if (player.compat) {
+    videoCompatAplicar({ tipo: player.compat.tipo, fmt: player.compat.fmt, v: player.compat.v, a: player.compat.a === 'none' ? 'none' : (player.compat.fmt === 'webm' ? 'opus' : 'aac') }, videoCompatTempo(v), !wasPaused, val === '' ? 0 : Number(val));
+    return;
+  }
+  if (val === '') {
+    v.src = encPath(player.currentVideoPath);
+    v.addEventListener('loadedmetadata', () => {
+      if (cur > 0.5) v.currentTime = cur;
+      if (!wasPaused) v.play().catch(() => {});
+    }, { once: true });
+    toast('Áudio: Original (direto)');
+  } else {
+    const idx = Number(val);
+    const meta = (player.audioTracks || []).find(a => a.audioIndex === idx);
+    v.src = '/_api/video-stream?path=' + encodeURIComponent(player.currentVideoPath) + '&audio=' + idx + '&start=' + Math.floor(cur);
+    if (!wasPaused) v.play().catch(() => {});
+    toast('Áudio trocado: ' + (meta ? meta.label : ('Faixa #' + (idx + 1))) + ' (transcodificado p/ AAC)');
+  }
+}
+
+function playerPiP() {
+  const v = document.getElementById('vidEl');
+  if (!v) return;
+  if (document.pictureInPictureElement) document.exitPictureInPicture?.().catch(() => {});
+  else v.requestPictureInPicture?.().catch((e) => toast('PiP indisponível: ' + e.message));
+}
+function parseVttTimeSecClient(ts) {
+  const parts = String(ts || '').trim().split(':');
+  if (parts.length === 3) return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2].replace(',', '.'));
+  if (parts.length === 2) return Number(parts[0]) * 60 + Number(parts[1].replace(',', '.'));
+  return 0;
+}
+
+function parseVttCuesClient(vttText) {
+  const cues = [];
+  const blocks = String(vttText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split(/\n{2,}/);
+  for (const b of blocks) {
+    const lines = b.split('\n').map(l => l.trimEnd()).filter(Boolean);
+    if (!lines.length || lines[0] === 'WEBVTT') continue;
+    const ti = lines.findIndex(l => l.includes('-->'));
+    if (ti < 0) continue;
+    const m = /^([\d:.,]+)\s*-->\s*([\d:.,]+)/.exec(lines[ti]);
+    if (!m) continue;
+    const start = parseVttTimeSecClient(m[1]);
+    const end = parseVttTimeSecClient(m[2]);
+    const txt = lines.slice(ti + 1).join('\n').replace(/<\/?(i|b|u|c|v)[^>]*>/gi, '');
+    if (isFinite(start) && isFinite(end) && end > start && txt.trim()) {
+      cues.push({ start, end, text: txt });
+    }
+  }
+  return cues;
+}
+
+function clearVideoTracks() {
+  if (player.subAbort) { try { player.subAbort.abort(); } catch {} player.subAbort = null; }
+  player.subWindows = [];
+  if (player.subTrackObj) {
+    try {
+      player.subTrackObj.mode = 'disabled';
+      while (player.subTrackObj.cues && player.subTrackObj.cues.length) {
+        player.subTrackObj.removeCue(player.subTrackObj.cues[0]);
+      }
+    } catch {}
+    player.subTrackObj = null;
+  }
+  const v = document.getElementById('vidEl');
+  if (!v) return;
+  v.querySelectorAll('track').forEach(t => t.remove());
+  if (player.localSubBlobUrl) { URL.revokeObjectURL(player.localSubBlobUrl); player.localSubBlobUrl = null; }
+}
+
+function addEmbeddedCuesToTrack(trackObj, cues, offsetDelta) {
+  if (!trackObj || !cues.length) return;
+  const existing = new Set();
+  if (trackObj.cues) {
+    for (let i = 0; i < trackObj.cues.length; i++) {
+      const c = trackObj.cues[i];
+      existing.add(Math.round(c.startTime * 10) + ':' + c.text);
+    }
+  }
+  for (const c of cues) {
+    const s = Math.max(0, c.start + offsetDelta);
+    const e = Math.max(s + 0.1, c.end + offsetDelta);
+    const key = Math.round(s * 10) + ':' + c.text;
+    if (existing.has(key)) continue;
+    existing.add(key);
+    try {
+      const cue = new VTTCue(s, e, c.text);
+      cue.snapToLines = false;
+      cue.line = player.subLine;
+      try { cue.lineAlign = 'end'; } catch {}
+      trackObj.addCue(cue);
+    } catch {}
+  }
+}
+
+function loadStaticVttIntoTrack(v, vttText, label) {
+  const trackObj = v.addTextTrack('subtitles', label, 'pt');
+  trackObj.mode = 'showing';
+  player.subTrackObj = trackObj;
+  player.subAppliedOffset = player.subOffset;
+  addEmbeddedCuesToTrack(trackObj, parseVttCuesClient(vttText), player.subOffset);
+}
+
+async function fetchEmbeddedWindow(idx, startSec, durSec, signal) {
+  const url = '/_api/subtitle-embedded?video=' + encodeURIComponent(player.currentVideoPath || '')
+    + '&track=' + idx + '&offset=0&start=' + startSec + '&dur=' + durSec;
+  const resp = await fetch(url, { signal });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ error: 'Erro na legenda' }));
+    throw new Error(err.error || 'Não foi possível carregar esta legenda.');
+  }
+  return await resp.text();
+}
+
+function windowCovers(sec) {
+  return player.subWindows.some(w => sec >= w.start && (w.end === Infinity || sec < w.end));
+}
+
+async function loadEmbeddedProgressive(idx, label, startAt) {
+  const v = document.getElementById('vidEl');
+  if (!v) return;
+  const ctrl = new AbortController();
+  player.subAbort = ctrl;
+  const trackObj = v.addTextTrack('subtitles', label, 'pt');
+  trackObj.mode = 'showing';
+  player.subTrackObj = trackObj;
+  player.subAppliedOffset = player.subOffset;
+
+  const isSmall = player.videoSizeBytes > 0 && player.videoSizeBytes < 140 * 1024 * 1024;
+  if (isSmall) {
+    toast('A carregar legenda embutida "' + label + '"...', 3500);
+    const vtt = await fetchEmbeddedWindow(idx, 0, 0, ctrl.signal);
+    if (ctrl.signal.aborted) return;
+    player.subWindows.push({ start: 0, end: Infinity });
+    addEmbeddedCuesToTrack(trackObj, parseVttCuesClient(vtt), player.subOffset);
+    toast('Legenda ativada: ' + label);
+    return;
+  }
+
+  let curStart = Math.max(0, Math.floor((startAt || 0) - 2));
+  let firstDur = 75;
+  toast('A extrair legenda "' + label + '" (janela inicial ' + fmtTime(curStart) + ')...', 4500);
+  const firstVtt = await fetchEmbeddedWindow(idx, curStart, firstDur, ctrl.signal);
+  if (ctrl.signal.aborted) return;
+  player.subWindows.push({ start: curStart, end: curStart + firstDur });
+  addEmbeddedCuesToTrack(trackObj, parseVttCuesClient(firstVtt), player.subOffset);
+  toast('Legenda ativada: ' + label + ' (a pré-carregar resto em segundo plano)');
+
+  // Pré-carrega blocos seguintes sequencialmente sem saturar o canal
+  let nextStart = curStart + firstDur;
+  const chunkDur = 150;
+  while (!ctrl.signal.aborted && player.activeSubPath === ('embedded:' + idx)) {
+    const durMax = isFinite(v.duration) && v.duration > 0 ? v.duration : 10800;
+    if (nextStart >= durMax) break;
+    if (windowCovers(nextStart + 5)) { nextStart += chunkDur; continue; }
+    try {
+      const vtt = await fetchEmbeddedWindow(idx, nextStart, chunkDur, ctrl.signal);
+      if (ctrl.signal.aborted) break;
+      player.subWindows.push({ start: nextStart, end: nextStart + chunkDur });
+      addEmbeddedCuesToTrack(trackObj, parseVttCuesClient(vtt), player.subOffset);
+      nextStart += chunkDur;
+    } catch (e) {
+      if (ctrl.signal.aborted) break;
+      await new Promise(r => setTimeout(r, 3000));
+    }
+  }
+}
+
+async function ensureEmbeddedSubForTime(sec) {
+  if (!player.activeSubPath.startsWith('embedded:') || !player.subTrackObj) return;
+  if (windowCovers(sec)) return;
+  const idx = Number(player.activeSubPath.slice('embedded:'.length));
+  const startSec = Math.max(0, Math.floor(sec - 2));
+  const durSec = 90;
+  if (player.subAbort) { try { player.subAbort.abort(); } catch {} }
+  const ctrl = new AbortController();
+  player.subAbort = ctrl;
+  try {
+    toast('A sincronizar legenda para ' + fmtTime(startSec) + '...', 3000);
+    const vtt = await fetchEmbeddedWindow(idx, startSec, durSec, ctrl.signal);
+    if (ctrl.signal.aborted) return;
+    player.subWindows.push({ start: startSec, end: startSec + durSec });
+    addEmbeddedCuesToTrack(player.subTrackObj, parseVttCuesClient(vtt), player.subOffset);
+    toast('Legenda sincronizada em ' + fmtTime(startSec));
+  } catch {}
+}
+
+function subChoicePref() {
+  try { return localStorage.getItem('tdd_sub_choice') || ''; } catch { return ''; }
+}
+// Guarda a escolha de legenda para os próximos vídeos: desligadas, uma faixa
+// embutida com o mesmo nome (ex.: "Português") ou, por omissão, o ficheiro externo
+// com o nome do vídeo.
+function rememberSubChoice(val) {
+  let pref = '';
+  if (!val) pref = 'off';
+  else if (val.startsWith('embedded:')) {
+    const meta = (player.embeddedSubs || []).find(e => ('embedded:' + e.subIndex) === val);
+    if (meta && meta.label) pref = 'emb:' + meta.label;
+  }
+  try { if (pref) localStorage.setItem('tdd_sub_choice', pref); else localStorage.removeItem('tdd_sub_choice'); } catch {}
+}
+async function selectSubtitle(subVal) {
+  player.activeSubPath = subVal || '';
+  clearVideoTracks();
+  const v = document.getElementById('vidEl');
+  if (!v || !subVal) return;
+  try {
+    if (subVal.startsWith('embedded:')) {
+      const idx = Number(subVal.slice('embedded:'.length));
+      const meta = (player.embeddedSubs || []).find(e => e.subIndex === idx);
+      const label = meta ? meta.label : ('Faixa embutida #' + (idx + 1));
+      await loadEmbeddedProgressive(idx, label, v.currentTime || 0);
+      return;
+    }
+    const label = subVal.split('/').pop();
+    const url = '/_api/subtitle?path=' + encodeURIComponent(subVal) + '&offset=0&fps=' + player.subFps;
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({ error: 'Erro na legenda' }));
+      toast(err.error || 'Não foi possível carregar esta legenda.', 6000);
+      return;
+    }
+    loadStaticVttIntoTrack(v, await resp.text(), label);
+    toast('Legenda ativada: ' + label);
+  } catch (e) {
+    if (e.name !== 'AbortError') toast('Erro ao carregar legenda: ' + e.message, 5000);
+  }
+}
+function setSubOffset(val) {
+  const n = Number(String(val).replace(',', '.'));
+  player.subOffset = Math.round(Math.max(-600, Math.min(600, isFinite(n) ? n : 0)) * 10) / 10;
+  try { localStorage.setItem('tdd_sub_offset', String(player.subOffset)); } catch {}
+  const inp = document.getElementById('subOffInp');
+  if (inp) inp.value = player.subOffset.toFixed(1);
+  if (player.subTrackObj && player.subTrackObj.cues) {
+    const diff = player.subOffset - (player.subAppliedOffset || 0);
+    player.subAppliedOffset = player.subOffset;
+    const list = [...player.subTrackObj.cues];
+    for (const c of list) {
+      c.startTime = Math.max(0, c.startTime + diff);
+      c.endTime = Math.max(c.startTime + 0.1, c.endTime + diff);
+    }
+  }
+}
+function shiftSubOffset(delta) { setSubOffset(player.subOffset + delta); }
+function resetSubOffset() { setSubOffset(0); }
+function applySubSizeRem(rem) {
+  player.subSizeRem = Math.round(Math.max(1.75, Math.min(6, Number(rem) || 2.75)) * 100) / 100;
+  try { localStorage.setItem('tdd_sub_size_rem', String(player.subSizeRem)); } catch {}
+  document.documentElement.style.setProperty('--cue-size', player.subSizeRem + 'rem');
+  const lbl = document.getElementById('subSizeLbl');
+  if (lbl) lbl.textContent = player.subSizeRem + 'rem';
+  document.querySelectorAll('#ccPopover [data-ss]').forEach(el => el.classList.toggle('on', Math.abs(Number(el.dataset.ss) - player.subSizeRem) < 0.05));
+}
+function setSubSizePreset(rem) { applySubSizeRem(rem); }
+function stepSubSize(delta) { applySubSizeRem(player.subSizeRem + delta); }
+function setSubLine(val) {
+  const n = Math.round(Number(String(val).replace(',', '.')));
+  player.subLine = Math.max(12, Math.min(94, isFinite(n) ? n : 88));
+  try { localStorage.setItem('tdd_sub_line', String(player.subLine)); } catch {}
+  const inp = document.getElementById('subLineInp');
+  if (inp) inp.value = player.subLine;
+  if (player.subTrackObj && player.subTrackObj.cues) {
+    const list = [...player.subTrackObj.cues];
+    for (const c of list) {
+      c.snapToLines = false;
+      c.line = player.subLine;
+      try { c.lineAlign = 'end'; } catch {}
+    }
+  }
+}
+function stepSubLine(delta) { setSubLine(player.subLine + delta); }
+function resetSubPrefs() {
+  applySubSizeRem(2.75);
+  setSubLine(88);
+  setSubOffset(0);
+  setSubColor('#ffffff');
+  setSubBg('rgba(0,0,0,.78)');
+}
+function setSubColor(c) {
+  player.subColor = c;
+  try { localStorage.setItem('tdd_sub_color', c); } catch {}
+  document.documentElement.style.setProperty('--cue-color', c);
+  document.querySelectorAll('#ccPopover [data-sc]').forEach(el => el.classList.toggle('active', el.dataset.sc === c));
+}
+function setSubBg(bg) {
+  player.subBg = bg;
+  try { localStorage.setItem('tdd_sub_bg', bg); } catch {}
+  document.documentElement.style.setProperty('--cue-bg', bg);
+  document.querySelectorAll('#ccPopover [data-sb]').forEach(el => el.classList.toggle('active', el.dataset.sb === bg));
+}
+async function loadLocalSubtitle(file) {
+  if (!file) return;
+  clearVideoTracks();
+  const v = document.getElementById('vidEl');
+  if (!v) return;
+  const raw = await file.text();
+  let vtt = raw;
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  if (ext !== 'vtt') {
+    if (ext === 'ass' || ext === 'ssa') {
+      const lines = ['WEBVTT', ''];
+      for (const l of raw.replace(/\r\n/g,'\n').split('\n')) {
+        if (!/^dialogue:/i.test(l.trim())) continue;
+        const p = l.slice(9).split(',');
+        if (p.length < 10) continue;
+        const fix = (t) => t.trim().replace(/^(\d):/,'0$1:') + '0';
+        const txt = p.slice(9).join(',').replace(/\{[^}]*\}/g,'').replace(/\\N|\\n/g,'\n').trim();
+        if (txt) { lines.push(fix(p[1]) + ' --> ' + fix(p[2])); lines.push(txt); lines.push(''); }
+      }
+      vtt = lines.join('\n');
+    } else if (ext === 'sub' && /^\s*\{\d+\}\{\d+\}/m.test(raw)) {
+      const lines = ['WEBVTT', ''];
+      for (const l of raw.replace(/\r\n/g,'\n').split('\n')) {
+        const m = /^\{(\d+)\}\{(\d+)\}(.*)$/.exec(l.trim());
+        if (!m) continue;
+        const f = (fr) => {
+          const ms = Math.round((Number(fr)/23.976)*1000);
+          return String(Math.floor(ms/3600000)).padStart(2,'0')+':'+String(Math.floor((ms%3600000)/60000)).padStart(2,'0')+':'+String(Math.floor((ms%60000)/1000)).padStart(2,'0')+'.'+String(ms%1000).padStart(3,'0');
+        };
+        lines.push(f(m[1]) + ' --> ' + f(m[2])); lines.push(m[3].replace(/\|/g,'\n').trim()); lines.push('');
+      }
+      vtt = lines.join('\n');
+    } else {
+      vtt = 'WEBVTT\n\n' + raw.replace(/\r\n/g,'\n').replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+    }
+  }
+  player.activeSubPath = 'local:' + file.name;
+  loadStaticVttIntoTrack(v, vtt, file.name);
+  toast('Legenda local carregada: ' + file.name);
+}
+
+function closePreview() {
+  stopPlayer();
+}
+function closeModal(id) { document.getElementById(id).classList.remove('show'); }
+

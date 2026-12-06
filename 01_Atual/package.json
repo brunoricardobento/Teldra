@@ -1,0 +1,29 @@
+{
+  "name": "teldra",
+  "productName": "Teldra",
+  "version": "3.7.0",
+  "description": "Cliente multi-nuvem para Windows e Linux com montagem via rclone e interface Web (compatível com o formato TeleDrive).",
+  "main": "server.js",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "start": "node server.js serve --porta 8388 --montar auto --abrir-ui",
+    "login": "node server.js login --qr",
+    "status": "node server.js status",
+    "docs:sync": "node scripts/sync-readme.js",
+    "pack:win": "node ../03_Instaladores/Portatil/fazer-portatil.js --windows --vazio",
+    "pack:linux": "node ../03_Instaladores/Portatil/fazer-portatil.js --linux --vazio",
+    "test": "node tests/td1-codec.test.js && node tests/cifra.test.js && node tests/canais.test.js && node tests/painel-discos.test.js && node tests/gdrive-retry.test.js && node tests/dual-mounts-and-merged-ui.test.js && node tests/media-and-editor.test.js && node tests/sincronizacao.test.js && node tests/desempenho.test.js"
+  },
+  "dependencies": {
+    "big-integer": "^1.6.52",
+    "jszip": "^3.10.2",
+    "mammoth": "^1.13.0",
+    "qrcode": "^1.5.4",
+    "telegram": "^2.26.22",
+    "xlsx": "^0.18.5"
+  }
+}

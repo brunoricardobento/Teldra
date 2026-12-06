@@ -1,0 +1,1234 @@
+// ==================== DEFINIÇÕES, MONTAGEM, ARRANQUE E AUTH TELEGRAM ====================
+async function openSettings(tab = 'drive') {
+  document.getElementById('settingsModal').classList.add('show');
+  switchSettingsTab(tab);
+  await refreshSettings();
+}
+function closeSettings() {
+  // Login QR já aprovado (a preparar o canal): continua a vigiar para abrir o Meu Drive quando acabar.
+  if (!state.qrPreparando) stopQrPolling();
+  document.getElementById('settingsModal').classList.remove('show');
+}
+// ---------- Discos do Telegram (canais ao estilo do TeleDrive) ----------
+const canaisUi = { dados: null, adotar: null, apagar: null };
+function escH(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
+}
+async function carregarCanais() {
+  const box = document.getElementById('canaisLista');
+  if (box && !canaisUi.dados) box.textContent = 'A carregar…';
+  try {
+    desenharCanais(await api('/_api/canais'));
+  } catch (e) {
+    if (box) box.textContent = 'Não consegui ler os discos: ' + e.message;
+  }
+}
+function desenharCanais(d) {
+  canaisUi.dados = d;
+  const box = document.getElementById('canaisLista');
+  const out = document.getElementById('canaisOutros');
+  if (!box) return;
+  if (!d.ligado) { box.textContent = 'Liga primeiro a conta Telegram (separador ✈️ Telegram).'; if (out) out.innerHTML = ''; return; }
+  if (!d.discos.length) box.textContent = 'Ainda não há discos nesta conta.';
+  else box.innerHTML = d.discos.map(function (c) {
+    const id = escH(c.id);
+    const etiquetas = (c.ativo ? '<span style="color:var(--accent);font-weight:600">● ativo nesta janela</span> · ' : '')
+      + (c.compativel ? 'compatível com TeleDrive' : '<span style="color:#fbbf24">só Teldra</span>')
+      + (c.montado ? ' · montado em <b>' + escH(c.ponto) + '</b>' : '')
+      + (typeof c.ficheiros === 'number' ? ' · ' + c.ficheiros + ' ficheiro(s)' : '');
+    return '<div style="border:1px solid var(--border);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px' + (c.ativo ? ';border-color:var(--accent)' : '') + '">'
+      + '<div><b>' + escH(c.nome) + '</b></div>'
+      + '<div style="font-size:12px;color:var(--muted)">' + etiquetas + '</div>'
+      + '<div style="display:flex;gap:6px;flex-wrap:wrap">'
+      + (c.ativo ? '' : '<button class="btn sm primary" onclick="acaoCanal(\'ativar\',\'' + id + '\')">Abrir nesta janela</button>')
+      + (c.montado
+        ? '<button class="btn sm" onclick="acaoCanal(\'desmontar\',\'' + id + '\')">Desmontar ' + escH(c.ponto) + '</button>'
+        : seletorLetraCanal(d, c) + '<button class="btn sm" onclick="montarCanalUi(\'' + id + '\')">Montar como disco</button>')
+      + '<button class="btn sm" onclick="renomearCanalUi(\'' + id + '\')">Renomear</button>'
+      + '<button class="btn sm" onclick="acaoCanal(\'reconstruir\',\'' + id + '\')" title="Volta a ler todas as mensagens do canal">Reconstruir índice</button>'
+      + (c.compativel ? '' : '<button class="btn sm" onclick="acaoCanal(\'compativel\',\'' + id + '\')" title="Junta o prefixo TeleDrive e a marca #teledrive-storage">Tornar compatível com TeleDrive</button>')
+      + '<button class="btn sm danger" onclick="abrirFormatarCanal(\'' + id + '\')" title="Apaga todos os ficheiros e fica o disco vazio">Formatar…</button>'
+      + '<button class="btn sm danger" onclick="abrirApagarCanal(\'' + id + '\')">Apagar…</button>'
+      + '</div></div>';
+  }).join('');
+  if (out) {
+    const outros = d.outros || [];
+    out.innerHTML = outros.length ? outros.map(function (c) {
+      return '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;font-size:13px">'
+        + '<span>' + escH(c.tituloVisivel || c.title) + (c.adotavel ? '' : ' <span style="font-size:12px;color:var(--muted)">— ' + escH(c.motivo) + '</span>') + '</span>'
+        + '<button class="btn sm"' + (c.adotavel ? ' onclick="abrirAdotarCanal(\'' + escH(c.id) + '\')"' : ' disabled') + '>Usar como disco</button></div>';
+    }).join('') : '<div style="font-size:12px;color:var(--muted)">Não há outros canais.</div>';
+  }
+}
+function discoPorId(id) { return ((canaisUi.dados && canaisUi.dados.discos) || []).find(function (c) { return c.id === id; }); }
+async function acaoCanal(acao, id, extra) {
+  const nomes = { ativar: 'A abrir o disco…', desmontar: 'A desmontar…', montar: 'A montar…', reconstruir: 'A reconstruir o índice (pode demorar)…', compativel: 'A ligar a compatibilidade…', renomear: 'A renomear…' };
+  toast(nomes[acao] || 'A trabalhar…');
+  try {
+    const body = Object.assign({ id: id }, extra || {});
+    const r = await api('/_api/canais/' + acao, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    desenharCanais(r);
+    toast('Feito.');
+    if (acao === 'ativar' || acao === 'reconstruir') { try { await go('/'); } catch (e) {} }
+  } catch (e) { toast('Erro: ' + e.message, 6000); }
+}
+// Letra livre para este disco: as livres e, no disco ativo desmontado, a letra que ele guarda.
+function letraLivrePara(l, c) { return l.livre || (!!l.reservadaAtivo && !!c.ativo); }
+function seletorLetraCanal(d, c, idSel) {
+  const letras = d.letras || [];
+  if (!letras.length) return '';
+  const guardada = String(c.pontoGuardado || '').toUpperCase();
+  const g = letras.find(function (l) { return l.letter === guardada && letraLivrePara(l, c); });
+  const escolhida = g ? g.letter : ((letras.find(function (l) { return letraLivrePara(l, c); }) || {}).letter || '');
+  return '<select id="' + (idSel || ('canalLetra_' + escH(c.id))) + '" title="Letra da unidade no Windows" style="background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:4px 8px;color:inherit">'
+    + letras.map(function (l) {
+      const livre = letraLivrePara(l, c);
+      const rotulo = livre ? (l.letter === guardada ? ' (última usada)' : ' (livre)') : (l.usadoPor === 'sistema' ? ' (ocupada)' : ' (usada por ' + escH(l.usadoPor) + ')');
+      return '<option value="' + l.letter + '"' + (livre ? '' : ' disabled') + (l.letter === escolhida ? ' selected' : '') + '>' + l.letter + rotulo + '</option>';
+    }).join('') + '</select>';
+}
+// ---------- Alterar a letra de um disco (clique direito no disco da lateral) ----------
+async function abrirAlterarLetra(id) {
+  let d;
+  try { d = await api('/_api/canais'); desenharCanais(d); } catch (e) { toast('Não consegui ler os discos: ' + e.message, 6000); return; }
+  const c = (d.discos || []).find(function (x) { return x.id === id; });
+  if (!c) { toast('Disco não encontrado.'); return; }
+  if (!(d.letras || []).length) { toast('No Linux o disco é uma pasta; muda-a em Definições → Discos Telegram.', 6000); return; }
+  canaisUi.letra = c;
+  document.getElementById('letraTitulo').textContent = c.ponto ? 'Alterar letra da unidade ' + c.ponto : 'Montar «' + c.nome + '»';
+  document.getElementById('letraTexto').innerHTML = c.ponto
+    ? 'O disco <b>' + escH(c.nome) + '</b> está em <b>' + escH(c.ponto) + '</b>. Vai ser desmontado e montado na nova letra; fecha antes os ficheiros que tenhas abertos nele.'
+    : 'Escolhe a letra para o disco <b>' + escH(c.nome) + '</b>.';
+  document.getElementById('letraSeletor').innerHTML = seletorLetraCanal(d, c, 'letraNova');
+  document.getElementById('btnLetraOk').textContent = c.ponto ? 'Mudar letra' : 'Montar';
+  document.getElementById('letraModal').classList.add('show');
+}
+/** O mesmo, para o disco do Google Drive (letras vindas das Definições). */
+async function abrirAlterarLetraGdrive() {
+  let s;
+  try { s = await api('/_api/settings'); state.settings = s; } catch (e) { toast('Não consegui ler as letras livres: ' + e.message, 6000); return; }
+  const m = (s.mounts && s.mounts.gdrive) || {};
+  const atual = m.active ? m.point : '';
+  const guardada = String(m.configuredPoint || '').toUpperCase();
+  const letras = (s.freeLettersGdrive || s.freeLetters || []);
+  if (!letras.length) { toast('Não há letras livres.', 5000); return; }
+  canaisUi.letra = { gdrive: true, ponto: atual, nome: 'Google Drive' };
+  document.getElementById('letraTitulo').textContent = atual ? 'Alterar letra da unidade ' + atual : 'Montar «Google Drive»';
+  document.getElementById('letraTexto').innerHTML = atual
+    ? 'O disco <b>Google Drive</b> está em <b>' + escH(atual) + '</b>. Vai ser desmontado e montado na nova letra; fecha antes os ficheiros que tenhas abertos nele. Os ficheiros ficam em <b>&lt;letra&gt;:\\O meu disco</b>.'
+    : 'Escolhe a letra para o disco <b>Google Drive</b>. Os ficheiros ficam em <b>&lt;letra&gt;:\\O meu disco</b>.';
+  document.getElementById('letraSeletor').innerHTML = '<select id="letraNova" title="Letra da unidade no Windows" style="background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:4px 8px;color:inherit">'
+    + letras.map(function (l) {
+      const sel = (atual ? l.letter === atual : l.letter === guardada) ? ' selected' : '';
+      return '<option value="' + escH(l.letter) + '"' + sel + '>' + escH(l.letter) + (l.current ? ' (atual)' : ' (livre)') + '</option>';
+    }).join('') + '</select>';
+  document.getElementById('btnLetraOk').textContent = atual ? 'Mudar letra' : 'Montar';
+  document.getElementById('letraModal').classList.add('show');
+}
+async function submeterAlterarLetra() {
+  const c = canaisUi.letra;
+  const sel = document.getElementById('letraNova');
+  if (!c || !sel) return;
+  if (c.gdrive) {
+    if (!sel.value) { toast('Não há letras livres.', 5000); return; }
+    closeModal('letraModal');
+    if (sel.value === c.ponto) return;
+    try {
+      if (c.ponto) {
+        toast('A mudar o Google Drive para ' + sel.value + '...');
+        await api('/_api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mountPointGdrive: sel.value }) });
+        toast('Google Drive em ' + sel.value + '\\O meu disco');
+      } else {
+        const r = await api('/_api/mount/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'gdrive', point: sel.value }) });
+        toast('Google Drive montado em ' + (r.point || sel.value) + '\\O meu disco');
+      }
+    } catch (e) { toast('Erro ao mudar a letra do Google Drive: ' + e.message, 6000); }
+    try { await loadStatus(); } catch (e) {}
+    return;
+  }
+  if (!sel.value) { toast('Não há letras livres.', 5000); return; }
+  if (sel.value === c.ponto) { closeModal('letraModal'); return; }
+  closeModal('letraModal');
+  if (c.ponto) await acaoCanal('desmontar', c.id);
+  await acaoCanal('montar', c.id, { point: sel.value });
+  try { await loadStatus(); } catch (e) {}
+}
+function montarCanalUi(id) {
+  const c = discoPorId(id);
+  const sel = document.getElementById('canalLetra_' + id);
+  if (sel) {
+    if (!sel.value) { toast('Não há letras livres.', 5000); return; }
+    acaoCanal('montar', id, { point: sel.value });
+    return;
+  }
+  const sugestao = (c && c.pontoGuardado) || 'auto';
+  const p = prompt('Pasta onde montar "' + (c ? c.nome : id) + '". Deixa "auto" para usar a pasta predefinida.', sugestao);
+  if (p === null) return;
+  acaoCanal('montar', id, { point: p.trim() || 'auto' });
+}
+const SUFIXO_CANAL = ' (NÃO APAGAR NO TELEGRAM)';
+function limiteNome(compat) {
+  const d = canaisUi.dados || {};
+  return compat ? (d.maxNomeCompat || 93) : (d.maxNomeLivre || 103);
+}
+/** Mesma regra do servidor (src/canais.js tituloDeNome), só para pré-visualizar. */
+function tituloTelegram(nome, compat) {
+  const n = String(nome || '').replace(/\s+/g, ' ').trim();
+  let base = n;
+  if (compat) base = !n ? 'TeleDrive' : (n.indexOf('TeleDrive') === 0 ? n : 'TeleDrive ' + n);
+  return base ? base + SUFIXO_CANAL : '';
+}
+function prepararCampoNome(input, conta, compat) {
+  const max = limiteNome(compat);
+  input.maxLength = max;
+  if (input.value.length > max) input.value = input.value.slice(0, max);
+  conta.textContent = input.value.length + ' / ' + max;
+}
+function renomearCanalUi(id) {
+  const c = discoPorId(id);
+  if (!c) return;
+  canaisUi.renomear = c;
+  const input = document.getElementById('canalRenomearNome');
+  input.value = c.nome === 'TeleDrive' && c.compativel ? '' : c.nome;
+  atualizarPreviaRenomear();
+  document.getElementById('canalRenomearModal').classList.add('show');
+  setTimeout(function () { input.focus(); input.select(); }, 50);
+}
+function atualizarPreviaRenomear() {
+  const c = canaisUi.renomear;
+  if (!c) return;
+  const input = document.getElementById('canalRenomearNome');
+  prepararCampoNome(input, document.getElementById('canalRenomearConta'), c.compativel);
+  const t = tituloTelegram(input.value, c.compativel);
+  document.getElementById('canalRenomearPrevia').textContent = t || '(escreve um nome)';
+  document.getElementById('btnCanalRenomear').disabled = !t;
+}
+async function submeterRenomearCanal() {
+  const c = canaisUi.renomear;
+  if (!c) return;
+  closeModal('canalRenomearModal');
+  await acaoCanal('renomear', c.id, { nome: document.getElementById('canalRenomearNome').value.trim() });
+}
+function abrirCriarCanal() {
+  document.getElementById('canalCriarNome').value = '';
+  document.getElementById('canalCriarCompat').checked = true;
+  atualizarPreviaCanal();
+  document.getElementById('canalCriarModal').classList.add('show');
+  setTimeout(function () { document.getElementById('canalCriarNome').focus(); }, 50);
+}
+function atualizarPreviaCanal() {
+  const input = document.getElementById('canalCriarNome');
+  const compat = document.getElementById('canalCriarCompat').checked;
+  prepararCampoNome(input, document.getElementById('canalCriarConta'), compat);
+  const t = tituloTelegram(input.value, compat);
+  document.getElementById('canalCriarPrevia').textContent = t || '(escreve um nome)';
+  document.getElementById('btnCanalCriar').disabled = !t;
+}
+async function submeterCriarCanal() {
+  const nome = document.getElementById('canalCriarNome').value;
+  const compativel = document.getElementById('canalCriarCompat').checked;
+  const b = document.getElementById('btnCanalCriar');
+  b.disabled = true;
+  try {
+    const r = await api('/_api/canais/criar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nome: nome, compativel: compativel }) });
+    closeModal('canalCriarModal');
+    desenharCanais(r);
+    toast('Disco "' + r.disco.title + '" criado.');
+    const cifraEsc = (document.querySelector('input[name="canalCriarCifra"]:checked') || {}).value || 'nao';
+    if (cifraEsc !== 'nao' && typeof window.abrirCifraPara === 'function') window.abrirCifraPara(r.disco.id, cifraEsc === 'teldra' ? 'separar' : 'ligar');
+  } catch (e) { toast('Erro: ' + e.message, 6000); }
+  finally { b.disabled = false; }
+}
+function abrirAdotarCanal(id) {
+  const c = ((canaisUi.dados && canaisUi.dados.outros) || []).find(function (x) { return x.id === id; });
+  if (!c) return;
+  canaisUi.adotar = c;
+  document.getElementById('canalAdotarTitulo').textContent = '"' + (c.tituloVisivel || c.title) + '"';
+  document.getElementById('canalAdotarCompat').checked = true;
+  atualizarAvisoAdotar();
+  document.getElementById('canalAdotarModal').classList.add('show');
+}
+function atualizarAvisoAdotar() {
+  const c = canaisUi.adotar;
+  if (!c) return;
+  const compat = document.getElementById('canalAdotarCompat').checked;
+  let t = 'No Telegram o canal passa a chamar-se <b>' + escH(compat ? c.tituloNovo : c.tituloNovoSoTeldra) + '</b>'
+    + (compat && c.mudaTitulo ? ', para as apps TeleDrive o reconhecerem' : '') + '. O fim " (NÃO APAGAR NO TELEGRAM)" não aparece no Teldra. ';
+  t += compat ? 'É acrescentada a marca <code>#teledrive-storage</code> e um aviso à descrição. ' : 'É acrescentada a marca <code>#teldra-storage</code> e um aviso à descrição; o disco só funciona no Teldra. ';
+  t += 'Também fica fixada no canal uma mensagem a explicar que é um disco. Os ficheiros que já estiverem no canal podem aparecer no disco.';
+  document.getElementById('canalAdotarAviso').innerHTML = t;
+}
+async function submeterAdotarCanal() {
+  const c = canaisUi.adotar;
+  if (!c) return;
+  const compativel = document.getElementById('canalAdotarCompat').checked;
+  try {
+    const r = await api('/_api/canais/marcar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: c.id, compativel: compativel }) });
+    closeModal('canalAdotarModal');
+    desenharCanais(r);
+    toast('"' + r.disco.title + '" passou a ser um disco.');
+  } catch (e) { toast('Erro: ' + e.message, 6000); }
+}
+function abrirApagarCanal(id) {
+  const c = discoPorId(id);
+  if (!c) return;
+  canaisUi.apagar = c;
+  document.getElementById('canalApagarTitulo').textContent = '"' + c.nome + '"';
+  document.getElementById('canalApagarConfirm').value = '';
+  document.getElementById('btnCanalApagar').disabled = true;
+  document.getElementById('canalApagarModal').classList.add('show');
+}
+async function submeterApagarCanal() {
+  const c = canaisUi.apagar;
+  const conf = document.getElementById('canalApagarConfirm').value.trim();
+  if (!c || conf !== 'APAGAR') return;
+  const b = document.getElementById('btnCanalApagar');
+  b.disabled = true;
+  try {
+    const r = await api('/_api/canais/apagar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: c.id, confirmacao: conf }) });
+    closeModal('canalApagarModal');
+    desenharCanais(r);
+    toast('Disco "' + c.nome + '" apagado no Telegram.');
+    try { await go('/'); } catch (e) {}
+  } catch (e) { toast('Erro: ' + e.message, 6000); b.disabled = false; }
+}
+
+// ---------- Formatar um disco (apaga os ficheiros, fica o canal) ----------
+function tamanhoLegivel(b) {
+  b = Number(b) || 0;
+  if (b >= 1073741824) return (b / 1073741824).toFixed(2).replace('.', ',') + ' GB';
+  if (b >= 1048576) return (b / 1048576).toFixed(1).replace('.', ',') + ' MB';
+  return Math.round(b / 1024) + ' KB';
+}
+async function abrirFormatarCanal(id) {
+  try { desenharCanais(await api('/_api/canais')); } catch (e) {}
+  const c = discoPorId(id);
+  if (!c) { toast('Disco não encontrado.'); return; }
+  canaisUi.formatar = c;
+  document.getElementById('canalFormatarTitulo').textContent = '«' + c.nome + '»';
+  document.getElementById('canalFormatarNome').textContent = c.nome;
+  document.getElementById('canalFormatarQuanto').textContent = typeof c.ficheiros === 'number'
+    ? (c.ficheiros === 1 ? '1 ficheiro' : c.ficheiros + ' ficheiros') + (typeof c.bytes === 'number' ? ' (' + tamanhoLegivel(c.bytes) + ')' : '') + ' e todas as pastas'
+    : 'todos os ficheiros e pastas';
+  document.getElementById('canalFormatarChave').checked = false;
+  document.getElementById('canalFormatarConfirm').value = '';
+  document.getElementById('btnCanalFormatar').disabled = true;
+  document.getElementById('canalFormatarModal').classList.add('show');
+  setTimeout(function () { document.getElementById('canalFormatarConfirm').focus(); }, 50);
+}
+function atualizarFormatar() {
+  const c = canaisUi.formatar;
+  document.getElementById('btnCanalFormatar').disabled = !c || document.getElementById('canalFormatarConfirm').value.trim() !== String(c.nome).trim();
+}
+async function submeterFormatarCanal() {
+  const c = canaisUi.formatar;
+  const conf = document.getElementById('canalFormatarConfirm').value.trim();
+  if (!c || conf !== String(c.nome).trim()) return;
+  const b = document.getElementById('btnCanalFormatar');
+  b.disabled = true;
+  toast('A formatar o disco "' + c.nome + '" (pode demorar)…', 15000);
+  try {
+    const r = await api('/_api/canais/formatar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: c.id, confirmacao: conf, apagarCopiaChave: document.getElementById('canalFormatarChave').checked }) });
+    closeModal('canalFormatarModal');
+    desenharCanais(r);
+    const f = r.formatado || {};
+    toast('Disco "' + c.nome + '" formatado: ' + (f.apagadas || 0) + ' mensagem(ns) apagada(s).' + (f.copiasChaveMantidas ? ' A cópia da chave ficou.' : ''), 7000);
+    try { await loadStatus(); } catch (e) {}
+    try { await loadList(); } catch (e) {}
+  } catch (e) { toast('Erro: ' + e.message, 7000); b.disabled = false; }
+}
+
+// ---------- Vários discos Telegram no painel ----------
+function discosSecundariosNoPainel() {
+  return (state.discos || []).filter(function (d) { return d.noPainel && !d.ativo; });
+}
+function prefixoDisco(id) { return '/_disco/' + id; }
+function discoDoCaminho(p) {
+  p = String(p || '');
+  if (p.indexOf('/_disco/') !== 0) return null;
+  const resto = p.slice(8);
+  const i = resto.indexOf('/');
+  const id = i < 0 ? resto : resto.slice(0, i);
+  if (!id || isNaN(Number(id))) return null;
+  return { id: id, rel: i < 0 ? '/' : resto.slice(i) };
+}
+/** Junta à lista os ficheiros dos outros discos Telegram ativos no painel, cada um com a etiqueta do seu disco. */
+async function juntarDiscosSecundarios(data, qs) {
+  state.multiDisco = false;
+  if (data.isTrash) return;
+  if ((data.activeSources || []).indexOf('telegram') < 0) return;
+  const sec = discosSecundariosNoPainel();
+  if (!sec.length) return;
+  state.multiDisco = true;
+  const principal = discoAtivoAtual();
+  const nomeP = principal ? principal.nome : 'Telegram';
+  const items = data.items || [];
+  items.forEach(function (it) { if (it.origem !== 'gdrive' && it.backend !== 'gdrive' && !it.merged) it.disco = nomeP; });
+  const q2 = new URLSearchParams(qs.toString());
+  q2.set('path', data.path);
+  q2.set('sources', 'telegram');
+  q2.set('manter', '1');
+  const respostas = await Promise.all(sec.map(function (d) {
+    return api(prefixoDisco(d.id) + '/_api/list?' + q2.toString())
+      .then(function (r) { return { d: d, r: r }; })
+      .catch(function () { return null; });
+  }));
+  const pastas = new Map();
+  if (!data.isSpecial && !data.globalFilter && !state.search) {
+    items.forEach(function (it) { if (it.type === 'dir') pastas.set(String(it.name).toLowerCase(), it); });
+  }
+  respostas.forEach(function (x) {
+    if (!x || !x.r) return;
+    (x.r.items || []).forEach(function (it) {
+      const vp = it.vpath || it.path;
+      const novo = Object.assign({}, it, { path: prefixoDisco(x.d.id) + it.path, vpath: vp, disco: x.d.nome, discoId: x.d.id });
+      if (it.type === 'dir' && !data.isSpecial && !data.globalFilter && !state.search) {
+        const prev = pastas.get(String(it.name).toLowerCase());
+        if (prev) {
+          if (prev.disco && prev.disco.indexOf(x.d.nome) < 0) prev.disco = prev.disco + ' + ' + x.d.nome;
+          prev.mtime = Math.max(prev.mtime || 0, it.mtime || 0);
+          return;
+        }
+        pastas.set(String(it.name).toLowerCase(), novo);
+      }
+      items.push(novo);
+    });
+  });
+  const dirOrd = !data.isSpecial && !data.globalFilter;
+  const sentido = state.sortDir === 'desc' ? -1 : 1;
+  items.sort(function (a, b) {
+    if (dirOrd && a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+    if (state.sort === 'size') return ((a.size || 0) - (b.size || 0)) * sentido;
+    if (state.sort === 'mtime') return ((a.mtime || 0) - (b.mtime || 0)) * sentido;
+    return String(a.name).localeCompare(String(b.name), 'pt') * sentido;
+  });
+  data.items = items;
+}
+async function painelDisco(id, ligar) {
+  await api('/_api/canais/painel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id, ligar: !!ligar }) });
+  await loadStatus();
+  await loadList();
+}
+
+// ---------- Barra lateral: todos os discos do Telegram ----------
+function discoAtivoAtual() { return (state.discos || []).find(function (d) { return d.ativo; }) || null; }
+function tituloDiscoAtivo() {
+  const d = discoAtivoAtual();
+  if (!d) return '';
+  const pt = state.status && state.status.mounts ? state.status.mounts.telegram : '';
+  return d.nome + (pt ? ' (' + pt + ')' : '');
+}
+/** Nome da raiz: "Meu Drive" na vista fundida; o nome e a letra do disco quando só se vê o Telegram. */
+function nomeRaizDrive() {
+  const eff = new Set(state.activeSources && state.activeSources.length ? state.activeSources : effectiveSources());
+  if (eff.has('telegram') && !eff.has('gdrive')) return tituloDiscoAtivo() || 'Meu Drive';
+  return 'Meu Drive';
+}
+function telegramNoPainel() {
+  return !!(state.status && state.status.telegramLoggedIn) && effectiveSources().indexOf('telegram') >= 0;
+}
+function desenharDiscosLaterais() {
+  const box = document.getElementById('mountRowsExtra');
+  if (!box) return;
+  const outros = (state.discos || []).filter(function (d) { return !d.ativo; });
+  box.innerHTML = outros.map(function (d) {
+    const id = escH(d.id);
+    const vis = d.noPainel && telegramNoPainel();
+    return '<div class="mount-row' + (vis ? ' no-painel' : '') + '" data-disco="' + id + '" title="' + escH(d.nome + (d.ponto ? ' (' + d.ponto + ')' : ' (não montado)') + (vis ? ' · está no painel' : ' · clica no nome para o mostrar no painel') + ' · clique direito para mais opções') + '">'
+      + '<span class="m-lbl" style="cursor:pointer" onclick="mostrarDiscoLateral(\'' + id + '\')">'
+      + '<span class="dot' + (d.ponto ? '' : ' off') + '"></span>' + (vis ? '<span class="selo-painel">Painel</span>' : '') + '<b>✈️ ' + (d.ponto ? escH(d.ponto) + ' ' : '') + escH(d.nome) + (d.ponto ? '' : ': OFF') + '</b></span>'
+      + '<button class="btn sm" onclick="ligarDiscoLateral(\'' + id + '\',' + (d.ponto ? 'false' : 'true') + ')">' + (d.ponto ? 'Desligar' : 'Ligar') + '</button>'
+      + '</div>';
+  }).join('');
+}
+async function mostrarDiscoLateral(id) {
+  await acaoCanal('ativar', id);
+  try { await loadStatus(); } catch (e) {}
+}
+async function ligarDiscoLateral(id, ligar) {
+  const d = (state.discos || []).find(function (x) { return x.id === id; });
+  await acaoCanal(ligar ? 'montar' : 'desmontar', id, ligar ? { point: (d && d.pontoGuardado) || 'auto' } : {});
+  try { await loadStatus(); } catch (e) {}
+}
+// ---------- Menu do clique direito próprio (nunca o do navegador) ----------
+function ctxMostrar(ev, itens) {
+  ev.preventDefault(); ev.stopPropagation();
+  const m = document.getElementById('ctxMenu');
+  m.innerHTML = '';
+  let ultimoSep = true;
+  itens.filter(Boolean).forEach(function (it) {
+    if (it === '-') {
+      if (ultimoSep) return;
+      const s = document.createElement('div'); s.className = 'ctx-sep'; m.appendChild(s); ultimoSep = true; return;
+    }
+    const b = document.createElement('button');
+    b.className = 'dd-item';
+    if (it.perigo) b.style.color = '#fca5a5';
+    if (it.desativado) { b.disabled = true; b.style.opacity = '.45'; }
+    b.innerHTML = '<span>' + (it.icone || '') + '</span><span>' + (it.negrito ? '<b>' + escH(it.texto) + '</b>' : escH(it.texto)) + '</span>'
+      + (it.atalho ? '<span class="dd-atalho">' + escH(it.atalho) + '</span>' : '');
+    b.onclick = function (e) { e.stopPropagation(); closeCtx(); Promise.resolve().then(it.fn).catch(function (err) { toast('Erro: ' + err.message, 6000); }); };
+    m.appendChild(b);
+    ultimoSep = false;
+  });
+  if (m.lastChild && m.lastChild.className === 'ctx-sep') m.removeChild(m.lastChild);
+  m.classList.add('show');
+  m.style.left = Math.max(8, Math.min(ev.clientX, window.innerWidth - 240)) + 'px';
+  m.style.top = Math.max(8, Math.min(ev.clientY, window.innerHeight - m.offsetHeight - 12)) + 'px';
+}
+async function copiarTexto(txt) {
+  try { await navigator.clipboard.writeText(String(txt)); toast('Copiado: ' + txt); }
+  catch (e) { toast('Não consegui copiar.'); }
+}
+/** «Copiar caminho»: o caminho no disco montado (letra no Windows, ponto de montagem no Linux). */
+async function copiarCaminho(p) {
+  try {
+    const r = await api('/_api/caminho-sistema', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ caminho: encodeURIComponent(p || '/') }),
+    });
+    if (r && r.montado && r.caminho) return copiarTexto(r.caminho);
+    await copiarTexto(p || '/');
+    toast('O disco não está montado, por isso copiei o caminho do painel: ' + (p || '/'), 6000);
+  } catch (e) {
+    return copiarTexto(p || '/');
+  }
+}
+async function abrirNoExplorador(ponto) {
+  if (!ponto) { toast('Este disco não está montado.'); return; }
+  await api('/_api/abrir-explorador', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ponto: ponto }) });
+}
+function ctxItensComuns() {
+  // Triagem de 05/12: Atualizar, Sincronizar, Sobre e Discos Telegram ficam nos botões do painel.
+  return [
+    { icone: '⚙️', texto: 'Definições', fn: function () { return openSettings('drive'); } },
+  ];
+}
+function ctxTexto(ev, el) {
+  const temSel = el.selectionStart !== el.selectionEnd;
+  const soLeitura = el.readOnly || el.disabled;
+  ctxMostrar(ev, [
+    { icone: '✂', texto: 'Cortar', desativado: !temSel || soLeitura, fn: function () { el.focus(); document.execCommand('cut'); } },
+    { icone: '📋', texto: 'Copiar', desativado: !temSel, fn: function () { el.focus(); document.execCommand('copy'); } },
+    { icone: '📥', texto: 'Colar', desativado: soLeitura, fn: async function () {
+      const txt = await navigator.clipboard.readText();
+      el.focus();
+      const a = el.selectionStart, b = el.selectionEnd;
+      el.value = el.value.slice(0, a) + txt + el.value.slice(b);
+      el.selectionStart = el.selectionEnd = a + txt.length;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    } },
+    '-',
+    { icone: '⬚', texto: 'Selecionar tudo', fn: function () { el.focus(); el.select(); } },
+  ]);
+}
+function ctxAreaVazia(ev) {
+  const especial = state.isSpecial || state.isTrash;
+  ctxMostrar(ev, [
+    state.isTrash ? { icone: '🗑', texto: 'Esvaziar reciclagem', perigo: true, fn: function () { return confirmEmptyTrash(); } } : null,
+    !especial ? { icone: '📁', texto: 'Nova pasta', fn: function () { return openMkdir(); } } : null,
+    !especial ? { icone: '📃', texto: 'Novo ficheiro de texto', fn: function () { return novoFicheiroTexto(); } } : null,
+    !especial ? { icone: '⬆', texto: 'Carregar ficheiros', fn: function () { document.getElementById('filePicker').click(); } } : null,
+    !especial ? { icone: '📂', texto: 'Carregar pasta', fn: function () { document.getElementById('folderPicker').click(); } } : null,
+    '-',
+    state.selected.size ? { icone: '✂️', texto: 'Cortar seleção (' + state.selected.size + ')', atalho: 'Ctrl+X', fn: function () { return cortarSelecao(); } } : null,
+    state.selected.size ? { icone: '⧉', texto: 'Copiar seleção (' + state.selected.size + ')', atalho: 'Ctrl+C', fn: function () { return copiarSelecao(); } } : null,
+    !especial ? { icone: '📥', texto: 'Colar', atalho: 'Ctrl+V', fn: function () { return colar(null); } } : null,
+    { icone: '⬚', texto: 'Selecionar tudo', atalho: 'Ctrl+T', fn: function () { return selectAll(); } },
+  ].concat([
+    '-',
+    !especial ? { icone: 'ⓘ', texto: 'Detalhes desta pasta', fn: function () { toggleDetails(true); return loadDetails(state.path); } } : null,
+    !especial ? { icone: '📋', texto: 'Copiar caminho', fn: function () { return copiarCaminho(state.path); } } : null,
+    '-',
+  ], ctxItensComuns()));
+}
+function ctxDiscoTelegram(ev, d, linhaAtiva) {
+  const s = state.status || {};
+  const eff = new Set(effectiveSources());
+  const tgVisivel = eff.has('telegram');
+  const noPainel = tgVisivel && (d.ativo || d.noPainel);
+  const outrosNoPainel = discosSecundariosNoPainel().filter(function (x) { return x.id !== d.id; }).length;
+  ctxMostrar(ev, [
+    { icone: '👁', texto: 'Ativar no painel', negrito: !noPainel, desativado: noPainel, fn: async function () {
+      if (!new Set(effectiveSources()).has('telegram')) {
+        // Com o Telegram escondido, este disco passa a ser o único (e o de destino) no painel.
+        if (!d.ativo) await acaoCanal('ativar', d.id);
+        await toggleUiSource('telegram');
+      } else {
+        await painelDisco(d.id, true);
+      }
+      await loadStatus();
+    } },
+    { icone: '🚫', texto: 'Desativar no painel', desativado: !noPainel, fn: async function () {
+      if (d.ativo && !discosSecundariosNoPainel().length) {
+        if (new Set(effectiveSources()).has('telegram')) await toggleUiSource('telegram');
+      } else {
+        await painelDisco(d.id, false);
+      }
+      await loadStatus();
+    } },
+    (noPainel && !d.ativo)
+      ? { icone: '🎯', texto: 'Usar como destino', fn: async function () { await acaoCanal('ativar', d.id, { manterAnterior: true }); await loadStatus(); await loadList(); } }
+      : (d.ativo && noPainel && outrosNoPainel ? { icone: '🎯', texto: 'É o disco de destino', desativado: true, fn: function () {} } : null),
+    '-',
+    { icone: '🪟', texto: 'Abrir ' + (d.ponto || '') + ' no Explorador', desativado: !d.ponto, fn: function () { return abrirNoExplorador(d.ponto); } },
+    d.ponto
+      ? { icone: '⏏', texto: 'Desmontar ' + d.ponto, fn: async function () { if (linhaAtiva) await quickToggleMount('telegram'); else await acaoCanal('desmontar', d.id); await loadStatus(); } }
+      : { icone: '💽', texto: 'Montar como disco', fn: async function () { if (linhaAtiva) await quickToggleMount('telegram'); else await acaoCanal('montar', d.id, { point: d.pontoGuardado || 'auto' }); await loadStatus(); } },
+    ((canaisUi.dados && canaisUi.dados.plataforma) || (state.status && state.status.platform) || '') !== 'win32' && !/^[A-Za-z]:$/.test(d.ponto || d.pontoGuardado || '') ? null
+      : { icone: '🔤', texto: d.ponto ? 'Alterar letra da unidade ' + d.ponto : 'Escolher letra e montar', fn: function () { return abrirAlterarLetra(d.id); } },
+    '-',
+    { icone: '✎', texto: 'Renomear disco', fn: async function () { await carregarCanais(); renomearCanalUi(d.id); } },
+    { icone: '↻', texto: 'Reconstruir índice', fn: async function () { await acaoCanal('reconstruir', d.id); await loadStatus(); } },
+    { icone: '🧹', texto: 'Formatar disco…', perigo: true, fn: function () { return abrirFormatarCanal(d.id); } },
+    { icone: '⚙️', texto: 'Definições dos discos', fn: function () { return openSettings('canais'); } },
+  ]);
+}
+function ctxDiscoGdrive(ev) {
+  const s = state.status || {};
+  const eff = new Set(effectiveSources());
+  const pt = s.mounts && s.mounts.gdrive;
+  ctxMostrar(ev, [
+    { icone: '👁', texto: 'Ativar no painel', negrito: !eff.has('gdrive'), desativado: !s.gdriveLoggedIn || eff.has('gdrive'), fn: async function () { await toggleUiSource('gdrive'); await loadStatus(); } },
+    { icone: '🚫', texto: 'Desativar no painel', desativado: !eff.has('gdrive'), fn: async function () { await toggleUiSource('gdrive'); await loadStatus(); } },
+    '-',
+    { icone: '🪟', texto: 'Abrir ' + (pt || '') + ' no Explorador', desativado: !pt, fn: function () { return abrirNoExplorador(pt); } },
+    { icone: pt ? '⏏' : '💽', texto: pt ? 'Desmontar ' + pt : 'Montar como disco', desativado: !s.gdriveLoggedIn, fn: async function () { await quickToggleMount('gdrive'); await loadStatus(); } },
+    (s.platform || '') !== 'win32' ? null
+      : { icone: '🔤', texto: pt ? 'Alterar letra da unidade ' + pt : 'Escolher letra e montar', desativado: !s.gdriveLoggedIn, fn: function () { return abrirAlterarLetraGdrive(); } },
+    { icone: '⇅', texto: 'Sincronizar Google Drive', desativado: !s.gdriveLoggedIn, fn: async function () {
+      await api('/_api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sources: ['gdrive'] }) });
+      toast('Google Drive sincronizado.'); await loadList();
+    } },
+    { icone: '⚙️', texto: 'Definições do Google Drive', fn: function () { return openSettings('gdrive'); } },
+  ]);
+}
+document.addEventListener('contextmenu', function (ev) {
+  if (ev.defaultPrevented) return;
+  const t = ev.target;
+  const campo = t.closest && t.closest('input:not([type=checkbox]):not([type=radio]):not([type=file]), textarea');
+  if (campo) return ctxTexto(ev, campo);
+  if (t.closest('.modal-bg.show .modal')) { ev.preventDefault(); return; }
+  const discoEl = t.closest('[data-disco]');
+  if (discoEl) {
+    const d = (state.discos || []).find(function (x) { return x.id === discoEl.dataset.disco; });
+    if (d) return ctxDiscoTelegram(ev, d, false);
+  }
+  if (t.closest('#mountRowTg')) {
+    const d = (state.discos || []).find(function (x) { return x.ativo; });
+    if (d) return ctxDiscoTelegram(ev, d, true);
+    return ctxMostrar(ev, [{ icone: '💽', texto: 'Montar / desmontar Telegram', fn: function () { return quickToggleMount('telegram'); } }].concat(['-'], ctxItensComuns()));
+  }
+  if (t.closest('#mountRowGd')) return ctxDiscoGdrive(ev);
+  const pasta = t.closest('#folderTree [data-path]');
+  if (pasta) {
+    const p = pasta.dataset.path;
+    return ctxMostrar(ev, [
+      { icone: '📂', texto: 'Abrir', negrito: true, fn: function () { return go(p); } },
+      { icone: '📁', texto: 'Nova subpasta aqui', fn: async function () { await go(p); openMkdir(); } },
+      { icone: '📋', texto: 'Copiar caminho', fn: function () { return copiarCaminho(p); } },
+    ]);
+  }
+  if (t.closest('#navTrash')) {
+    return ctxMostrar(ev, [
+      { icone: '♻️', texto: 'Abrir reciclagem', negrito: true, fn: function () { return go('/_trash'); } },
+      { icone: '🗑', texto: 'Esvaziar reciclagem', perigo: true, fn: async function () { await go('/_trash'); return confirmEmptyTrash(); } },
+    ]);
+  }
+  const nav = t.closest('#navRoot, #navRecent, #navStarred');
+  if (nav) {
+    const destino = { navRoot: '/', navRecent: '/_recent', navStarred: '/_starred' }[nav.id];
+    return ctxMostrar(ev, [{ icone: '📂', texto: 'Abrir', negrito: true, fn: function () { return go(destino); } }, '-'].concat(ctxItensComuns()));
+  }
+  const crumb = t.closest('#crumbs .crumb[data-path]');
+  if (crumb) {
+    const p = crumb.dataset.path;
+    return ctxMostrar(ev, [
+      { icone: '📂', texto: 'Abrir', negrito: true, fn: function () { return go(p); } },
+      { icone: '📋', texto: 'Copiar caminho', fn: function () { return copiarCaminho(p); } },
+    ]);
+  }
+  if (t.closest('#content')) return ctxAreaVazia(ev);
+  return ctxMostrar(ev, ctxItensComuns());
+});
+document.addEventListener('click', function (e) {
+  const m = document.getElementById('ctxMenu');
+  if (m && m.classList.contains('show') && !m.contains(e.target)) closeCtx();
+});
+function switchSettingsTab(tab) {
+  const map = { drive: ['tabDriveBtn', 'tabDrive'], cache: ['tabCacheBtn', 'tabCache'], account: ['tabAcctBtn', 'tabAccount'], gdrive: ['tabGdBtn', 'tabGdrive'], canais: ['tabCanaisBtn', 'tabCanais'], cifra: ['tabCifraBtn', 'tabCifra'] };
+  if (tab === 'canais') carregarCanais();
+  if (tab === 'cifra') carregarCifra();
+  for (const [k, [bId, pId]] of Object.entries(map)) {
+    document.getElementById(bId)?.classList.toggle('active', k === tab);
+    const pane = document.getElementById(pId);
+    if (pane) pane.style.display = k === tab ? 'flex' : 'none';
+  }
+}
+
+async function refreshSettings() {
+  try {
+    const s = await api('/_api/settings');
+    state.settings = s;
+    // Aba 1: 2 Discos Virtuais Independentes & Arranque
+    const mTg = s.mounts?.telegram || s.mount || {};
+    const mGd = s.mounts?.gdrive || {};
+
+    document.getElementById('setMountStatusTg').textContent = mTg.active ? ('🟢 Telegram montado em ' + mTg.point) : '⚪ Disco Virtual Telegram desligado';
+    document.getElementById('setMountSubTg').textContent = mTg.active
+      ? 'Unidade Telegram ativa no sistema.'
+      : (mTg.available ? 'Ligue para montar a unidade virtual do Telegram.' : 'Ligue primeiro a conta Telegram na aba Telegram.');
+    document.getElementById('btnMountOnTg').disabled = !!mTg.active || !mTg.available;
+    document.getElementById('btnMountOffTg').disabled = !mTg.active;
+    document.getElementById('chkAutoMountTg').checked = !!mTg.autoMount;
+
+    document.getElementById('setMountStatusGd').textContent = mGd.active ? ('🟢 Google Drive montado em ' + mGd.point) : '⚪ Disco Virtual Google Drive desligado';
+    document.getElementById('setMountSubGd').textContent = mGd.active
+      ? 'Unidade Google Drive ativa no sistema (API v3 em tempo real).'
+      : (mGd.available ? 'Ligue para montar a unidade virtual do Google Drive.' : 'Ligue primeiro a conta Google Drive na aba Google Drive.');
+    document.getElementById('btnMountOnGd').disabled = !!mGd.active || !mGd.available;
+    document.getElementById('btnMountOffGd').disabled = !mGd.active;
+    document.getElementById('chkAutoMountGd').checked = !!mGd.autoMount;
+
+    document.getElementById('chkAutoStart').checked = !!s.autoStart;
+    document.getElementById(s.aoFecharJanela === 'sair' ? 'radFecharSair' : 'radFecharBandeja').checked = true;
+    document.getElementById('aoFecharHint').textContent = s.bandejaAtiva
+      ? 'Na bandeja, clique no ícone para voltar a abrir o painel; o clique direito tem Abrir, Fechar painel, Reiniciar e Sair.'
+      : 'Neste sistema não há ícone na bandeja: com «Minimizar», a ' + document.title + ' continua a funcionar e volta a abrir pelo atalho Iniciar-Teldra.';
+
+    if (s.platform === 'win32') {
+      document.getElementById('winLetterWrapTg').style.display = '';
+      document.getElementById('linuxMountWrapTg').style.display = 'none';
+      document.getElementById('winLetterWrapGd').style.display = '';
+      document.getElementById('linuxMountWrapGd').style.display = 'none';
+      document.getElementById('lblAutoStart').textContent = 'Iniciar automaticamente com o Windows (em segundo plano, sem janela preta)';
+      const selTg = document.getElementById('winLetterSelTg');
+      selTg.innerHTML = (s.freeLettersTelegram || s.freeLetters || []).map(l => '<option value="' + esc(l.letter) + '"' + (l.letter === mTg.configuredPoint ? ' selected' : '') + '>' + esc(l.letter) + (l.current ? ' (atual)' : ' (livre)') + '</option>').join('');
+      const selGd = document.getElementById('winLetterSelGd');
+      selGd.innerHTML = (s.freeLettersGdrive || s.freeLetters || []).map(l => '<option value="' + esc(l.letter) + '"' + (l.letter === mGd.configuredPoint ? ' selected' : '') + '>' + esc(l.letter) + (l.current ? ' (atual)' : ' (livre)') + '</option>').join('');
+    } else {
+      document.getElementById('winLetterWrapTg').style.display = 'none';
+      document.getElementById('linuxMountWrapTg').style.display = '';
+      document.getElementById('winLetterWrapGd').style.display = 'none';
+      document.getElementById('linuxMountWrapGd').style.display = '';
+      document.getElementById('linuxMountInpTg').value = mTg.configuredPoint || 'auto';
+      document.getElementById('linuxMountInpGd').value = mGd.configuredPoint || '~/Google Drive';
+      document.getElementById('lblAutoStart').textContent = 'Iniciar automaticamente com o Linux (~/.config/autostart)';
+    }
+
+    // Componentes opcionais (escolhidos no instalador)
+    const comp = s.componentes || {};
+    const linhaComp = (ok, nome, semEle) => (ok ? '✅ ' : '⚪ ') + '<b>' + nome + '</b>' + (ok ? '' : ' <span style="color:var(--muted)">— ' + semEle + '</span>');
+    const linhasComp = [
+      linhaComp(comp.ffmpeg, 'FFmpeg', 'não está: sem legendas embutidas, sem troca de áudio e sem adaptação de vídeos que o navegador não lê.'),
+    ];
+    if (comp.winfsp !== null && comp.winfsp !== undefined) linhasComp.push(linhaComp(comp.winfsp, 'WinFsp', 'não está: não há discos no Explorador, só o painel.'));
+    document.getElementById('listaComponentes').innerHTML = linhasComp.join('<br>');
+    document.getElementById('selVideoNaoLido').value = prefVideoNaoLido();
+    document.getElementById('selAbrirTd').value = prefAbrir('td');
+    document.getElementById('selAbrirGd').value = prefAbrir('gd');
+    document.getElementById('lblVlc').innerHTML = comp.vlc
+      ? '✅ <b>' + esc(comp.vlc) + '</b> encontrado: "Abrir no programa do sistema" abre os vídeos e as músicas nele, sem precisar do disco montado.'
+      : '⚪ VLC não encontrado: "Abrir no programa do sistema" usa o disco montado e o programa que o sistema tem para cada tipo de ficheiro. Se instalares o VLC, o Teldra passa a usá-lo sozinho.';
+
+    // Aba Telegram
+    document.getElementById('setAcctTitle').textContent = s.telegramLoggedIn ? ('✓ Conectado como ' + (s.account || 'Telegram')) : 'Não autenticado no Telegram';
+    document.getElementById('setAcctSub').textContent = s.telegramLoggedIn
+      ? (s.channel ? ('Canal ativo: ' + s.channel.title + ' (id ' + s.channel.id + ')') : 'Sessão ativa')
+      : (s.hasKey ? 'Inicia sessão por QR Code ou telefone abaixo.' : 'Primeiro guarda a tua chave da API (passos abaixo), depois inicia sessão.');
+    document.getElementById('btnLogout').style.display = s.telegramLoggedIn ? '' : 'none';
+    const origemChave = { dados: 'guardada na pasta de dados', ambiente: 'definida por variáveis de ambiente', embutida: 'ficheiro antigo da versão portátil' };
+    document.getElementById('apiModeLbl').textContent = s.hasKey
+      ? ('✓ Chave configurada (API ID: ' + s.apiIdMasked + ', ' + (origemChave[s.keySource] || s.keySource) + ').')
+      : '⚠️ Ainda não há chave neste PC. Sem ela não é possível ligar o Telegram (o Google Drive funciona na mesma). Segue os passos abaixo.';
+    document.getElementById('lblPastaChave').textContent = (s.dataDir || 'dados') + (s.platform === 'win32' ? '\\' : '/') + 'config.json';
+    document.getElementById('btnRemoverChave').style.display = s.keySource === 'dados' ? '' : 'none';
+    const cardChave = document.getElementById('cardChaveApi');
+    cardChave.style.borderColor = s.hasKey ? '' : '#e0a100';
+    if (!s.hasKey) {
+      document.getElementById('passosChaveApi').open = true;
+      // Sem chave, o cartão da chave sobe para o topo da aba Telegram: é o primeiro passo
+      const aba = document.getElementById('tabAccount');
+      if (aba.firstElementChild !== cardChave) aba.insertBefore(cardChave, aba.firstElementChild);
+    }
+
+    // Limites de Taxa (anti-FloodWait)
+    if (s.telegramRate) {
+      const tr = s.telegramRate;
+      document.getElementById('inpRateMs').value = tr.intervalMs;
+      document.getElementById('inpRateBurst').value = tr.burst;
+      document.getElementById('inpRateWorkers').value = tr.workers;
+      markRatePresetByValues(tr);
+      const floodTxt = tr.flood && tr.flood.active
+        ? ' ⚠️ Degradado: 1 worker · cooldown ' + tr.flood.cooldownRemainingSec + 's · FloodWaits: ' + tr.flood.count
+        : ' · FloodWaits recebidos: ' + (tr.flood?.count || 0);
+      document.getElementById('tgRateStatus').textContent = 'Ativo: ' + tr.intervalMs + ' ms entre pedidos · burst ' + tr.burst + ' · workers ' + tr.workers + ' (efetivos ' + tr.workersEffective + ').' + floodTxt;
+    }
+
+    // Aba Cache
+    if (s.cache) {
+      document.getElementById('cacheTotalLbl').textContent = 'Espaço local em cache: ' + fmtBytes(s.cache.totalBytes);
+      document.getElementById('cacheBreakLbl').textContent = 'VFS rclone: ' + fmtBytes(s.cache.vfsBytes)
+        + ' · Prévias: ' + fmtBytes(s.cache.previasBytes)
+        + ' · Temporários: ' + fmtBytes(s.cache.tempBytes);
+      if (s.cache.limits) {
+        document.getElementById('selVfsSize').value = s.cache.limits.vfsMaxSize || '1G';
+        document.getElementById('selVfsAge').value = s.cache.limits.vfsMaxAge || '5m';
+        document.getElementById('selPrevMb').value = String(s.cache.limits.previasMaxMb || 512);
+      }
+    }
+
+    // Aba Google Drive
+    if (s.gdrive) {
+      document.getElementById('gdRedirectUri').value = s.gdriveRedirectUri || '';
+      document.getElementById('gdStatusTitle').textContent = s.gdrive.connected
+        ? ('✓ Conectado: ' + (s.gdrive.email || s.gdrive.userName || 'Google Drive'))
+        : 'Google Drive não ligado';
+      const qStr = s.gdrive.quota && s.gdrive.quota.limit
+        ? (' · Usado: ' + fmtBytes(s.gdrive.quota.usage) + ' / ' + fmtBytes(s.gdrive.quota.limit))
+        : '';
+      const gdSyncLbl = s.gdrive.clientSource === 'rclone' ? '60 s · rclone partilhado' : '15 s · quota exclusiva';
+      document.getElementById('gdStatusSub').textContent = s.gdrive.connected
+        ? ('Sincronização delta em tempo real (changes.list ' + gdSyncLbl + ') ativa em ' + s.gdrive.subRaiz + qStr)
+        : 'Sincronização em tempo real via API v3 (changes.list) — sem bisync nem ficheiros duplicados!';
+      const errBox = document.getElementById('gdLastErrBox');
+      if (errBox) {
+        if (s.gdrive.lastError) {
+          errBox.style.display = '';
+          errBox.textContent = '⚠️ Última sincronização: ' + s.gdrive.lastError;
+        } else {
+          errBox.style.display = 'none';
+          errBox.textContent = '';
+        }
+      }
+      document.getElementById('btnGdLogout').style.display = s.gdrive.connected ? '' : 'none';
+      document.getElementById('btnGdConnect').disabled = !s.gdrive.configured;
+      const passosGd = document.getElementById('passosGdOAuth');
+      if (passosGd && !passosGd.dataset.visto) { passosGd.open = !s.gdrive.configured; passosGd.dataset.visto = '1'; }
+      if (s.gdrive.configured) {
+        document.getElementById('gdCredInfo').textContent = '✓ Credenciais OAuth próprias guardadas (Client ID: ' + s.gdrive.clientIdMasked + '). Clique em "Entrar com Google" para usar quota exclusiva.';
+      }
+    }
+  } catch (e) { toast('Erro ao ler definições: ' + e.message); }
+}
+
+async function saveCacheLimits() {
+  const vfsMaxSize = document.getElementById('selVfsSize').value;
+  const vfsMaxAge = document.getElementById('selVfsAge').value;
+  const previasMaxMb = Number(document.getElementById('selPrevMb').value);
+  try {
+    await api('/_api/cache/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ vfsMaxSize, vfsMaxAge, previasMaxMb }) });
+    toast('Limites de cache atualizados!');
+    await refreshSettings();
+  } catch (e) { toast('Erro: ' + e.message); }
+}
+
+async function clearCacheNow() {
+  try {
+    const r = await api('/_api/cache/clear', { method: 'POST' });
+    toast('Cache limpa! Libertados ' + fmtBytes(r.freedBytes || 0) + '.');
+    await refreshSettings();
+  } catch (e) { toast('Erro ao limpar cache: ' + e.message); }
+}
+
+async function startGdriveQuick() {
+  const msg = document.getElementById('gdQuickMsg');
+  document.getElementById('btnGdQuickCancel').style.display = '';
+  msg.textContent = 'A abrir o teu browser para autorizar o Google Drive...';
+  try {
+    await api('/_api/gdrive/auth/quick', { method: 'POST' });
+    msg.textContent = 'À espera da autorização no browser (faz login e clica em Permitir)...';
+    let tries = 0;
+    const t = setInterval(async () => {
+      tries++;
+      if (tries > 300) { clearInterval(t); return; }
+      try {
+        const st = await api('/_api/gdrive/auth/quick/status');
+        if (st.state === 'syncing') {
+          msg.textContent = 'Conta autorizada! A sincronizar ficheiros do Google Drive (pode aguardar alguns segundos se a quota partilhada estiver ocupada)...';
+        } else if (st.state === 'done') {
+          clearInterval(t);
+          document.getElementById('btnGdQuickCancel').style.display = 'none';
+          msg.textContent = st.warning ? ('Conta ligada! Aviso: ' + st.warning) : '';
+          toast(st.warning ? 'Google Drive ligado! A sincronização será retomada em segundo plano.' : 'Google Drive ligado com sucesso!', st.warning ? 6000 : 3000);
+          await refreshSettings();
+          await loadStatus();
+          await go('/');
+        } else if (st.state === 'error') {
+          clearInterval(t);
+          document.getElementById('btnGdQuickCancel').style.display = 'none';
+          msg.textContent = 'Erro: ' + (st.error || 'login cancelado.');
+        }
+      } catch {}
+    }, 2000);
+  } catch (e) {
+    document.getElementById('btnGdQuickCancel').style.display = 'none';
+    msg.textContent = 'Erro: ' + e.message;
+  }
+}
+async function cancelGdriveQuick() {
+  await api('/_api/gdrive/auth/quick/cancel', { method: 'POST' }).catch(() => {});
+  document.getElementById('btnGdQuickCancel').style.display = 'none';
+  document.getElementById('gdQuickMsg').textContent = '';
+}
+
+/** Copia o tutorial da credencial Google em texto simples, com os links por extenso. */
+function copiarTutorialGd() {
+  const itens = [...document.querySelectorAll('#gdTutorialLista li')];
+  const linhas = itens.map((li, n) => {
+    const links = [...li.querySelectorAll('a')].map((a) => '   ' + a.textContent.trim() + ': ' + a.href);
+    return (n + 1) + '. ' + li.textContent.replace(/\s+/g, ' ').trim() + (links.length ? '\n' + links.join('\n') : '');
+  });
+  const texto = 'Teldra: criar a credencial Google (OAuth) própria\n\n' + linhas.join('\n\n') + '\n';
+  navigator.clipboard?.writeText(texto).then(() => toast('Passos copiados!')).catch(() => toast('Não foi possível copiar.'));
+}
+
+async function importGdriveJson(file) {
+  if (!file) return;
+  try {
+    const raw = JSON.parse(await file.text());
+    const cfg = raw.installed || raw.web || raw;
+    const clientId = String(cfg.client_id || '').trim();
+    const clientSecret = String(cfg.client_secret || '').trim();
+    if (!clientId || !clientSecret) throw new Error('JSON não contém client_id e client_secret.');
+    document.getElementById('inpGdId').value = clientId;
+    document.getElementById('inpGdSecret').value = clientSecret;
+    await saveGdriveCreds();
+  } catch (e) { toast('Ficheiro JSON inválido: ' + e.message, 5000); }
+}
+
+async function saveGdriveCreds() {
+  const clientId = document.getElementById('inpGdId').value.trim();
+  const clientSecret = document.getElementById('inpGdSecret').value.trim();
+  if (!clientId || !clientSecret) { toast('Preencha Client ID e Client Secret.'); return; }
+  try {
+    await api('/_api/gdrive/credentials', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clientId, clientSecret }) });
+    document.getElementById('inpGdId').value = '';
+    document.getElementById('inpGdSecret').value = '';
+    toast('Credenciais Google guardadas! Clique em "Entrar com Google".');
+    await refreshSettings();
+  } catch (e) { toast('Erro: ' + e.message, 5000); }
+}
+
+async function startGdriveOAuth() {
+  try {
+    const prevWasRclone = state.settings?.gdrive?.clientSource === 'rclone';
+    await api('/_api/gdrive/auth/start', { method: 'POST' });
+    toast('Navegador aberto para autorizar Google Drive... A aguardar confirmação.', 5000);
+    let tries = 0;
+    const t = setInterval(async () => {
+      tries++;
+      if (tries > 90) { clearInterval(t); return; }
+      try {
+        const s = await api('/_api/settings');
+        const ready = s.gdrive?.connected && (!prevWasRclone || s.gdrive.clientSource === 'custom');
+        if (ready) {
+          clearInterval(t);
+          toast('Google Drive ligado com quota exclusiva!');
+          await refreshSettings();
+          await loadStatus();
+          await go('/');
+        }
+      } catch {}
+    }, 2000);
+  } catch (e) { toast('Erro OAuth Google: ' + e.message, 5000); }
+}
+
+async function doGdriveLogout() {
+  if (!confirm('Desligar a conta Google Drive?')) return;
+  try {
+    await api('/_api/gdrive/logout', { method: 'POST' });
+    toast('Google Drive desligado.');
+    await refreshSettings();
+    await loadStatus();
+    await go('/');
+  } catch (e) { toast('Erro: ' + e.message); }
+}
+
+async function mountAction(target, turnOn) {
+  const lbl = target === 'gdrive' ? 'Google Drive' : 'Telegram';
+  toast((turnOn ? 'A montar unidade ' : 'A desmontar unidade ') + lbl + '...');
+  try {
+    if (turnOn) {
+      const isWin = (state.settings?.platform || state.status?.platform) === 'win32';
+      const elId = target === 'gdrive'
+        ? (isWin ? 'winLetterSelGd' : 'linuxMountInpGd')
+        : (isWin ? 'winLetterSelTg' : 'linuxMountInpTg');
+      const pt = document.getElementById(elId)?.value?.trim();
+      const r = await api('/_api/mount/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target, point: pt || undefined }),
+      });
+      toast('Unidade ' + lbl + ' montada em ' + (r.point || 'sucesso') + '!');
+    } else {
+      await api('/_api/mount/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target }),
+      });
+      toast('Unidade ' + lbl + ' desmontada.');
+    }
+    await loadStatus();
+    if (document.getElementById('settingsModal').classList.contains('show')) await refreshSettings();
+  } catch (e) { toast('Erro na montagem (' + lbl + '): ' + e.message, 5000); }
+}
+
+async function applyMountPoint(target) {
+  const isWin = state.settings?.platform === 'win32';
+  const elId = target === 'gdrive'
+    ? (isWin ? 'winLetterSelGd' : 'linuxMountInpGd')
+    : (isWin ? 'winLetterSelTg' : 'linuxMountInpTg');
+  const pt = document.getElementById(elId)?.value?.trim();
+  if (!pt) return;
+  const lbl = target === 'gdrive' ? 'Google Drive' : 'Telegram';
+  toast('A atualizar unidade ' + lbl + ' para ' + pt + '...');
+  try {
+    const payload = target === 'gdrive' ? { mountPointGdrive: pt } : { mountPointTelegram: pt };
+    await api('/_api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    toast('Unidade ' + lbl + ' alterada para ' + pt + '!');
+    await refreshSettings();
+    await loadStatus();
+  } catch (e) { toast('Erro ao alterar unidade: ' + e.message, 5000); }
+}
+
+async function saveAutoMount(target, val) {
+  try {
+    const payload = target === 'gdrive' ? { autoMountGdrive: val } : { autoMountTelegram: val };
+    await api('/_api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    toast((target === 'gdrive' ? 'Google Drive: ' : 'Telegram: ') + (val ? 'monta no próximo arranque.' : 'fica desligado no próximo arranque.'));
+  } catch (e) { toast('Erro: ' + e.message); }
+}
+
+async function guardarAoFechar(val) {
+  try {
+    await api('/_api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ aoFecharJanela: val }) });
+    toast(val === 'sair' ? 'Ao fechar o painel, o Teldra sai e desmonta os discos.' : 'Ao fechar o painel, o Teldra fica na bandeja de notificações.');
+  } catch (e) { toast('Erro: ' + e.message, 5000); await refreshSettings(); }
+}
+
+async function saveAutoStart(val) {
+  try {
+    await api('/_api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ autoStart: val }) });
+    toast(val ? 'Arranque automático com o sistema ATIVADO.' : 'Arranque automático com o sistema DESATIVADO.');
+    await refreshSettings();
+  } catch (e) { toast('Erro: ' + e.message, 5000); await refreshSettings(); }
+}
+
+function toggleHashVis() {
+  const i = document.getElementById('inpApiHash');
+  i.type = i.type === 'password' ? 'text' : 'password';
+}
+
+async function saveApiCreds(useDefault) {
+  const apiId = document.getElementById('inpApiId').value.trim();
+  const apiHash = document.getElementById('inpApiHash').value.trim();
+  if (!useDefault && (!apiId || !apiHash)) {
+    toast('Preencha o API ID e o API Hash.');
+    return;
+  }
+  const temSessao = !!(state.settings && state.settings.telegramLoggedIn);
+  if (useDefault && !confirm('Remover a chave da API deste PC? A sessão do Telegram termina e só volta com uma chave nova.')) return;
+  if (!useDefault && temSessao && !confirm('Guardar esta chave? A sessão atual termina e tens de iniciar sessão outra vez com a chave nova.')) return;
+  try {
+    await api('/_api/auth/credentials', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ apiId, apiHash, useDefault }) });
+    document.getElementById('inpApiId').value = '';
+    document.getElementById('inpApiHash').value = '';
+    toast(useDefault ? 'Chave removida deste PC.' : 'Chave guardada! Agora inicia sessão por QR Code ou telefone abaixo.');
+    await refreshSettings();
+    await loadStatus();
+  } catch (e) { toast('Erro: ' + e.message, 5000); }
+}
+
+/** Mensagem da caixa de login; ok=true mostra-a a verde. */
+function msgLogin(texto, ok) {
+  const el = document.getElementById('authStatusMsg');
+  el.textContent = texto;
+  el.style.color = ok ? 'var(--ok)' : '';
+  el.style.fontWeight = ok ? '700' : '';
+  el.style.fontSize = ok ? '14px' : '';
+}
+
+/**
+ * Fim do login (QR, telefone ou 2FA): «Login efetuado com sucesso» a verde, fecha as Definições e abre
+ * o Meu Drive. Se o canal ainda estiver a ser lido, o Meu Drive mostra «A carregar o disco» e abre-se
+ * sozinho quando acabar (vigiarCarregamentoTelegram).
+ */
+async function loginConcluido() {
+  state.qrPreparando = false;
+  stopQrPolling();
+  document.getElementById('twoFaWrap').style.display = 'none';
+  document.getElementById('qrDisplay').style.display = 'none';
+  document.getElementById('btnQrCancel').style.display = 'none';
+  document.getElementById('phoneCodeWrap').style.display = 'none';
+  document.getElementById('inpPhoneCode').value = '';
+  msgLogin('✓ Login efetuado com sucesso', true);
+  try { await refreshSettings(); } catch {}
+  msgLogin('✓ Login efetuado com sucesso', true);
+  await new Promise(function (r) { setTimeout(r, 1500); });
+  closeSettings();
+  msgLogin('', false);
+  await loadStatus();
+  await go('/');
+}
+
+function switchLoginMode(m) {
+  document.getElementById('modeQrBtn').classList.toggle('active', m === 'qr');
+  document.getElementById('modePhBtn').classList.toggle('active', m === 'phone');
+  document.getElementById('loginQrBox').style.display = m === 'qr' ? '' : 'none';
+  document.getElementById('loginPhoneBox').style.display = m === 'phone' ? 'flex' : 'none';
+}
+
+function stopQrPolling() {
+  if (state.qrPollTimer) { clearInterval(state.qrPollTimer); state.qrPollTimer = null; }
+}
+
+async function startQrLogin() {
+  stopQrPolling();
+  document.getElementById('authStatusMsg').textContent = 'A gerar QR Code...';
+  document.getElementById('twoFaWrap').style.display = 'none';
+  try {
+    const r = await api('/_api/auth/qr/start', { method: 'POST' });
+    updateQrUi(r);
+    state.qrPollTimer = setInterval(async () => {
+      try {
+        const st = await api('/_api/auth/qr/status');
+        updateQrUi(st);
+      } catch {}
+    }, 1500);
+  } catch (e) {
+    document.getElementById('authStatusMsg').textContent = 'Erro: ' + e.message;
+  }
+}
+
+async function updateQrUi(st) {
+  if (st.state !== 'preparing') state.qrPreparando = false;
+  const box = document.getElementById('qrDisplay');
+  const cancelBtn = document.getElementById('btnQrCancel');
+  if (st.state === 'waiting') {
+    cancelBtn.style.display = '';
+    if (st.qrDataUrl) {
+      document.getElementById('qrImg').src = st.qrDataUrl;
+      box.style.display = 'flex';
+      document.getElementById('authStatusMsg').textContent = 'À espera que leia o QR no telemóvel...';
+    }
+  } else if (st.state === 'preparing') {
+    state.qrPreparando = true;
+    box.style.display = 'none';
+    cancelBtn.style.display = 'none';
+    document.getElementById('twoFaWrap').style.display = 'none';
+    document.getElementById('authStatusMsg').textContent = 'Sessão autenticada! A localizar ou criar o canal TeleDrive...';
+  } else if (st.state === 'need_password') {
+    stopQrPolling();
+    box.style.display = 'none';
+    cancelBtn.style.display = 'none';
+    document.getElementById('twoFaWrap').style.display = '';
+    document.getElementById('authStatusMsg').textContent = 'QR aprovado! Introduza a palavra-passe 2FA do Telegram.';
+  } else if (st.state === 'done') {
+    stopQrPolling();
+    box.style.display = 'none';
+    cancelBtn.style.display = 'none';
+    document.getElementById('twoFaWrap').style.display = 'none';
+    await loginConcluido();
+  } else if (st.state === 'error') {
+    stopQrPolling();
+    box.style.display = 'none';
+    cancelBtn.style.display = 'none';
+    document.getElementById('authStatusMsg').textContent = 'Erro no login QR: ' + (st.error || 'tente novamente');
+  }
+}
+
+async function cancelQrLogin() {
+  stopQrPolling();
+  await api('/_api/auth/qr/cancel', { method: 'POST' }).catch(() => {});
+  document.getElementById('qrDisplay').style.display = 'none';
+  document.getElementById('btnQrCancel').style.display = 'none';
+  document.getElementById('authStatusMsg').textContent = '';
+}
+
+async function sendPhoneCode() {
+  const phone = document.getElementById('inpPhone').value.trim();
+  if (!phone) return;
+  document.getElementById('authStatusMsg').textContent = 'A enviar código...';
+  try {
+    const r = await api('/_api/auth/phone/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone }) });
+    document.getElementById('phoneCodeWrap').style.display = '';
+    document.getElementById('authStatusMsg').textContent = r.viaApp ? 'Código enviado na app Telegram.' : 'Código enviado por SMS.';
+  } catch (e) { document.getElementById('authStatusMsg').textContent = 'Erro: ' + e.message; }
+}
+
+async function confirmPhoneCode() {
+  const code = document.getElementById('inpPhoneCode').value.trim();
+  if (!code) return;
+  document.getElementById('authStatusMsg').textContent = 'A autenticar e a preparar o canal TeleDrive...';
+  try {
+    const r = await api('/_api/auth/phone/code', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+    if (r.needPassword) {
+      document.getElementById('twoFaWrap').style.display = '';
+      document.getElementById('authStatusMsg').textContent = 'Introduza a palavra-passe 2FA do Telegram.';
+    } else {
+      await loginConcluido();
+    }
+  } catch (e) { document.getElementById('authStatusMsg').textContent = 'Erro: ' + e.message; }
+}
+
+async function submit2Fa() {
+  const password = document.getElementById('inp2Fa').value;
+  if (!password) return;
+  document.getElementById('authStatusMsg').textContent = 'A validar 2FA e a preparar o canal TeleDrive...';
+  try {
+    await api('/_api/auth/2fa', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) });
+    document.getElementById('inp2Fa').value = '';
+    document.getElementById('twoFaWrap').style.display = 'none';
+    await loginConcluido();
+  } catch (e) { document.getElementById('authStatusMsg').textContent = 'Palavra-passe 2FA incorreta: ' + e.message; }
+}
+
+async function doLogout() {
+  if (!confirm('Terminar sessão no Telegram e desmontar o disco virtual?')) return;
+  try {
+    await api('/_api/auth/logout', { method: 'POST' });
+    toast('Sessão terminada.');
+    await refreshSettings();
+    await loadStatus();
+    await loadList();
+  } catch (e) { toast('Erro: ' + e.message); }
+}
+
+const RATE_PRESETS = {
+  padrao: { intervalMs: 50, burst: 10, workers: 8 },
+  conservador: { intervalMs: 50, burst: 10, workers: 4 }
+};
+function applyRatePreset(nome) {
+  const p = RATE_PRESETS[nome];
+  if (!p) return;
+  document.getElementById('inpRateMs').value = p.intervalMs;
+  document.getElementById('inpRateBurst').value = p.burst;
+  document.getElementById('inpRateWorkers').value = p.workers;
+  toast('Pré-definição "' + (nome === 'padrao' ? 'Padrão' : 'Padrão conservador') + '" aplicada — clica em Guardar para ativar.', 4200);
+}
+function onRateInputChanged() {
+  document.getElementById('presetPadrao').checked = false;
+  document.getElementById('presetConservador').checked = false;
+}
+function markRatePresetByValues(tr) {
+  const iguais = (a, b) => Number(a.intervalMs) === Number(b.intervalMs) && Number(a.burst) === Number(b.burst) && Number(a.workers) === Number(b.workers);
+  const pad = iguais(tr, RATE_PRESETS.padrao);
+  const con = iguais(tr, RATE_PRESETS.conservador);
+  document.getElementById('presetPadrao').checked = pad;
+  document.getElementById('presetConservador').checked = !pad && con;
+}
+
+async function saveTelegramRate() {
+  const telegramRate = {
+    intervalMs: Number(document.getElementById('inpRateMs').value),
+    burst: Number(document.getElementById('inpRateBurst').value),
+    workers: Number(document.getElementById('inpRateWorkers').value),
+  };
+  try {
+    await api('/_api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ telegramRate }) });
+    toast('Limites de taxa atualizados e aplicados em tempo real!');
+    await refreshSettings();
+  } catch (e) { toast('Erro: ' + e.message); }
+}
+

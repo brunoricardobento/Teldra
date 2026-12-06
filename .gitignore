@@ -1,0 +1,45 @@
+# Teldra — .gitignore da raiz
+# O Git é a rede de "voltar atrás" e o fio histórico do projeto.
+
+# Segredos e dados locais da App: sessão Telegram, tokens Google, configs rclone,
+# índices e caches. NUNCA versionar (em qualquer pasta).
+dados/
+# Chave da API do Telegram (api_id/api_hash): fica no disco e nos pacotes, não no git.
+01_Atual/src/chave-api.dat
+*.conf
+config.json
+servidor.json
+gdrive.json
+teledrive.json
+indice.json
+
+# Dependências e binários pesados (regeneram-se com npm install / vêm à parte)
+node_modules/
+vendor/
+
+# Pacotes gerados e zips de entrega: produzem-se do que está versionado
+dist/
+03_Instaladores/Portatil/saida/
+*.zip
+*.tar.gz
+
+# Material que espera decisão do Bruno antes de ser apagado (pode ter segredos)
+_por_apagar/
+
+# Estado interno de agentes (ZCode, Claude Code)
+.zcode/
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+
+# Logs e temporários
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Instaladores e material de referência de outros projetos (pesados, não são nossos)
+09_Referencia/
+
+# Lixo temporário dos fios de trabalho (extrações, cópias de teste, tars, jars): esvazia-se à vontade
+08_Em_curso/_temp/

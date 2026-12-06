@@ -1,0 +1,293 @@
+// ==================== TRANSFERÊNCIAS: PANORAMA DOS ENVIOS E CONFLITOS ====================
+// A caixa do canto mostra o lote de envios inteiro (ficheiros que faltam, bytes, % global e
+// tempo restante), com a lista dos que estão a subir e dos que esperam, expansível.
+// O painel pergunta ao servidor sempre (1,5 s com trabalho, 4 s sem), por isso a caixa
+// volta a aparecer sozinha quando há uma pausa entre ficheiros.
+
+function bytesLegiveis(b) {
+  b = Number(b) || 0;
+  if (b >= 1073741824) return (b / 1073741824).toFixed(2).replace('.', ',') + ' GB';
+  if (b >= 1048576) return (b / 1048576).toFixed(1).replace('.', ',') + ' MB';
+  if (b >= 1024) return Math.round(b / 1024) + ' KB';
+  return b + ' B';
+}
+function tempoLegivel(seg) {
+  if (seg == null || !isFinite(seg)) return '';
+  seg = Math.max(0, Math.round(seg));
+  if (seg < 60) return seg + ' s';
+  if (seg < 3600) return Math.round(seg / 60) + ' min';
+  const h = Math.floor(seg / 3600), m = Math.round((seg % 3600) / 60);
+  return h + ' h' + (m ? ' ' + m + ' min' : '');
+}
+function dataLegivel(ms) {
+  if (!ms) return '—';
+  const d = new Date(ms), z = n => String(n).padStart(2, '0');
+  return z(d.getDate()) + '/' + z(d.getMonth() + 1) + '/' + d.getFullYear() + ' ' + z(d.getHours()) + ':' + z(d.getMinutes());
+}
+function trayAberto() { try { return localStorage.getItem('tdd_tray_aberto') === '1'; } catch (e) { return false; } }
+function alternarTray() {
+  try { localStorage.setItem('tdd_tray_aberto', trayAberto() ? '0' : '1'); } catch (e) {}
+  renderTray((state.status && state.status.active) || []);
+}
+
+/** Junta ao panorama do servidor o que só o painel sabe: ficheiros do navegador ainda por enviar. */
+function panoramaComPainel(envios, ativos) {
+  const fila = (state.filaPainel || []).map(f => ({ nome: f.name, tamanho: f.size || 0, disco: 'painel' }));
+  const u = state.pendingUpload;
+  const uNaNuvem = u && (ativos || []).some(t => t.name === u.nomeServidor && /^(enviando|guardando)/.test(t.type));
+  if (u && !uNaNuvem) fila.unshift({ nome: u.name, tamanho: u.total || 0, disco: 'painel', aPreparar: true });
+  if (!envios && !fila.length) return null;
+  const p = envios ? Object.assign({}, envios, { fila: (envios.fila || []).slice() }) : {
+    ficheirosFeitos: 0, ficheirosTotal: 0, bytesFeitos: 0, bytesTotal: 0, pct: 0, velocidade: 0, segundosRestantes: null, terminado: false, emCurso: [], fila: [], filaMais: 0, falhados: 0,
+  };
+  if (fila.length) {
+    p.terminado = false;
+    p.fila = fila.concat(p.fila);
+    p.ficheirosTotal += fila.length;
+    p.bytesTotal += fila.reduce((s, f) => s + f.tamanho, 0);
+    p.pct = p.bytesTotal ? Math.min(100, Math.round((p.bytesFeitos / p.bytesTotal) * 100)) : 0;
+    if (p.velocidade > 0) p.segundosRestantes = Math.round(Math.max(0, p.bytesTotal - p.bytesFeitos) / p.velocidade);
+  }
+  return p;
+}
+
+// ---------- Operações do painel (criar pasta, mover, copiar, apagar…) com Cancelar ----------
+// Aparecem na caixa do canto se demorarem mais de 0,7 s: tempo a passar, barra (com o
+// progresso do servidor quando há ficheiros para contar, senão a barra de espera) e ✕.
+function novoOpId() { return 'op' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+async function comOperacao(rotulo, fn) {
+  const op = { id: novoOpId(), rotulo: rotulo, inicio: Date.now(), ctrl: new AbortController(), total: 0, feitos: 0, visivel: false, aCancelar: false };
+  state.operacoes = (state.operacoes || []).concat(op);
+  const redesenhar = () => renderTray((state.status && state.status.active) || []);
+  const tVer = setTimeout(() => { op.visivel = true; redesenhar(); }, 700);
+  const relogio = setInterval(() => { if (op.visivel) redesenhar(); }, 1000);
+  try {
+    return await fn(op.id, op.ctrl.signal);
+  } catch (e) {
+    if (e && e.name === 'AbortError') { toast('Pedido cancelado. O que já estava feito no Telegram fica feito.', 5000); try { loadList(); } catch (e2) {} return null; }
+    throw e;
+  } finally {
+    clearTimeout(tVer); clearInterval(relogio);
+    state.operacoes = (state.operacoes || []).filter(x => x !== op);
+    redesenhar();
+  }
+}
+function cancelarOperacao(id) {
+  const op = (state.operacoes || []).find(x => x.id === id);
+  if (!op || op.aCancelar) return;
+  op.aCancelar = true;
+  renderTray((state.status && state.status.active) || []);
+  // O servidor para antes do próximo ficheiro. Se o passo atual for longo, o painel deixa de esperar ao fim de 2 s.
+  api('/_api/operacao/cancelar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id }) }).catch(() => {});
+  setTimeout(() => { try { op.ctrl.abort(); } catch (e) {} }, 2000);
+}
+function linhaOperacao(op) {
+  const seg = Math.round((Date.now() - op.inicio) / 1000);
+  const temPct = op.total > 0;
+  const pct = temPct ? Math.min(100, Math.round((op.feitos / op.total) * 100)) : 0;
+  const det = (op.aCancelar ? 'A cancelar… ' : '') + (temPct ? op.feitos + ' de ' + op.total + ' ficheiro' + (op.total === 1 ? '' : 's') + ' · ' : 'À espera do Telegram · ') + seg + ' s';
+  const b = '<button class="tray-cancel" data-op="' + esc(op.id) + '" onclick="event.stopPropagation();cancelarOperacao(this.dataset.op)" title="Cancelar pedido">✕</button>';
+  return '<div class="tray-item"><div class="tray-row-hd"><span class="tray-nome" title="' + esc(op.rotulo) + '">' + esc(op.rotulo) + '</span>'
+    + '<span style="display:flex;align-items:center;gap:6px">' + (temPct ? '<span>' + pct + '%</span>' : '') + b + '</span></div>'
+    + '<div class="tray-det">' + esc(det) + '</div>'
+    + '<div class="bar' + (temPct ? '' : ' bar-indef') + '"><div style="width:' + (temPct ? pct : 35) + '%"></div></div></div>';
+}
+
+/** Pergunta simples com botões. Devolve o valor do botão escolhido, ou null se fechar. */
+function escolher(titulo, texto, botoes) {
+  return new Promise(function (resolve) {
+    const bg = document.createElement('div');
+    bg.className = 'modal-bg show';
+    const fim = (v) => { bg.remove(); resolve(v); };
+    bg.innerHTML = '<div class="modal" style="max-width:460px"><div class="modal-hd"><h3>' + esc(titulo) + '</h3><button class="btn sm" data-v="">✕</button></div>'
+      + '<div class="modal-bd"><p style="margin:0;font-size:13px;line-height:1.5">' + esc(texto) + '</p></div>'
+      + '<div class="modal-ft" style="flex-wrap:wrap">' + botoes.map(b => '<button class="btn' + (b.principal ? ' primary' : '') + '" data-v="' + esc(b.valor) + '">' + esc(b.texto) + '</button>').join('') + '</div></div>';
+    bg.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-v]');
+      if (btn) fim(btn.dataset.v || null);
+      else if (e.target === bg) fim(null);
+    });
+    document.body.appendChild(bg);
+  });
+}
+
+function linhaTransferencia(nome, pct, detalhe, botao) {
+  return '<div class="tray-item"><div class="tray-row-hd"><span class="tray-nome" title="' + esc(nome) + '">' + esc(nome) + '</span>'
+    + '<span style="display:flex;align-items:center;gap:6px"><span>' + pct + '%</span>' + (botao || '') + '</span></div>'
+    + (detalhe ? '<div class="tray-det">' + esc(detalhe) + '</div>' : '')
+    + '<div class="bar"><div style="width:' + pct + '%"></div></div></div>';
+}
+
+function renderTray(active) {
+  const el = document.getElementById('tray');
+  if (!el) return;
+  active = active || [];
+  const p = panoramaComPainel(state.envios || null, active);
+  const partes = [];
+  const aberto = trayAberto();
+
+  if (p) {
+    const faltam = Math.max(0, p.ficheirosTotal - p.ficheirosFeitos);
+    let titulo, linha2;
+    if (p.terminado) {
+      titulo = '✓ Envios concluídos: ' + p.ficheirosFeitos + ' ficheiro' + (p.ficheirosFeitos === 1 ? '' : 's');
+      linha2 = bytesLegiveis(p.bytesFeitos) + (p.falhados ? ' · ' + p.falhados + ' com erro' : '');
+    } else {
+      titulo = '↑ A enviar: ' + p.ficheirosFeitos + ' de ' + p.ficheirosTotal + ' ficheiro' + (p.ficheirosTotal === 1 ? '' : 's') + (faltam ? ' (faltam ' + faltam + ')' : '');
+      linha2 = bytesLegiveis(p.bytesFeitos) + ' de ' + bytesLegiveis(p.bytesTotal) + (p.filaSemTamanho ? '+' : '')
+        + (p.velocidade > 0 ? ' · ' + bytesLegiveis(p.velocidade) + '/s' : '')
+        + (p.segundosRestantes != null ? ' · faltam ~' + tempoLegivel(p.segundosRestantes) : (p.velocidade > 0 ? '' : ' · a calcular o tempo…'));
+    }
+    partes.push('<div class="tray-pano" onclick="alternarTray()" title="' + (aberto ? 'Esconder a lista' : 'Ver a lista de envios') + '">'
+      + '<div class="tray-row-hd"><b>' + esc(titulo) + '</b><span style="display:flex;align-items:center;gap:6px"><span>' + p.pct + '%</span><span class="tray-seta">' + (aberto ? '▾' : '▸') + '</span></span></div>'
+      + '<div class="tray-det">' + esc(linha2) + '</div>'
+      + '<div class="bar bar-global"><div style="width:' + p.pct + '%"></div></div></div>');
+
+    const emCurso = (p.emCurso || []);
+    if (!aberto) {
+      const atual = emCurso[0] || (p.fila && p.fila[0]);
+      if (atual && !p.terminado) partes.push('<div class="tray-det">Agora: ' + esc(atual.nome || '…') + (emCurso.length > 1 ? ' e mais ' + (emCurso.length - 1) : '') + '</div>');
+    } else {
+      const lista = [];
+      for (const t of emCurso) {
+        const pct = t.total ? Math.min(100, Math.round((t.feito / t.total) * 100)) : 0;
+        const b = t.cancelavel ? '<button class="tray-cancel" data-tid="' + esc(t.id) + '" onclick="event.stopPropagation();cancelTransfer(this.dataset.tid)" title="Cancelar">✕</button>' : '';
+        lista.push(linhaTransferencia(t.nome, pct, bytesLegiveis(t.feito) + ' de ' + bytesLegiveis(t.total) + ' · a enviar', b));
+      }
+      const u = state.pendingUpload;
+      if (u) {
+        const pctLocal = u.total ? Math.min(100, Math.round((u.done / u.total) * 100)) : 0;
+        if (!emCurso.some(t => t.nome === u.nomeServidor)) {
+          const b = '<button class="tray-cancel" data-tid="" onclick="event.stopPropagation();cancelarEnvio(\'\')" title="Cancelar envio">✕</button>';
+          lista.push(linhaTransferencia(u.name, pctLocal, pctLocal >= 100 ? 'A preparar o envio para ' + (u.destino || 'a nuvem') + '…' : 'A passar para o servidor local…', b));
+        }
+      }
+      const espera = (p.fila || []).filter(f => !f.aPreparar);
+      if (espera.length) {
+        lista.push('<div class="tray-fila-hd">Em fila (' + (espera.length + (p.filaMais || 0)) + ')</div>');
+        espera.slice(0, 60).forEach(f => lista.push('<div class="tray-fila"><span class="tray-nome">' + esc(f.nome || 'ficheiro') + '</span><span>' + (f.tamanho ? bytesLegiveis(f.tamanho) : '') + '</span></div>'));
+        const resto = espera.length - 60 + (p.filaMais || 0);
+        if (resto > 0) lista.push('<div class="tray-det">… e mais ' + resto + '</div>');
+      }
+      if (lista.length) partes.push('<div class="tray-lista">' + lista.join('') + '</div>');
+    }
+  }
+
+  // Outras transferências (descargas, cópias a baixar, receções): como antes, uma linha cada.
+  for (const t of active) {
+    if (/^(enviando|guardando|sincroniza)/.test(t.type)) continue;
+    if (t.type === 'recebendo' && state.pendingUpload && t.name === state.pendingUpload.nomeServidor) continue;
+    const pct = t.total ? Math.min(100, Math.round((t.done / t.total) * 100)) : 0;
+    const b = t.cancelable ? '<button class="tray-cancel" data-tid="' + esc(t.id) + '" onclick="cancelTransfer(this.dataset.tid)" title="Cancelar transferência">✕</button>' : '';
+    partes.push(linhaTransferencia(t.type + ': ' + t.name, pct, '', b));
+  }
+
+  // Operações do painel à espera do Telegram (com Cancelar), no topo.
+  (state.operacoes || []).filter(op => op.visivel).reverse().forEach(op => partes.unshift(linhaOperacao(op)));
+
+  // Sincronizar pastas: uma só linha (clicar reabre a janela). Ver cliente/12-sincronizacao.js.
+  if (typeof linhaSincronizacaoTray === 'function') { const ls = linhaSincronizacaoTray(); if (ls) partes.unshift(ls); }
+
+  if (!partes.length) { el.classList.remove('show'); el.innerHTML = ''; return; }
+  el.innerHTML = partes.join('');
+  el.classList.add('show');
+}
+
+// ---------- Vigiar as transferências sempre ----------
+let vigiaTransf = { ocupado: false, ultimo: 0, tinhaTrabalho: false, montagens: undefined };
+async function lerTransferencias() {
+  if (vigiaTransf.ocupado) return;
+  vigiaTransf.ocupado = true;
+  try {
+    const r = await api('/_api/transferencias');
+    if (state.status) state.status.active = r.active || [];
+    state.envios = r.envios || null;
+    for (const so of (r.operacoes || [])) {
+      const op = (state.operacoes || []).find(x => x.id === so.id);
+      if (op) { op.total = so.total || 0; op.feitos = so.feitos || 0; }
+    }
+    renderTray(r.active || []);
+    if (typeof r.montagens === 'string') {
+      // Primeira resposta (painel acabado de abrir) ou servidor de volta depois de Reiniciar:
+      // relê sempre, porque os discos podem ter montado entretanto.
+      if (vigiaTransf.montagens !== r.montagens) {
+        try { await loadStatus(); } catch (e) {}
+        if (document.getElementById('settingsModal')?.classList.contains('show')) { try { await refreshSettings(); } catch (e) {} }
+      }
+      vigiaTransf.montagens = r.montagens;
+    }
+    const temTrabalho = !!((r.active && r.active.length) || (state.operacoes && state.operacoes.length) || (r.envios && !r.envios.terminado) || state.pendingUpload || (state.filaPainel && state.filaPainel.length));
+    // Acabou um lote: a lista da pasta mostra logo os ficheiros novos.
+    if (vigiaTransf.tinhaTrabalho && !temTrabalho) { try { loadList(); } catch (e) {} }
+    vigiaTransf.tinhaTrabalho = temTrabalho;
+  } catch (e) {
+    vigiaTransf.montagens = undefined; // servidor em baixo (ex.: Reiniciar): ao voltar, o estado dos discos é relido
+  } finally { vigiaTransf.ocupado = false; vigiaTransf.ultimo = Date.now(); }
+}
+setInterval(function () {
+  if (document.hidden || document.body.classList.contains('standalone-win')) return;
+  const intervalo = vigiaTransf.tinhaTrabalho ? 1500 : 4000;
+  if (Date.now() - vigiaTransf.ultimo >= intervalo - 100) lerTransferencias();
+}, 1500);
+
+// ---------- Pergunta de conflito: Substituir / Saltar / Manter os dois ----------
+const conflitoUi = { lista: [], i: 0, decisoes: {}, resolver: null };
+/**
+ * Pergunta o que fazer aos ficheiros que já existem. Devolve { decisoes, padrao: null } ou null (cancelado).
+ * total = ficheiros da operação toda (para o texto).
+ */
+function perguntarConflitos(conflitos, total, destino) {
+  return new Promise(function (resolve) {
+    if (!conflitos || !conflitos.length) return resolve({ decisoes: {}, padrao: null });
+    conflitoUi.lista = conflitos;
+    conflitoUi.i = 0;
+    conflitoUi.decisoes = {};
+    conflitoUi.resolver = resolve;
+    const iguais = conflitos.filter(c => c.igual).length;
+    document.getElementById('conflitoResumo').textContent = conflitos.length + (conflitos.length === 1 ? ' ficheiro já existe' : ' ficheiros já existem')
+      + ' em ' + (destino || 'esta pasta') + (total ? ' (de ' + total + ' a enviar)' : '') + '.';
+    const boxIg = document.getElementById('conflitoIguaisBox');
+    boxIg.style.display = iguais ? 'flex' : 'none';
+    document.getElementById('conflitoIguaisN').textContent = iguais;
+    document.getElementById('conflitoIguais').checked = true;
+    document.getElementById('conflitoTodos').checked = false;
+    document.getElementById('conflitoModal').classList.add('show');
+    mostrarConflitoAtual();
+  });
+}
+function conflitosPorDecidir() {
+  const saltarIguais = document.getElementById('conflitoIguais').checked;
+  return conflitoUi.lista.filter(c => !(c.rel in conflitoUi.decisoes) && !(saltarIguais && c.igual));
+}
+function mostrarConflitoAtual() {
+  const resto = conflitosPorDecidir();
+  if (!resto.length) return terminarConflitos();
+  const c = resto[0];
+  document.getElementById('conflitoNome').textContent = c.rel;
+  document.getElementById('conflitoExistente').textContent = bytesLegiveis(c.existente.tamanho) + ' · ' + dataLegivel(c.existente.mtime);
+  document.getElementById('conflitoNovo').textContent = bytesLegiveis(c.novo.tamanho) + ' · ' + dataLegivel(c.novo.mtime);
+  document.getElementById('conflitoIgualAviso').style.display = c.igual ? 'block' : 'none';
+  document.getElementById('conflitoTodosN').textContent = resto.length > 1 ? '(' + resto.length + ')' : '';
+  document.getElementById('conflitoTodosBox').style.display = resto.length > 1 ? 'flex' : 'none';
+}
+function decidirConflito(acao) {
+  const resto = conflitosPorDecidir();
+  if (!resto.length) return terminarConflitos();
+  const todos = document.getElementById('conflitoTodos').checked;
+  (todos ? resto : [resto[0]]).forEach(c => { conflitoUi.decisoes[c.rel] = acao; });
+  mostrarConflitoAtual();
+}
+function terminarConflitos() {
+  if (document.getElementById('conflitoIguais').checked) {
+    conflitoUi.lista.forEach(c => { if (c.igual && !(c.rel in conflitoUi.decisoes)) conflitoUi.decisoes[c.rel] = 'saltar'; });
+  }
+  closeModal('conflitoModal');
+  const r = conflitoUi.resolver; conflitoUi.resolver = null;
+  if (r) r({ decisoes: Object.assign({}, conflitoUi.decisoes), padrao: null });
+}
+function cancelarConflitos() {
+  closeModal('conflitoModal');
+  const r = conflitoUi.resolver; conflitoUi.resolver = null;
+  if (r) r(null);
+  toast('Envio cancelado.');
+}

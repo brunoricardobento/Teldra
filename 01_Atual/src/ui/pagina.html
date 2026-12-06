@@ -1,0 +1,931 @@
+
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand" onclick="go('/')" title="Voltar ao Meu Drive (Início)">
+      <div class="brand-icon">T</div>
+      <div style="min-width:0">
+        <h1>{{APP_NOME}}</h1>
+        <small id="acctLabel" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">A ligar...</small>
+      </div>
+    </div>
+
+    <!-- 2 Botões Liga/Desliga da UI: Telegram, Google Drive ou Fundido -->
+    <div class="cloud-box" id="cloudBox">
+      <div class="cloud-box-lbl"><span>Nuvens na UI</span><span id="cloudModePill">—</span></div>
+      <div class="cloud-toggles">
+        <button class="ctog" id="btnUiTg" onclick="toggleUiSource('telegram')" title="Ligar/Desligar ficheiros do Telegram na interface">
+          <span>✈️ Telegram</span><span class="sw-pill" id="swUiTg">OFF</span>
+        </button>
+        <button class="ctog" id="btnUiGd" onclick="toggleUiSource('gdrive')" title="Ligar/Desligar ficheiros do Google Drive na interface">
+          <span>☁️ Google Drive</span><span class="sw-pill" id="swUiGd">OFF</span>
+        </button>
+      </div>
+      <div class="cloud-mode-hint" id="cloudModeHint">Ligue Telegram e/ou Google Drive</div>
+    </div>
+
+    <section class="lat-sec" id="latSec_drive" data-sec="drive">
+      <button class="lat-sec-hd" onclick="alternarSeccao('drive')" title="Recolher / mostrar"><span class="lat-seta">▾</span><span>Drive</span></button>
+      <div class="lat-sec-bd">
+        <button class="nav-btn" id="navRoot" data-drop-vpath="/" onclick="go('/')">
+          <span>☁️</span><span>Meu Drive</span><span class="pill ok" id="rootCloudPill">—</span>
+        </button>
+        <button class="nav-btn" id="navRecent" onclick="go('/_recent')">
+          <span>🕐</span><span>Recentes</span>
+        </button>
+        <button class="nav-btn" id="navStarred" onclick="go('/_starred')">
+          <span>⭐</span><span>Com estrela</span>
+        </button>
+        <button class="nav-btn" id="navSync" onclick="abrirSincronizacao()" title="Sincronizar uma pasta do PC com um disco do Teldra">
+          <span>🔄</span><span>Sincronizar pastas</span><span class="pill ok" id="syncNavPill" style="display:none">0%</span>
+        </button>
+        <button class="nav-btn" id="navTrash" onclick="go('/_trash')">
+          <span>♻️</span><span>Reciclagem</span><span class="pill warn" id="trashBadge" style="display:none">0</span>
+        </button>
+      </div>
+      <div class="lat-sec-ajuste" onmousedown="iniciarAjusteSeccao(event,'drive')" ondblclick="reporAlturaSeccao('drive')" title="Arraste para mudar a altura · duplo clique repõe"></div>
+    </section>
+
+    <section class="lat-sec lat-sec-cresce nav-tree-grp" id="latSec_subpastas" data-sec="subpastas">
+      <button class="lat-sec-hd" onclick="alternarSeccao('subpastas')" title="Recolher / mostrar"><span class="lat-seta">▾</span><span>Subpastas</span></button>
+      <div class="lat-sec-bd">
+        <div class="tree" id="folderTree"></div>
+      </div>
+      <div class="lat-sec-ajuste" onmousedown="iniciarAjusteSeccao(event,'subpastas')" ondblclick="reporAlturaSeccao('subpastas')" title="Arraste para mudar a altura · duplo clique repõe"></div>
+    </section>
+
+    <section class="lat-sec" id="latSec_definicoes" data-sec="definicoes">
+      <button class="lat-sec-hd" onclick="alternarSeccao('definicoes')" title="Recolher / mostrar"><span class="lat-seta">▾</span><span>Definições &amp; Contas</span></button>
+      <div class="lat-sec-bd">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px">
+          <button class="btn sm" onclick="openSettings('account')" title="Conta Telegram">✈️ Telegram</button>
+          <button class="btn sm" onclick="openSettings('gdrive')" title="Conta Google Drive">☁️ Google Drive</button>
+          <button class="btn sm" onclick="openSettings('drive')" title="Discos Virtuais e Arranque">💾 Discos</button>
+          <button class="btn sm" onclick="openSettings('cache')" title="Gestor de Cache">🧹 Cache</button>
+        </div>
+      </div>
+      <div class="lat-sec-ajuste" onmousedown="iniciarAjusteSeccao(event,'definicoes')" ondblclick="reporAlturaSeccao('definicoes')" title="Arraste para mudar a altura · duplo clique repõe"></div>
+    </section>
+
+    <section class="lat-sec" id="latSec_discos" data-sec="discos">
+      <button class="lat-sec-hd" onclick="alternarSeccao('discos')" title="Recolher / mostrar"><span class="lat-seta">▾</span><span>Discos virtuais no sistema</span></button>
+      <div class="lat-sec-bd">
+        <div class="stats" id="statsBox">
+          <div class="mount-row" id="mountRowTg">
+            <span class="m-lbl"><span class="dot off" id="mountDotTg"></span><span class="selo-painel" id="seloPainelTg" style="display:none" title="Este é o disco Telegram mostrado no painel">Painel</span><b id="mountInfoTg">✈️ Telegram: OFF</b></span>
+            <button class="btn sm" id="quickMountTgBtn" onclick="quickToggleMount('telegram')" title="Ligar/Desligar disco virtual Telegram">Ligar</button>
+          </div>
+          <div id="mountRowsExtra" style="display:flex;flex-direction:column;gap:4px"></div>
+          <div class="mount-row" id="mountRowGd">
+            <span class="m-lbl"><span class="dot off" id="mountDotGd"></span><span class="selo-painel gd" id="seloPainelGd" style="display:none" title="O Google Drive está a ser mostrado no painel">Painel</span><b id="mountInfoGd">☁️ Google Drive: OFF</b></span>
+            <button class="btn sm" id="quickMountGdBtn" onclick="quickToggleMount('gdrive')" title="Ligar/Desligar disco virtual Google Drive">Ligar</button>
+          </div>
+          <div id="tdStats" style="font-size:11.5px;border-top:1px solid rgba(38,50,68,.7);padding-top:5px">—</div>
+          <div class="quota-mini" id="gdQuotaBox" style="display:none">
+            <div style="display:flex;justify-content:space-between;font-size:11px"><span>☁️ Google Drive</span><span id="gdQuotaTxt">—</span></div>
+            <div class="quota-bar"><div id="gdQuotaFill" style="width:0%"></div></div>
+          </div>
+        </div>
+      </div>
+      <div class="lat-sec-ajuste" onmousedown="iniciarAjusteSeccao(event,'discos')" ondblclick="reporAlturaSeccao('discos')" title="Arraste para mudar a altura · duplo clique repõe"></div>
+    </section>
+  </aside>
+  <div class="lat-divisor" id="latDivisor" onmousedown="iniciarAjusteLateral(event)" ondblclick="esconderLateral(true)" title="Arraste para mudar a largura · duplo clique esconde"></div>
+
+  <main class="main">
+    <header class="topbar">
+      <button class="arrow-btn" id="btnEsconderLateral" onclick="esconderLateral(true)" title="Esconder o painel lateral (Ctrl+B)">⇤</button>
+      <button class="arrow-btn" id="btnMostrarLateral" onclick="esconderLateral(false)" title="Mostrar o painel lateral (Ctrl+B)">☰</button>
+      <!-- Setas Retroceder / Avançar / Subir, logo antes da pesquisa -->
+      <div class="nav-arrows">
+        <button class="arrow-btn" id="btnBack" onclick="goBack()" title="Retroceder (Alt+←)" disabled>←</button>
+        <button class="arrow-btn" id="btnFwd" onclick="goForward()" title="Avançar (Alt+→)" disabled>→</button>
+        <button class="arrow-btn" id="btnUp" onclick="goUp()" title="Pasta superior" disabled>↑</button>
+      </div>
+      <div class="search">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="searchInput" type="search" placeholder="Pesquisar em todo o Drive (atalho: /)..." oninput="onSearch()">
+      </div>
+      <div class="actions">
+        <select class="sel" id="sortSelect" onchange="onSortChange()" title="Ordenar por">
+          <option value="name">Nome</option>
+          <option value="mtime">Data</option>
+          <option value="type">Tipo</option>
+          <option value="size">Tamanho</option>
+        </select>
+        <button class="btn sm" id="btnSortDir" onclick="toggleSortDir()" title="Inverter ordem">↑</button>
+        <div class="vistas" id="vistas" role="group" aria-label="Vista">
+          <button class="vista-btn" data-vista="detalhes" onclick="setView('detalhes')" title="Detalhes">☰</button>
+          <button class="vista-btn" data-vista="miniaturas" onclick="setView('miniaturas')" title="Miniaturas">⊞</button>
+          <button class="vista-btn" data-vista="icones" onclick="setView('icones')" title="Ícones">▦</button>
+        </div>
+        <button class="btn" id="btnDetails" onclick="toggleDetails()" title="Painel de Detalhes">ⓘ</button>
+        <button class="btn" id="btnPauseSync" onclick="togglePauseSync()" title="Sincronização automática em segundo plano: clique para desligar ou ligar (ao ligar, sincroniza logo)">⇅ Sync</button>
+        <button class="btn ico-discreto" id="btnReiniciar" onclick="reiniciarTeldra()" title="Reiniciar o servidor {{APP_NOME}}" aria-label="Reiniciar o servidor {{APP_NOME}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg></button>
+        <button class="btn ico-discreto" id="btnSair" onclick="sairDaTeldra()" title="Sair do {{APP_NOME}}: desmonta os discos virtuais, fecha o painel e desliga o servidor" aria-label="Sair do {{APP_NOME}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></button>
+        <button class="btn primary" onclick="openSettings('drive')" title="Definições, Discos Virtuais e Contas">⚙️ Definições</button>
+      </div>
+    </header>
+
+    <div class="subbar">
+      <div class="crumbs" id="crumbs"></div>
+      <div class="banner-mode" id="modeBadge">—</div>
+      <button class="versao-sobre" onclick="openAbout()" title="Sobre o {{APP_NOME}}">v{{APP_VERSAO}} · Sobre</button>
+    </div>
+
+    <div class="filterbar" id="filterBar">
+      <div class="chips" id="filterChips">
+        <button class="chip active" data-type="all" onclick="setTypeFilter('all')">Todos (Pasta)</button>
+        <button class="chip" data-type="video" onclick="setTypeFilter('video')">🎬 Vídeos (Tudo)</button>
+        <button class="chip" data-type="audio" onclick="setTypeFilter('audio')">🎵 Áudio (Tudo)</button>
+        <button class="chip" data-type="image" onclick="setTypeFilter('image')">🖼️ Imagens (Tudo)</button>
+        <button class="chip" data-type="doc" onclick="setTypeFilter('doc')">📄 Documentos (Tudo)</button>
+        <button class="chip" data-type="dir" onclick="setTypeFilter('dir')">📁 Pastas</button>
+      </div>
+      <div class="new-wrap">
+        <button class="new-btn" id="btnNewMenu" onclick="toggleNewMenu(event)">＋ Novo</button>
+        <div class="dropdown" id="newDropdown">
+          <div class="dest-picker" id="newDestPicker" style="display:none" onclick="event.stopPropagation()">
+            <button class="dest-btn" id="destBtnTg" onclick="setUploadTarget('teledrive')">✈️ Telegram</button>
+            <button class="dest-btn" id="destBtnGd" onclick="setUploadTarget('gdrive')">☁️ Google Drive</button>
+          </div>
+          <button class="dd-item" onclick="closeNewMenu();openMkdir()"><span>📁</span><span>Nova pasta</span></button>
+          <button class="dd-item" onclick="closeNewMenu();pickUpload()"><span>📄</span><span>Enviar ficheiros</span></button>
+          <button class="dd-item" onclick="closeNewMenu();pickFolderUpload()"><span>📂</span><span>Enviar pasta inteira</span></button>
+          <div class="ctx-sep"></div>
+          <button class="dd-item" onclick="closeNewMenu();createNewDoc('docx')"><span>📝</span><span>Novo Documento Word (.docx)</span></button>
+          <button class="dd-item" onclick="closeNewMenu();createNewDoc('xlsx')"><span>📊</span><span>Nova Folha Excel (.xlsx)</span></button>
+          <button class="dd-item" onclick="closeNewMenu();createNewDoc('pptx')"><span>📽️</span><span>Nova Apresentação (.pptx)</span></button>
+          <button class="dd-item" onclick="closeNewMenu();createNewDoc('text')"><span>📃</span><span>Novo Ficheiro Texto (.txt)</span></button>
+        </div>
+        <input id="filePicker" type="file" multiple hidden onchange="handlePickedFiles(this.files)">
+        <input id="folderPicker" type="file" webkitdirectory directory multiple hidden onchange="handlePickedFolder(this.files)">
+      </div>
+    </div>
+
+    <div class="bulkbar empty-sel" id="bulkBar">
+      <div class="bulk-inner">
+        <b id="bulkCount">0 selecionado(s)</b>
+        <button class="btn sm" onclick="selectAll()">☑ Marcar tudo</button>
+        <button class="btn sm" onclick="clearSelection()">☐ Desmarcar tudo</button>
+        <button class="btn sm primary" onclick="openMoveModal([...state.selected])">📦 Mover</button>
+        <button class="btn sm" id="btnBulkStar" onclick="bulkToggleStar()">⭐ Estrela</button>
+        <button class="btn sm" onclick="bulkDownload()">↓ Baixar</button>
+        <button class="btn sm danger" onclick="openDeleteSelected()">🗑 Apagar</button>
+      </div>
+    </div>
+
+    <div class="bulkbar" id="trashBulkBar" style="display:none">
+      <div class="bulk-inner">
+        <b id="trashBulkCount">0 selecionado(s)</b>
+        <button class="btn sm" onclick="selectAllTrash()">☑ Marcar tudo</button>
+        <button class="btn sm" onclick="clearTrashSelection()">☐ Desmarcar tudo</button>
+        <button class="btn sm primary" id="btnTrashRestoreSel" onclick="restoreSelectedTrash()">↩ Restaurar seleção</button>
+        <button class="btn sm danger" id="btnTrashDeleteSel" onclick="deleteSelectedTrash()">🗑 Eliminar seleção</button>
+      </div>
+    </div>
+
+    <section class="content" id="content" onclick="onContentBgClick(event)"></section>
+  </main>
+
+  <aside class="details" id="detailsPane">
+    <div class="details-hd">
+      <b>ⓘ Detalhes</b>
+      <button class="btn sm" onclick="toggleDetails(false)">✕</button>
+    </div>
+    <div class="details-bd" id="detailsBody">
+      <div style="color:var(--muted)">Selecione um ficheiro ou pasta para ver propriedades e o caminho no disco virtual.</div>
+    </div>
+  </aside>
+</div>
+
+<div class="vid-mini-dock" id="videoMiniDock"></div>
+<div class="miniplayer" id="miniPlayer">
+  <div class="mini-title" id="mpTitle">—</div>
+  <div class="p-btns">
+    <button class="p-btn" onclick="playerPrev()" title="Anterior">⏮</button>
+    <button class="p-btn play" id="mpPlayBtn" onclick="playerTogglePlay()">▶</button>
+    <button class="p-btn" onclick="playerNext()" title="Seguinte">⏭</button>
+    <button class="p-btn" id="mpRepeatBtn" onclick="playerCycleRepeat()" title="Repetir">🔁</button>
+    <button class="p-btn" id="mpShuffleBtn" onclick="playerToggleShuffle()" title="Aleatório">🔀</button>
+  </div>
+  <div class="p-seek" style="flex:1;min-width:180px">
+    <span id="mpCur">0:00</span>
+    <input type="range" id="mpSeek" min="0" max="1000" value="0" oninput="playerSeekInput(this.value)">
+    <span id="mpDur">0:00</span>
+  </div>
+  <div class="p-btns">
+    <button class="p-btn" onclick="restoreMediaModal()" title="Abrir leitor">⤢</button>
+    <button class="p-btn" onclick="stopPlayer()" title="Fechar leitor">✕</button>
+  </div>
+</div>
+
+<audio id="bgAudio" preload="metadata"></audio>
+<div class="drop-overlay" id="dropOverlay">Largue aqui os ficheiros do PC para enviar para esta pasta</div>
+<div class="ctx" id="ctxMenu"></div>
+
+<!-- Modal Preview / Player -->
+<div class="modal-bg" id="previewModal" onclick="onPreviewBackdropClick(event)">
+  <div class="modal wide">
+    <div class="modal-hd">
+      <h3 id="pvTitle">Pré-visualização</h3>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button class="btn sm" id="pvMinBtn" style="display:none" onclick="minimizeMediaModal()" title="Minimizar para continuar a navegar">🗕 Minimizar</button>
+        <button class="btn sm" id="pvMaxBtn" style="display:none" onclick="toggleModalMaximize('previewModal')" title="Maximizar / Restaurar janela">🗖</button>
+        <button class="btn sm" id="pvSistema" style="display:none" onclick="abrirAtualNoSistema()" title="Abrir no VLC, se houver; senão pelo disco montado, com o programa do sistema">↗ Programa do sistema</button>
+        <a class="btn primary sm" id="pvDownload" href="#" download>↓ Descarregar</a>
+        <button class="btn sm" onclick="closePreview()">✕</button>
+      </div>
+    </div>
+    <div class="modal-bd" id="pvBody"></div>
+  </div>
+</div>
+
+<!-- Modal Definições & Contas -->
+<div class="aviso-servidor" id="avisoServidor"><div><div style="font-size:34px" id="avisoServidorIco">⟳</div><h3 id="avisoServidorTit" style="margin:8px 0 6px">A reiniciar o servidor…</h3><div style="color:var(--muted);font-size:13px" id="avisoServidorTxt">O painel volta sozinho dentro de segundos.</div></div></div>
+
+<div class="modal-bg" id="settingsModal">
+  <div class="modal">
+    <div class="modal-hd">
+      <h3>⚙️ Definições &amp; Contas</h3>
+      <button class="btn sm" onclick="closeSettings()">✕</button>
+    </div>
+    <div class="tabs">
+      <button class="tab-btn active" id="tabDriveBtn" onclick="switchSettingsTab('drive')">💾 Discos &amp; Arranque</button>
+      <button class="tab-btn" id="tabCacheBtn" onclick="switchSettingsTab('cache')">🧹 Cache</button>
+      <button class="tab-btn" id="tabAcctBtn" onclick="switchSettingsTab('account')">✈️ Telegram</button>
+      <button class="tab-btn" id="tabGdBtn" onclick="switchSettingsTab('gdrive')">☁️ Google Drive</button>
+      <button class="tab-btn" id="tabCanaisBtn" onclick="switchSettingsTab('canais')">🗂️ Discos Telegram</button>
+      <button class="tab-btn" id="tabCifraBtn" onclick="switchSettingsTab('cifra')">🔒 Encriptação</button>
+    </div>
+    <div class="modal-bd">
+
+      <!-- ABA 1: 2 DISCOS VIRTUAIS INDEPENDENTES & ARRANQUE -->
+      <div id="tabDrive" style="display:flex;flex-direction:column;gap:12px">
+        <!-- Unidade Virtual 1: Telegram -->
+        <div class="set-card">
+          <div class="set-row">
+            <div>
+              <b id="setMountStatusTg">✈️ Disco Virtual Telegram</b>
+              <div style="font-size:12px;color:var(--muted)" id="setMountSubTg">—</div>
+            </div>
+            <div style="display:flex;gap:6px">
+              <button class="btn ok sm" id="btnMountOnTg" onclick="mountAction('telegram', true)">▶ Ligar</button>
+              <button class="btn danger sm" id="btnMountOffTg" onclick="mountAction('telegram', false)">■ Desligar</button>
+            </div>
+          </div>
+          <div class="field" id="winLetterWrapTg">
+            <label>Letra da unidade no Windows (Telegram)</label>
+            <div style="display:flex;gap:8px">
+              <select id="winLetterSelTg" style="flex:1"></select>
+              <button class="btn primary sm" onclick="applyMountPoint('telegram')">Aplicar</button>
+            </div>
+          </div>
+          <div class="field" id="linuxMountWrapTg" style="display:none">
+            <label>Pasta de montagem no Linux (Telegram)</label>
+            <div style="display:flex;gap:8px">
+              <input id="linuxMountInpTg" placeholder="auto (pasta com o nome do disco)">
+              <button class="btn primary sm" onclick="applyMountPoint('telegram')">Aplicar</button>
+            </div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="chkAutoMountTg" onchange="saveAutoMount('telegram', this.checked)">
+            <span>Montar disco Telegram automaticamente no arranque</span>
+          </label>
+        </div>
+
+        <!-- Unidade Virtual 2: Google Drive -->
+        <div class="set-card">
+          <div class="set-row">
+            <div>
+              <b id="setMountStatusGd">🟢 Disco Virtual Google Drive</b>
+              <div style="font-size:12px;color:var(--muted)" id="setMountSubGd">—</div>
+            </div>
+            <div style="display:flex;gap:6px">
+              <button class="btn ok sm" id="btnMountOnGd" onclick="mountAction('gdrive', true)">▶ Ligar</button>
+              <button class="btn danger sm" id="btnMountOffGd" onclick="mountAction('gdrive', false)">■ Desligar</button>
+            </div>
+          </div>
+          <div class="field" id="winLetterWrapGd">
+            <label>Letra da unidade no Windows (Google Drive)</label>
+            <div style="display:flex;gap:8px">
+              <select id="winLetterSelGd" style="flex:1"></select>
+              <button class="btn primary sm" onclick="applyMountPoint('gdrive')">Aplicar</button>
+            </div>
+          </div>
+          <div class="field" id="linuxMountWrapGd" style="display:none">
+            <label>Pasta de montagem no Linux (Google Drive)</label>
+            <div style="display:flex;gap:8px">
+              <input id="linuxMountInpGd" placeholder="~/Google Drive">
+              <button class="btn primary sm" onclick="applyMountPoint('gdrive')">Aplicar</button>
+            </div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="chkAutoMountGd" onchange="saveAutoMount('gdrive', this.checked)">
+            <span>Montar disco Google Drive automaticamente no arranque</span>
+          </label>
+        </div>
+
+        <div class="set-card">
+          <label class="switch">
+            <input type="checkbox" id="chkAutoStart" onchange="saveAutoStart(this.checked)">
+            <span id="lblAutoStart">Iniciar automaticamente com o Windows (em segundo plano, sem janela preta)</span>
+          </label>
+          <div style="font-size:12px;color:var(--muted)" id="autoStartHint">Quando ligado, os discos virtuais configurados ficam prontos mal ligas o PC.</div>
+        </div>
+
+        <div class="set-card" id="cardAoFechar">
+          <b>Ao fechar o painel (✕ ou Esc)</b>
+          <label class="switch"><input type="radio" name="aoFecharJanela" id="radFecharBandeja" value="bandeja" onchange="guardarAoFechar(this.value)"><span>Minimizar para a bandeja de notificações (o {{APP_NOME}} continua a funcionar)</span></label>
+          <label class="switch"><input type="radio" name="aoFecharJanela" id="radFecharSair" value="sair" onchange="guardarAoFechar(this.value)"><span>Sair do {{APP_NOME}} (desmonta os discos e desliga o servidor)</span></label>
+          <div style="font-size:12px;color:var(--muted)" id="aoFecharHint">Na bandeja, clique no ícone para voltar a abrir o painel; o clique direito tem Abrir, Fechar painel, Reiniciar e Sair.</div>
+        </div>
+
+        <div class="set-card" id="cardAbrirFicheiros">
+          <b>Abrir ficheiros com duplo clique</b>
+          <label style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px">No {{APP_NOME}} (Telegram):
+            <select id="selAbrirTd" onchange="definirPrefAbrir('td', this.value);toast('Escolha guardada.')">
+              <option value="auto">Automático (Office no programa do sistema)</option>
+              <option value="sistema">Programa do sistema</option>
+              <option value="browser">Browser</option>
+              <option value="interna">Janela interna</option>
+            </select>
+          </label>
+          <label style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px">No Google Drive:
+            <select id="selAbrirGd" onchange="definirPrefAbrir('gd', this.value);toast('Escolha guardada.')">
+              <option value="auto">Automático (Office no Google Drive web)</option>
+              <option value="sistema">Programa do sistema</option>
+              <option value="browser">Browser</option>
+              <option value="interna">Janela interna</option>
+            </select>
+          </label>
+          <div style="font-size:12px;color:var(--muted)">A opção escolhida fica no topo do clique direito. «Programa do sistema» abre o ficheiro a partir do disco montado (letra no Windows, pasta de montagem no Linux); se o disco não estiver montado, o {{APP_NOME}} pergunta se o monta.</div>
+        </div>
+
+        <div class="set-card" id="cardVideoSistema">
+          <b>Vídeos que o painel não toca</b>
+          <label style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px">Quando um vídeo só toca convertido:
+            <select id="selVideoNaoLido" onchange="definirPrefVideoNaoLido(this.value);toast('Escolha guardada.')">
+              <option value="perguntar">Perguntar</option>
+              <option value="sistema">Abrir no programa do sistema</option>
+              <option value="converter">Converter (pesado)</option>
+            </select>
+          </label>
+          <div id="lblVlc" style="font-size:12px;color:var(--muted)">—</div>
+        </div>
+
+        <div class="set-card" id="cardComponentes">
+          <b>Componentes</b>
+          <div id="listaComponentes" style="font-size:12.5px;line-height:1.6">—</div>
+          <div style="font-size:11.5px;color:var(--muted)">Escolhem-se no instalador. Para acrescentar um que falta, volta a correr o instalador e marca-o.</div>
+        </div>
+      </div>
+
+      <!-- ABA CACHE -->
+      <div id="tabCache" style="display:none;flex-direction:column;gap:12px">
+        <div class="set-card">
+          <div class="set-row">
+            <div>
+              <b id="cacheTotalLbl">Espaço local em cache: —</b>
+              <div style="font-size:12px;color:var(--muted)" id="cacheBreakLbl">—</div>
+            </div>
+            <button class="btn danger sm" onclick="clearCacheNow()">🧹 Limpar Cache Agora</button>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted)">Ficheiros temporários órfãos em <code>dados/temp</code> são também limpos automaticamente em cada arranque.</div>
+        </div>
+        <div class="set-card">
+          <b>Limites de Cache</b>
+          <div class="field">
+            <label>Limite máximo da cache VFS do disco virtual (rclone)</label>
+            <select id="selVfsSize">
+              <option value="256M">256 MB</option>
+              <option value="512M">512 MB</option>
+              <option value="1G">1 GB (Recomendado)</option>
+              <option value="2G">2 GB</option>
+              <option value="4G">4 GB</option>
+              <option value="8G">8 GB</option>
+              <option value="16G">16 GB</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Tempo máximo de retenção após upload (VFS max-age)</label>
+            <select id="selVfsAge">
+              <option value="2m">2 minutos</option>
+              <option value="5m">5 minutos (Recomendado)</option>
+              <option value="15m">15 minutos</option>
+              <option value="30m">30 minutos</option>
+              <option value="1h">1 hora</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Limite da cache de prévias (miniaturas / cabeçalhos)</label>
+            <select id="selPrevMb">
+              <option value="128">128 MB</option>
+              <option value="256">256 MB</option>
+              <option value="512">512 MB (Recomendado)</option>
+              <option value="1024">1 GB</option>
+              <option value="2048">2 GB</option>
+              <option value="4096">4 GB</option>
+            </select>
+          </div>
+          <div><button class="btn primary sm" onclick="saveCacheLimits()">Guardar Limites de Cache</button></div>
+        </div>
+      </div>
+
+      <!-- ABA GOOGLE DRIVE -->
+      <div id="tabGdrive" style="display:none;flex-direction:column;gap:12px">
+        <div class="set-card">
+          <div class="set-row">
+            <div>
+              <b id="gdStatusTitle">Google Drive não ligado</b>
+              <div style="font-size:12px;color:var(--muted)" id="gdStatusSub">Sincronização em tempo real via API v3 (changes.list) — sem bisync nem ficheiros duplicados!</div>
+            </div>
+            <button class="btn danger sm" id="btnGdLogout" onclick="doGdriveLogout()" style="display:none">Desligar</button>
+          </div>
+          <div id="gdLastErrBox" style="display:none;font-size:12px;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45);color:#fde68a"></div>
+        </div>
+        <div class="set-card">
+          <b>🟢 Credenciais OAuth próprias — Recomendado (100% gratuito, quota exclusiva)</b>
+          <div style="font-size:12px;color:var(--muted);line-height:1.5" id="gdCredInfo">
+            Evita os limites de pedidos do acesso partilhado do rclone. Fazes uma vez (~5 minutos) e no fim tens um ficheiro JSON para importar aqui.
+          </div>
+          <details id="passosGdOAuth">
+            <summary style="cursor:pointer;font-size:12.5px"><b>Como criar a tua credencial Google (passo a passo)</b></summary>
+            <ol id="gdTutorialLista" style="font-size:12.5px;line-height:1.55;margin:8px 0 0 18px;padding:0">
+              <li>Entra na Google Cloud com a tua conta Google e <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">cria um projeto</a>. Nome: <b>Teldra</b>. Carrega em <b>Criar</b> e espera uns segundos.</li>
+              <li>Com o projeto escolhido no topo da página, <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">ativa a Google Drive API</a> (botão <b>Ativar</b>).</li>
+              <li>Abre a <a href="https://console.cloud.google.com/auth/branding" target="_blank" rel="noopener">Google Auth Platform</a> e carrega em <b>Começar</b>. Nome da app: <b>Teldra</b>. Email de apoio: o teu. Público: <b>Externo</b>. Contacto: o teu email. Aceita a política e carrega em <b>Criar</b>.</li>
+              <li>Em <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Público-alvo</a> (Audience), em <b>Utilizadores de teste</b>, carrega em <b>Adicionar utilizadores</b> e escreve o email da conta Google onde está o teu Drive. Guarda.</li>
+              <li>Em <a href="https://console.cloud.google.com/auth/clients/create" target="_blank" rel="noopener">Clientes → Criar cliente</a>, escolhe o tipo <b>App para computador</b> (Desktop app), dá-lhe um nome qualquer e carrega em <b>Criar</b>. Não precisas de URI de redirecionamento.</li>
+              <li>Na janela que aparece, carrega em <b>Transferir JSON</b> (Download JSON). Se a fechaste, abre o cliente na lista e transfere o JSON de lá.</li>
+              <li>Aqui no Teldra, carrega em <b>📂 Importar ficheiro JSON da Google Cloud</b> e depois em <b>🟢 Entrar com Google</b>. Se a Google avisar que a app não foi validada, carrega em <b>Avançadas</b> e depois em <b>Aceder a Teldra</b>: a app é tua e só tu a usas.</li>
+              <li style="color:var(--muted)">Opcional, mas recomendado: com a app em modo de teste, a Google obriga a voltar a entrar ao fim de 7 dias. Para evitar isso, em <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Público-alvo</a> carrega em <b>Publicar app</b> e confirma. Não precisas de pedir validação à Google para uso pessoal. Se o botão estiver cinzento, a Google pede uma página inicial e uma política de privacidade em <b>Marca</b> (Branding); nesse caso podes continuar em modo de teste e entrar de novo quando pedir.</li>
+            </ol>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px">
+              <button class="btn sm" type="button" onclick="copiarTutorialGd()">📋 Copiar passos</button>
+              <span style="font-size:11.5px;color:var(--muted)">Copia o texto com os links, para colar noutro lado.</span>
+            </div>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:8px">Só se escolheres o tipo <b>App Web</b> em vez de App para computador: junta este URI em <b>URIs de redirecionamento autorizados</b>.</div>
+            <div style="display:flex;gap:6px;align-items:center;margin-top:4px">
+              <input id="gdRedirectUri" readonly style="flex:1;background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:6px 8px;font-size:12px;user-select:text">
+              <button class="btn sm" onclick="copyText(document.getElementById('gdRedirectUri').value)">📋 Copiar</button>
+            </div>
+          </details>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button class="btn sm" type="button" onclick="document.getElementById('gdJsonPicker').click()">📂 Importar ficheiro JSON da Google Cloud</button>
+            <input id="gdJsonPicker" type="file" accept=".json,application/json" hidden onchange="importGdriveJson(this.files[0]);this.value=''">
+            <span style="font-size:11.5px;color:var(--muted)">ou cola manualmente abaixo:</span>
+          </div>
+          <div class="field">
+            <label>Client ID</label>
+            <input id="inpGdId" placeholder="xxxx.apps.googleusercontent.com">
+          </div>
+          <div class="field">
+            <label>Client Secret</label>
+            <div style="display:flex;gap:6px">
+              <input id="inpGdSecret" type="password" placeholder="GOCSPX-..." style="flex:1">
+              <button class="btn sm" type="button" onclick="const i=document.getElementById('inpGdSecret');i.type=i.type==='password'?'text':'password'">👁</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn sm" onclick="saveGdriveCreds()">Guardar Credenciais</button>
+            <button class="btn ok sm" id="btnGdConnect" onclick="startGdriveOAuth()">🟢 Entrar com Google (quota exclusiva)</button>
+          </div>
+        </div>
+        <div class="set-card">
+          <b>⚡ Ligação rápida via rclone (cliente público partilhado)</b>
+          <div style="font-size:12px;color:#fde68a;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.35);border-radius:8px;padding:7px 9px">
+            ⚠️ Este acesso do <b>rclone</b> (<code>202264815644</code>) é partilhado por todos os utilizadores do rclone, por isso os erros <i>Quota exceeded (HTTP 403)</i> já são frequentes. A Google anunciou limites de pedidos mais apertados para este tipo de acesso a partir de 1 de abril de 2027. Para um funcionamento estável, usa as credenciais OAuth próprias acima.
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <button class="btn sm" id="btnGdQuick" onclick="startGdriveQuick()">Entrar via cliente partilhado rclone</button>
+            <button class="btn sm" id="btnGdQuickCancel" onclick="cancelGdriveQuick()" style="display:none">Cancelar</button>
+          </div>
+          <div style="font-size:12px;color:var(--muted)" id="gdQuickMsg"></div>
+        </div>
+      </div>
+
+      <!-- ABA 2: CONTA & CREDENCIAIS TELEGRAM -->
+      <!-- ABA: DISCOS DO TELEGRAM (canais ao estilo do TeleDrive) -->
+      <div id="tabCanais" style="display:none;flex-direction:column;gap:12px">
+        <div class="set-card">
+          <div class="set-row">
+            <div>
+              <b>🗂️ Discos do Telegram</b>
+              <div style="font-size:12px;color:var(--muted)">Cada disco é um canal privado teu. O disco ativo aparece nesta janela; cada disco pode ter a sua letra, todos ao mesmo tempo.</div>
+            </div>
+            <div style="display:flex;gap:6px">
+              <button class="btn sm" onclick="carregarCanais()">↻ Atualizar</button>
+              <button class="btn primary sm" onclick="abrirCriarCanal()">＋ Novo disco</button>
+            </div>
+          </div>
+          <div id="canaisLista" style="display:flex;flex-direction:column;gap:8px;margin-top:10px">A carregar…</div>
+        </div>
+        <div class="set-card">
+          <div class="set-row">
+            <div>
+              <b>Usar outro canal como disco</b>
+              <div style="font-size:12px;color:var(--muted)">Canais teus que ainda não são discos. Os públicos ou de outras pessoas aparecem desativados.</div>
+            </div>
+          </div>
+          <div id="canaisOutros" style="display:flex;flex-direction:column;gap:6px;margin-top:10px"></div>
+        </div>
+      </div>
+
+      <!-- ABA: ENCRIPTAÇÃO (compatível com o TeleDrive), preenchida por cliente/10-encriptacao.js -->
+      <div id="tabCifra" style="display:none;flex-direction:column;gap:12px"></div>
+
+      <div id="tabAccount" style="display:none;flex-direction:column;gap:12px">
+        <div class="set-card">
+          <div class="set-row">
+            <div>
+              <b id="setAcctTitle">Sessão Telegram</b>
+              <div style="font-size:12px;color:var(--muted)" id="setAcctSub">—</div>
+            </div>
+            <button class="btn danger sm" id="btnLogout" onclick="doLogout()" style="display:none">Terminar Sessão</button>
+          </div>
+        </div>
+
+        <div class="set-card" id="cardChaveApi">
+          <b>Chave da API do Telegram (my.telegram.org)</b>
+          <div style="font-size:12px;color:var(--muted)" id="apiModeLbl">—</div>
+          <details id="passosChaveApi">
+            <summary style="cursor:pointer;font-size:12.5px"><b>Como obter a tua chave (5 minutos, só uma vez)</b></summary>
+            <ol style="font-size:12.5px;line-height:1.55;margin:8px 0 0 18px;padding:0">
+              <li>Abre <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a> e entra com o teu número de telefone, com o indicativo (ex.: +351…). O código chega à app do Telegram, não por SMS.</li>
+              <li>Escolhe <b>API development tools</b>.</li>
+              <li>Preenche <b>App title</b> (ex.: Teldra) e <b>Short name</b> (ex.: teldra, só letras e números). Em <b>Platform</b> escolhe Desktop. O resto pode ficar vazio.</li>
+              <li style="color:var(--muted)">O <b>App title</b> é o nome que o Telegram mostra em <i>Definições → Dispositivos</i> («API Teldra 3.7.0»). Cada número de telefone só tem uma app: se já lá tens uma (ex.: TeleDrive), basta mudar-lhe o título e carregar em <b>Save changes</b>; o api_id fica igual e não precisas de voltar a entrar.</li>
+              <li>Carrega em <b>Create application</b>.</li>
+              <li>Copia o <b>App api_id</b> (um número) e o <b>App api_hash</b> (32 letras e números) para as caixas abaixo e carrega em <b>Guardar chave</b>.</li>
+            </ol>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:6px">A chave é tua e não se partilha. Fica só neste PC, na pasta de dados do Teldra, e mantém-se quando reinstalas ou atualizas.</div>
+          </details>
+          <div class="field">
+            <label>API ID (apenas números)</label>
+            <input id="inpApiId" placeholder="Ex.: 12345678" inputmode="numeric">
+          </div>
+          <div class="field">
+            <label>API Hash (32 caracteres)</label>
+            <div style="display:flex;gap:6px">
+              <input id="inpApiHash" type="password" placeholder="Introduza o seu api_hash" style="flex:1">
+              <button class="btn sm" type="button" onclick="toggleHashVis()">👁</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn primary sm" onclick="saveApiCreds(false)">Guardar chave</button>
+            <button class="btn sm" id="btnRemoverChave" onclick="saveApiCreds(true)">Remover chave deste PC</button>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted)">Guardada em <code id="lblPastaChave">config.json</code>. Ao trocar de chave é preciso iniciar sessão outra vez abaixo.</div>
+        </div>
+
+        <div class="set-card">
+          <b>Limites de Taxa (proteção anti-FloodWait)</b>
+          <div style="font-size:12px;color:var(--muted)" id="tgRateStatus">—</div>
+          <div style="display:flex;flex-direction:column;gap:9px">
+            <label class="switch" style="gap:8px;align-items:flex-start;cursor:pointer">
+              <input type="radio" name="ratePreset" id="presetPadrao" style="margin-top:2px;accent-color:var(--accent)" onchange="applyRatePreset('padrao')">
+              <span style="font-size:12.5px;line-height:1.45"><b>Padrão</b> — 50 ms · burst 10 · <b>8 workers</b><br><span style="color:var(--muted)">Máxima velocidade do projeto (≈ 20 pedidos/s): ideal para enviar vídeos grandes rapidamente.</span></span>
+            </label>
+            <label class="switch" style="gap:8px;align-items:flex-start;cursor:pointer">
+              <input type="radio" name="ratePreset" id="presetConservador" style="margin-top:2px;accent-color:var(--accent)" onchange="applyRatePreset('conservador')">
+              <span style="font-size:12.5px;line-height:1.45"><b>Padrão conservador</b> — 50 ms · burst 10 · <b>4 workers</b><br><span style="color:var(--muted)">Ritmo mais humano (metade das ligações em paralelo): recomendado se já tiveres recebido FloodWaits.</span></span>
+            </label>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <div class="field" style="flex:1;min-width:120px">
+              <label>Intervalo entre pedidos RPC (ms)</label>
+              <input id="inpRateMs" type="number" min="5" max="2000" step="5" onchange="onRateInputChanged()" oninput="onRateInputChanged()">
+            </div>
+            <div class="field" style="flex:1;min-width:120px">
+              <label>Rajada (burst)</label>
+              <input id="inpRateBurst" type="number" min="1" max="50" onchange="onRateInputChanged()" oninput="onRateInputChanged()">
+            </div>
+            <div class="field" style="flex:1;min-width:120px">
+              <label>Uploads em paralelo (workers)</label>
+              <input id="inpRateWorkers" type="number" min="1" max="16" onchange="onRateInputChanged()" oninput="onRateInputChanged()">
+            </div>
+          </div>
+          <div><button class="btn primary sm" onclick="saveTelegramRate()">Guardar Limites de Taxa</button></div>
+          <div style="font-size:11.5px;color:var(--muted)">Podes escolher uma bolinha (preenche as caixas) ou escrever valores personalizados nas caixas — ao editar à mão, as bolinhas desselezionam. Ambos os padrões ficam a ≈ 20 pedidos/s (o Telegram trava a ~5/s sustentado, rajadas de ~10). Em FloodWait o programa reduz automaticamente para 1 worker, espera o tempo indicado e recupera sozinho — nunca força retry imediato.</div>
+        </div>
+
+        <div class="set-card" id="loginCard">
+          <b>Iniciar Sessão no Telegram</b>
+          <div style="display:flex;gap:6px">
+            <button class="btn sm active" id="modeQrBtn" onclick="switchLoginMode('qr')">📱 Por QR Code (Recomendado)</button>
+            <button class="btn sm" id="modePhBtn" onclick="switchLoginMode('phone')">☎️ Por Telefone</button>
+          </div>
+
+          <!-- Login QR -->
+          <div id="loginQrBox">
+            <div style="display:flex;gap:8px;margin-bottom:8px">
+              <button class="btn primary sm" onclick="startQrLogin()">Gerar QR Code</button>
+              <button class="btn sm" id="btnQrCancel" onclick="cancelQrLogin()" style="display:none">Cancelar</button>
+            </div>
+            <div class="qr-box" id="qrDisplay" style="display:none">
+              <img id="qrImg" alt="QR Code Telegram">
+              <div style="font-size:12px;color:var(--muted)">No telemóvel: <b>Telegram → Definições → Dispositivos → Ligar dispositivo de secretária</b></div>
+            </div>
+          </div>
+
+          <!-- Login Telefone -->
+          <div id="loginPhoneBox" style="display:none;flex-direction:column;gap:8px">
+            <div class="field">
+              <label>Número de telefone (com indicativo, ex.: +351912345678)</label>
+              <div style="display:flex;gap:8px">
+                <input id="inpPhone" placeholder="+351912345678">
+                <button class="btn primary sm" onclick="sendPhoneCode()">Enviar Código</button>
+              </div>
+            </div>
+            <div class="field" id="phoneCodeWrap" style="display:none">
+              <label>Código recebido no Telegram</label>
+              <div style="display:flex;gap:8px">
+                <input id="inpPhoneCode" placeholder="12345">
+                <button class="btn primary sm" onclick="confirmPhoneCode()">Entrar</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2FA Password (se necessário em QR ou Telefone) -->
+          <div class="field" id="twoFaWrap" style="display:none">
+            <label>Palavra-passe da verificação em 2 passos (2FA)</label>
+            <div style="display:flex;gap:8px">
+              <input id="inp2Fa" type="password" placeholder="Palavra-passe 2FA" onkeydown="if(event.key==='Enter')submit2Fa()">
+              <button class="btn primary sm" onclick="submit2Fa()">Confirmar 2FA</button>
+            </div>
+          </div>
+          <div style="font-size:12px;color:var(--warn)" id="authStatusMsg"></div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-ft">
+      <button class="btn" onclick="closeSettings()">Fechar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Nova Pasta -->
+<div class="modal-bg" id="mkdirModal">
+  <div class="modal">
+    <div class="modal-hd"><h3>Nova pasta</h3><button class="btn sm" onclick="closeModal('mkdirModal')">✕</button></div>
+    <div class="modal-bd">
+      <div class="field" id="mkdirDestWrap" style="display:none">
+        <label>Nuvem de destino</label>
+        <div style="display:flex;gap:6px">
+          <button class="dest-btn" id="mkdirDestTg" type="button" onclick="setUploadTarget('teledrive')">✈️ Telegram</button>
+          <button class="dest-btn" id="mkdirDestGd" type="button" onclick="setUploadTarget('gdrive')">☁️ Google Drive</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>Nome da pasta (aceita subpastas aninhadas, ex.: <code>Filmes/2026/Acao</code>)</label>
+        <input id="mkdirName" placeholder="Ex.: Filmes/2026" onkeydown="if(event.key==='Enter')submitMkdir()">
+      </div>
+      <div style="font-size:12px;color:var(--muted)" id="mkdirHint">Sincronizada automaticamente na nuvem selecionada — visível no Windows, Linux e Android.</div>
+    </div>
+    <div class="modal-ft">
+      <button class="btn" onclick="closeModal('mkdirModal')">Cancelar</button>
+      <button class="btn primary" onclick="submitMkdir()">Criar Pasta</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Renomear -->
+<div class="modal-bg" id="renameModal">
+  <div class="modal">
+    <div class="modal-hd"><h3>Renomear</h3><button class="btn sm" onclick="closeModal('renameModal')">✕</button></div>
+    <div class="modal-bd">
+      <div class="field">
+        <label>Novo nome</label>
+        <input id="renameInput" onkeydown="if(event.key==='Enter')submitRename()">
+      </div>
+      <div style="font-size:12px;color:var(--muted)">Para mudar de pasta, use <b>📦 Mover</b> ou arraste o item para cima da pasta de destino.</div>
+    </div>
+    <div class="modal-ft">
+      <button class="btn" onclick="closeModal('renameModal')">Cancelar</button>
+      <button class="btn primary" onclick="submitRename()">Guardar Nome</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Mover Para -->
+<div class="modal-bg" id="moveModal">
+  <div class="modal">
+    <div class="modal-hd"><h3 id="moveTitle">Mover para...</h3><button class="btn sm" onclick="closeModal('moveModal')">✕</button></div>
+    <div class="modal-bd">
+      <div style="display:flex;gap:8px">
+        <input id="moveFilter" placeholder="Filtrar pastas..." oninput="renderMoveTree()" style="flex:1;background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:7px 10px;outline:none;user-select:text">
+        <button class="btn sm" onclick="createFolderInMove()">+ Nova pasta aqui</button>
+      </div>
+      <div class="move-tree" id="moveTree"></div>
+    </div>
+    <div class="modal-ft">
+      <button class="btn" onclick="closeModal('moveModal')">Cancelar</button>
+      <button class="btn primary" id="btnMoveConfirm" onclick="submitMove()" disabled>Mover para aqui</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Apagar -->
+<div class="modal-bg" id="canalCriarModal">
+  <div class="modal">
+    <div class="modal-hd"><h3>Novo disco no Telegram</h3><button class="btn sm" onclick="closeModal('canalCriarModal')">✕</button></div>
+    <div class="modal-bd">
+      <div class="field"><label>Nome do disco</label><input id="canalCriarNome" placeholder="Ex.: Fotos" maxlength="93" oninput="atualizarPreviaCanal()"><div style="font-size:11px;color:var(--muted);text-align:right" id="canalCriarConta">0 / 93</div></div>
+      <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><input type="checkbox" id="canalCriarCompat" checked onchange="atualizarPreviaCanal()"> <span><b>Compatível com TeleDrive</b><br><span style="color:var(--muted);font-size:12px">O canal chama-se "TeleDrive …" e também funciona nas apps TeleDrive (Windows e Android). Sem isto, o nome fica livre e o disco só funciona no Teldra (podes ligar a compatibilidade mais tarde).</span></span></label>
+      <div style="font-size:12px;color:var(--muted)">Nome do canal no Telegram: <b id="canalCriarPrevia">TeleDrive</b><br>O fim " (NÃO APAGAR NO TELEGRAM)" protege o canal contra apagamentos por engano e não aparece no Teldra.</div>
+      <fieldset style="border:0;border-top:1px solid var(--line,#1f2937);margin:4px 0 0;padding:10px 0 0;display:flex;flex-direction:column;gap:8px;font-size:13px">
+        <legend style="font-weight:600;padding:0 6px 0 0">Encriptação dos envios</legend>
+        <label style="display:flex;gap:8px;align-items:flex-start"><input type="radio" name="canalCriarCifra" value="nao" checked> <span>Desligada</span></label>
+        <label style="display:flex;gap:8px;align-items:flex-start"><input type="radio" name="canalCriarCifra" value="teledrive"> <span><b>Chave TeleDrive</b> (partilhada)<br><span style="color:var(--muted);font-size:12px">A mesma chave dos outros discos compatíveis. O telemóvel abre tudo.</span></span></label>
+        <label style="display:flex;gap:8px;align-items:flex-start"><input type="radio" name="canalCriarCifra" value="teldra"> <span><b>Chave Teldra</b> (só este disco)<br><span style="color:var(--muted);font-size:12px">Uma chave própria, com outra frase. O TeleDrive não abre os ficheiros cifrados deste disco.</span></span></label>
+        <div style="font-size:12px;color:var(--muted)">Depois de criar, o Teldra abre a Encriptação para escreveres a frase.</div>
+      </fieldset>
+    </div>
+    <div class="modal-ft">
+      <button class="btn" onclick="closeModal('canalCriarModal')">Cancelar</button>
+      <button class="btn primary" id="btnCanalCriar" onclick="submeterCriarCanal()">Criar disco</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="canalRenomearModal">
+  <div class="modal">
+    <div class="modal-hd"><h3>Renomear disco</h3><button class="btn sm" onclick="closeModal('canalRenomearModal')">✕</button></div>
+    <div class="modal-bd">
+      <div class="field"><label>Novo nome do disco</label><input id="canalRenomearNome" maxlength="93" oninput="atualizarPreviaRenomear()"><div style="font-size:11px;color:var(--muted);text-align:right" id="canalRenomearConta">0 / 93</div></div>
+      <div style="font-size:12px;color:var(--muted)">Nome do canal no Telegram: <b id="canalRenomearPrevia"></b></div>
+    </div>
+    <div class="modal-ft">
+      <button class="btn" onclick="closeModal('canalRenomearModal')">Cancelar</button>
+      <button class="btn primary" id="btnCanalRenomear" onclick="submeterRenomearCanal()">Renomear</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="letraModal">
+  <div class="modal" style="max-width:440px">
+    <div class="modal-hd"><h3 id="letraTitulo">Alterar letra da unidade</h3><button class="btn sm" onclick="closeModal('letraModal')">✕</button></div>
+    <div class="modal-bd">
+      <p style="margin:0;line-height:1.55;font-size:13px" id="letraTexto"></p>
+      <div class="field"><label>Nova letra</label><div id="letraSeletor"></div></div>
+    </div>
+    <div class="modal-ft">
+      <button class="btn" onclick="closeModal('letraModal')">Cancelar</button>
+      <button class="btn primary" id="btnLetraOk" onclick="submeterAlterarLetra()">Mudar letra</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="canalAdotarModal">
+  <div class="modal">
+    <div class="modal-hd"><h3>Usar canal como disco</h3><button class="btn sm" onclick="closeModal('canalAdotarModal')">✕</button></div>
+    <div class="modal-bd">
+      <p style="margin:0;line-height:1.55">Vais usar o canal <b id="canalAdotarTitulo"></b> como disco.</p>
+      <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><input type="checkbox" id="canalAdotarCompat" checked onchange="atualizarAvisoAdotar()"> <span><b>Compatível com TeleDrive</b></span></label>
+      <div id="canalAdotarAviso" style="font-size:12px;background:var(--bg3);padding:10px;border-radius:8px;border:1px solid var(--border);line-height:1.5"></div>
+    </div>
+    <div class="modal-ft">
+      <button class="btn" onclick="closeModal('canalAdotarModal')">Cancelar</button>
+      <button class="btn primary" id="btnCanalAdotar" onclick="submeterAdotarCanal()">Usar como disco</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="canalApagarModal">
+  <div class="modal" style="border:2px solid #ef4444">
+    <div class="modal-hd" style="background:rgba(239,68,68,.18)"><h3 style="color:#fca5a5">⚠️ Apagar definitivamente o disco</h3><button class="btn sm" onclick="closeModal('canalApagarModal')">✕</button></div>
+    <div class="modal-bd">
+      <div style="background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.5);color:#fecaca;padding:12px;border-radius:8px;line-height:1.55">
+        Vais apagar o canal <b id="canalApagarTitulo"></b> no Telegram. É nesse canal que este disco está guardado.<br><br>
+        <b>Isto purga e descarta o disco para sempre</b>: todos os ficheiros e pastas desaparecem, em todos os dispositivos (Teldra, TeleDrive Windows e Android). Não há reciclagem nem forma de recuperar.
+      </div>
+      <div class="field"><label>Para confirmar, escreve <b>APAGAR</b></label><input id="canalApagarConfirm" autocomplete="off" oninput="document.getElementById('btnCanalApagar').disabled = this.value.trim() !== 'APAGAR'"></div>
+    </div>
+    <div class="modal-ft">
+      <button class="btn" onclick="closeModal('canalApagarModal')">Cancelar</button>
+      <button class="btn danger" id="btnCanalApagar" disabled onclick="submeterApagarCanal()">Apagar para sempre</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="canalFormatarModal">
+  <div class="modal" style="border:2px solid #ef4444;max-width:540px">
+    <div class="modal-hd" style="background:rgba(239,68,68,.18)"><h3 style="color:#fca5a5">⚠️ Formatar o disco</h3><button class="btn sm" onclick="closeModal('canalFormatarModal')">✕</button></div>
+    <div class="modal-bd">
+      <div style="background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.5);color:#fecaca;padding:12px;border-radius:8px;line-height:1.55">
+        Vais apagar <b id="canalFormatarQuanto"></b> do disco <b id="canalFormatarTitulo"></b>, em todos os dispositivos (Teldra, TeleDrive Windows e Android).<br><br>
+        <b>É definitivo</b>: os ficheiros não passam pela Reciclagem e a Reciclagem deste disco também fica vazia. Não há forma de os recuperar.<br><br>
+        Ficam o canal, o nome, a letra, as definições e a marca TeleDrive, por isso o telemóvel continua a reconhecer o disco, agora vazio.
+      </div>
+      <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><input type="checkbox" id="canalFormatarChave"> <span>Apagar também a cópia da chave de encriptação (<code>teledrive.keybackup</code>). Por omissão fica, para continuares a poder restaurar a chave noutro aparelho.</span></label>
+      <div class="field"><label>Para confirmar, escreve o nome do disco: <b id="canalFormatarNome"></b></label><input id="canalFormatarConfirm" autocomplete="off" oninput="atualizarFormatar()"></div>
+    </div>
+    <div class="modal-ft">
+      <button class="btn" onclick="closeModal('canalFormatarModal')">Cancelar</button>
+      <button class="btn danger" id="btnCanalFormatar" disabled onclick="submeterFormatarCanal()">Formatar para sempre</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="deleteModal">
+  <div class="modal">
+    <div class="modal-hd"><h3>Confirmar eliminação</h3><button class="btn sm" onclick="closeModal('deleteModal')">✕</button></div>
+    <div class="modal-bd">
+      <p id="delText" style="margin:0;line-height:1.55"></p>
+      <div style="font-size:12px;color:var(--muted);background:var(--bg3);padding:10px;border-radius:8px;border:1px solid var(--border)">
+        Os ficheiros internos de estrutura (<code>teledrive.folders.json</code>, índices) estão protegidos e nunca são afetados.
+      </div>
+    </div>
+    <div class="modal-ft">
+      <button class="btn" onclick="closeModal('deleteModal')">Cancelar</button>
+      <button class="btn" id="btnDelTrash" onclick="submitDelete(true)">Mover p/ Reciclagem (30 dias)</button>
+      <button class="btn danger" id="btnDelPerm" onclick="submitDelete(false)">Apagar Definitivamente</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Editor em Tempo Real de Documentos (TXT, Word, Excel, PowerPoint) -->
+<div class="modal-bg" id="docEditorModal">
+  <div class="modal wide">
+    <div class="modal-hd">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0">
+        <h3 id="docEdTitle">Editor</h3>
+        <span class="pill" id="docEdStatus">Guardado</span>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center">
+        <label class="switch" style="font-size:12px;color:var(--muted)" title="Guardar automaticamente após 2 segundos sem escrever">
+          <input type="checkbox" id="chkDocAutoSave" onchange="docEd.autoSave=this.checked">
+          <span>Auto-guardar</span>
+        </label>
+        <button class="btn sm" id="btnDocPopout" onclick="popoutCurrentDoc()" title="Abrir numa janela separada e redimensionável">🗗 Nova janela</button>
+        <button class="btn ok sm" id="btnDocSave" onclick="saveDocEditor()">💾 Guardar (Ctrl+S)</button>
+        <a class="btn sm" id="docEdDownload" href="#" download>↓</a>
+        <button class="btn sm" id="btnDocClose" onclick="closeDocEditor()">✕</button>
+      </div>
+    </div>
+    <div class="modal-bd" id="docEdBody"></div>
+  </div>
+</div>
+
+<div class="standalone-viewer" id="standaloneViewer"></div>
+
+<!-- Modal Sobre o Teldra -->
+<div class="modal-bg" id="aboutModal">
+  <div class="modal">
+    <div class="modal-hd">
+      <h3>Sobre</h3>
+      <button class="btn sm" onclick="closeAbout()">✕</button>
+    </div>
+    <div class="modal-bd" style="user-select:text;gap:14px">
+      <div style="display:flex;align-items:center;gap:14px">
+        <div class="brand-icon" style="width:48px;height:48px;font-size:22px;border-radius:14px">T</div>
+        <div style="font-size:28px;font-weight:800;letter-spacing:.2px;user-select:text">{{APP_NOME}}</div>
+      </div>
+      <div id="aboutDesc" style="font-size:14px;line-height:1.6;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:12px 14px;user-select:text">{{APP_DESCRICAO}}</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;user-select:text">
+        <div class="kv"><label>Versão</label><div class="val" id="aboutVer" style="user-select:text">{{APP_VERSAO}}</div></div>
+        <div class="kv"><label>Sistema Operativo</label><div class="val" id="aboutOs" style="user-select:text">{{APP_SO}}</div></div>
+      </div>
+    </div>
+    <div class="modal-ft">
+      <button class="btn primary" onclick="closeAbout()">Fechar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Sincronizar pastas (cliente/12-sincronizacao.js) -->
+<div class="modal-bg" id="syncModal">
+  <div class="modal wide sync-modal">
+    <div class="modal-hd"><h3>🔄 Sincronizar pastas</h3><span style="display:flex;gap:6px"><button class="btn sm" onclick="minimizarSincronizacao()" title="Minimizar: a sincronização continua e fica numa linha no canto">—</button><button class="btn sm" onclick="fecharSincronizacao()" title="Fechar (a sincronização continua)">✕</button></span></div>
+    <div class="modal-bd" id="syncCorpo"></div>
+  </div>
+</div>
+
+<div class="tray" id="tray"></div>
+
+<div class="modal-bg" id="conflitoModal">
+  <div class="modal" style="max-width:520px">
+    <div class="modal-hd"><h3>Ficheiros que já existem</h3><button class="btn sm" onclick="cancelarConflitos()">✕</button></div>
+    <div class="modal-bd">
+      <p style="margin:0;font-size:13px" id="conflitoResumo"></p>
+      <label id="conflitoIguaisBox" style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><input type="checkbox" id="conflitoIguais" checked onchange="mostrarConflitoAtual()"> <span>Saltar logo os iguais (<span id="conflitoIguaisN"></span>): mesmo tamanho e a cópia no disco não é mais antiga</span></label>
+      <div class="conflito-caixa">
+        <div style="font-weight:600;word-break:break-all" id="conflitoNome"></div>
+        <div class="conflito-lado"><span>No disco</span><b id="conflitoExistente"></b></div>
+        <div class="conflito-lado"><span>A enviar</span><b id="conflitoNovo"></b></div>
+        <div id="conflitoIgualAviso" style="display:none;font-size:12px;color:#86efac">Parece o mesmo ficheiro.</div>
+      </div>
+      <label id="conflitoTodosBox" style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="conflitoTodos"> <span>Fazer o mesmo para todos os restantes <span id="conflitoTodosN"></span></span></label>
+    </div>
+    <div class="modal-ft" style="flex-wrap:wrap">
+      <button class="btn" onclick="cancelarConflitos()">Cancelar</button>
+      <button class="btn" onclick="decidirConflito('saltar')" title="Não envia este ficheiro">Saltar</button>
+      <button class="btn" onclick="decidirConflito('manter')" title="Envia com outro nome: «nome (cópia)»">Manter os dois</button>
+      <button class="btn primary" onclick="decidirConflito('substituir')" title="O novo troca o que está no disco">Substituir</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+

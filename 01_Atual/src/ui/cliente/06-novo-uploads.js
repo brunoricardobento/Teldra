@@ -1,0 +1,343 @@
+// ==================== + NOVO / UPLOADS / PASTAS / MOVER / APAGAR / LIXO ====================
+function toggleNewMenu(ev) { ev.stopPropagation(); renderDestPickers(); document.getElementById('newDropdown').classList.toggle('show'); }
+function closeNewMenu() { document.getElementById('newDropdown').classList.remove('show'); }
+function openMkdir() {
+  renderDestPickers();
+  document.getElementById('mkdirName').value = '';
+  document.getElementById('mkdirModal').classList.add('show');
+  setTimeout(() => document.getElementById('mkdirName').focus(), 40);
+}
+async function submitMkdir() {
+  const rel = document.getElementById('mkdirName').value.trim().replace(/^\/+|\/+$/g, '');
+  if (!rel) return;
+  const tgt = resolveWriteTarget();
+  const base = tgt ? (tgt.basePath === '/' ? '' : tgt.basePath) : (state.path === '/' ? '' : state.path);
+  closeModal('mkdirModal');
+  try {
+    const r = await comOperacao('A criar a pasta «' + rel + '»', (opId, signal) => api('/_api/mkdir', { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: base + '/' + rel, opId }) }));
+    if (r) toast('Pasta criada (' + (tgt?.label || 'Drive') + '): ' + rel);
+    await loadList();
+  } catch (e) { toast('Erro: ' + e.message); }
+}
+
+function pickUpload() { const fp = document.getElementById('filePicker'); fp.value = ''; fp.click(); }
+function pickFolderUpload() { const fp = document.getElementById('folderPicker'); fp.value = ''; fp.click(); }
+function handlePickedFiles(files) { if (files && files.length) uploadQueue([...files]); }
+function handlePickedFolder(files) { if (files && files.length) uploadQueue([...files], true); }
+// fileList: File[] ou, vindo de pastas arrastadas, [{ file, rel }]. pastasVazias: caminhos relativos a criar.
+async function uploadQueue(fileList, preserveRel = false, pastasVazias = []) {
+  if (!state.writable || !state.loggedIn) { toast('Inicie sessão e abra uma pasta para enviar.'); return; }
+  const tgt = resolveWriteTarget();
+  const baseDir = tgt ? (tgt.basePath === '/' ? '' : tgt.basePath) : (state.path === '/' ? '' : state.path);
+  const tgtLabel = tgt?.label || 'Drive';
+  const itens = fileList.map(x => {
+    if (x && x.file) return { file: x.file, rel: String(x.rel || x.file.name).replace(/^\/+/, '') };
+    return { file: x, rel: String(preserveRel && x.webkitRelativePath ? x.webkitRelativePath : x.name).replace(/^\/+/, '') };
+  });
+  for (const rel of pastasVazias) {
+    try { await api('/_api/mkdir', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: baseDir + '/' + rel }) }); } catch (e) {}
+  }
+  if (!itens.length) { if (pastasVazias.length) await loadList(); return; }
+  // Ficheiros que já existem: pergunta Substituir / Saltar / Manter os dois.
+  let decisoes = {};
+  try {
+    const v = await api('/_api/conflitos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ destDir: baseDir || '/', itens: itens.map(x => ({ rel: x.rel, tamanho: x.file.size, mtime: x.file.lastModified })) }) });
+    if (v.conflitos && v.conflitos.length) {
+      const c = await perguntarConflitos(v.conflitos, itens.length, '«' + (baseDir || '/') + '»');
+      if (!c) return;
+      decisoes = c.decisoes || {};
+    }
+  } catch (e) {}
+  const aEnviar = itens.filter(x => decisoes[x.rel] !== 'saltar');
+  const saltados = itens.length - aEnviar.length;
+  // A fila do painel entra no panorama dos envios (13-transferencias.js).
+  const fila = aEnviar.map(x => ({ name: x.file.name, size: x.file.size }));
+  state.filaPainel = (state.filaPainel || []).concat(fila);
+  for (let i = 0; i < aEnviar.length; i++) {
+    state.filaPainel = state.filaPainel.filter(f => f !== fila[i]);
+    await uploadOne(aEnviar[i].file, baseDir + '/' + aEnviar[i].rel, tgtLabel, decisoes[aEnviar[i].rel] || '');
+  }
+  if (saltados) toast(saltados + (saltados === 1 ? ' ficheiro saltado' : ' ficheiros saltados') + ' (já existiam).', 5000);
+  await loadList();
+}
+// Arrastar do PC: as pastas chegam como entradas (webkitGetAsEntry). Enviadas como File davam
+// «Falha de rede no upload», porque o navegador não consegue ler uma pasta como ficheiro.
+// As entradas têm de ser pedidas durante o próprio evento drop; a leitura pode vir depois.
+function entradasArrastadas(dt) {
+  const out = [];
+  for (const it of (dt && dt.items) ? [...dt.items] : []) {
+    if (it.kind !== 'file') continue;
+    const en = it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
+    if (en) out.push(en);
+  }
+  return out;
+}
+function lerFicheiroDaEntrada(en) { return new Promise((res, rej) => en.file(res, rej)); }
+async function lerFilhosDaPasta(en) {
+  const leitor = en.createReader(), todos = [];
+  // readEntries devolve aos bocados (100 de cada vez no Chrome/Edge): ler até vir vazio.
+  for (;;) {
+    const lote = await new Promise((res, rej) => leitor.readEntries(res, rej));
+    if (!lote.length) return todos;
+    todos.push(...lote);
+  }
+}
+async function recolherEntradas(entradas) {
+  const ficheiros = [], pastasVazias = [];
+  async function visitar(en, rel) {
+    if (en.isFile) {
+      try { ficheiros.push({ file: await lerFicheiroDaEntrada(en), rel: rel }); } catch (e) {}
+    } else if (en.isDirectory) {
+      const filhos = await lerFilhosDaPasta(en);
+      if (!filhos.length) pastasVazias.push(rel);
+      for (const f of filhos) await visitar(f, rel + '/' + f.name);
+    }
+  }
+  for (const en of entradas) await visitar(en, en.name);
+  return { ficheiros, pastasVazias };
+}
+async function enviarArrastados(dt) {
+  const entradas = entradasArrastadas(dt);
+  if (!entradas.some(en => en.isDirectory)) return uploadQueue([...dt.files]);
+  toast('A ler as pastas arrastadas...', 3000);
+  const r = await recolherEntradas(entradas);
+  if (!r.ficheiros.length && !r.pastasVazias.length) { toast('As pastas arrastadas estão vazias.'); return; }
+  return uploadQueue(r.ficheiros, true, r.pastasVazias);
+}
+
+function uploadOne(file, destPath, tgtLabel = 'Drive', conflito = '') {
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    state.pendingUploadXhr = xhr;
+    xhr.open('POST', '/_api/upload?path=' + encodeURIComponent(destPath) + (conflito ? '&conflito=' + encodeURIComponent(conflito) : ''));
+    state.pendingUpload = { name: file.name, nomeServidor: String(destPath).split('/').pop(), destino: tgtLabel, done: 0, total: file.size, phase: 'A transferir para servidor local...' };
+    renderTray(state.status?.active || []);
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) {
+        state.pendingUpload.done = ev.loaded; state.pendingUpload.total = ev.total;
+        state.pendingUpload.phase = ev.loaded >= ev.total ? ('A enviar para ' + tgtLabel + '...') : 'A transferir para servidor local...';
+        renderTray(state.status?.active || []);
+      }
+    };
+    xhr.onload = () => {
+      state.pendingUpload = null;
+      state.pendingUploadXhr = null;
+      if (xhr.status >= 200 && xhr.status < 300) toast('Enviado (' + tgtLabel + '): ' + file.name);
+      else {
+        let msg = xhr.responseText;
+        try { msg = JSON.parse(msg).error || msg; } catch {}
+        toast('Erro no upload: ' + msg, 5000);
+      }
+      loadStatus(); resolve();
+    };
+    xhr.onabort = () => { state.pendingUpload = null; state.pendingUploadXhr = null; toast('Upload cancelado.'); loadStatus(); resolve(); };
+    xhr.onerror = () => { state.pendingUpload = null; state.pendingUploadXhr = null; toast('Falha de rede no upload', 5000); loadStatus(); resolve(); };
+    xhr.send(file);
+  });
+}
+
+function openRename(idx) {
+  const it = state.items[idx]; if (!it) return;
+  state.renameFrom = it.path;
+  document.getElementById('renameInput').value = it.name;
+  document.getElementById('renameModal').classList.add('show');
+  setTimeout(() => {
+    const inp = document.getElementById('renameInput'); inp.focus();
+    const dot = it.type === 'file' ? it.name.lastIndexOf('.') : -1;
+    inp.setSelectionRange(0, dot > 0 ? dot : it.name.length);
+  }, 40);
+}
+async function submitRename() {
+  const newName = document.getElementById('renameInput').value.trim().replace(/[\\/]/g, '_');
+  if (!newName || !state.renameFrom) return;
+  const dir = parentPath(state.renameFrom);
+  const to = (dir === '/' ? '' : dir) + '/' + newName;
+  const de = state.renameFrom;
+  try {
+    const r = await comOperacao('A mudar o nome para «' + newName + '»', (opId, signal) => api('/_api/rename', { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: de, to, opId }) }));
+    closeModal('renameModal'); if (r) toast('Renomeado com sucesso.'); await loadList();
+  } catch (e) { toast('Erro ao renomear: ' + e.message); }
+}
+
+async function openMoveModal(paths) {
+  if (!paths || !paths.length) return;
+  state.movePaths = paths; state.moveDest = null;
+  state.moveExpanded = { teledrive: false, gdrive: false };
+  document.getElementById('moveTitle').textContent = paths.length === 1 ? ('Mover "' + paths[0].split('/').pop() + '" para...') : ('Mover ' + paths.length + ' itens para...');
+  document.getElementById('moveFilter').value = '';
+  document.getElementById('btnMoveConfirm').disabled = true;
+  document.getElementById('moveModal').classList.add('show');
+  try { state.allFolders = (await api('/_api/folders')).folders || []; renderMoveTree(); }
+  catch (e) { toast('Erro ao listar pastas: ' + e.message); }
+}
+function toggleMoveGroup(kind, ev) {
+  if (ev) ev.stopPropagation();
+  state.moveExpanded[kind] = !state.moveExpanded[kind];
+  renderMoveTree();
+}
+function renderMoveTree() {
+  const q = document.getElementById('moveFilter').value.trim().toLowerCase();
+  const el = document.getElementById('moveTree');
+  const blocked = new Set(state.movePaths.map(p => p.toLowerCase()));
+  const valid = state.allFolders.filter(f => {
+    const fl = f.path.toLowerCase();
+    for (const b of blocked) if (fl === b || fl.startsWith(b + '/')) return false;
+    return f.writable !== false;
+  });
+
+  const groups = [
+    { kind: 'teledrive', label: 'Meu Drive (Raiz)', badge: '<span class="badge tg">✈️ Telegram</span>', rootMatch: (f) => f.origem === 'teledrive' && (f.path === '/' || f.path.toLowerCase() === '/telegram') },
+    { kind: 'gdrive', label: 'Meu Drive (Raiz)', badge: '<span class="badge gd">☁️ Google Drive</span>', rootMatch: (f) => f.origem === 'gdrive' && (f.path === '/' || f.path.toLowerCase() === '/googledrive') },
+  ];
+
+  const htmlParts = [];
+  for (const g of groups) {
+    const allInGroup = valid.filter(f => f.origem === g.kind);
+    if (!allInGroup.length) continue;
+    const rootNode = allInGroup.find(g.rootMatch) || allInGroup[0];
+    const rootPath = rootNode.path;
+    const subs = allInGroup.filter(f => f.path !== rootPath && (!q || f.path.toLowerCase().includes(q) || f.name.toLowerCase().includes(q)));
+    if (q && !subs.length && !g.kind.includes(q) && !g.label.toLowerCase().includes(q)) continue;
+    const expanded = !!q || !!state.moveExpanded[g.kind];
+    htmlParts.push(
+      '<div class="move-grp-hd ' + (state.moveDest === rootPath ? 'picked' : '') + '" data-dest="' + esc(rootPath) + '" onclick="pickMoveDest(this.dataset.dest)">'
+      + '<span class="move-exp" onclick="toggleMoveGroup(\'' + g.kind + '\',event)" title="Expandir/Colapsar pastas">' + (expanded ? '▼' : '▶') + '</span>'
+      + '<span>☁️ ' + g.label + '</span>' + g.badge
+      + '<span style="margin-left:auto;font-size:11px;color:var(--muted)">' + subs.length + ' pasta(s)</span></div>'
+    );
+    if (expanded) {
+      for (const f of subs) {
+        const rel = rootPath === '/' ? f.path : f.path.slice(rootPath.length);
+        const depth = Math.max(1, rel.split('/').filter(Boolean).length);
+        htmlParts.push(
+          '<div class="move-opt ' + (state.moveDest === f.path ? 'picked' : '') + '" style="padding-left:' + (16 + depth * 14) + 'px" data-dest="' + esc(f.path) + '" onclick="pickMoveDest(this.dataset.dest)"><span>📁</span><span>' + esc(f.name) + '</span></div>'
+        );
+      }
+    }
+  }
+  el.innerHTML = htmlParts.join('') || '<div style="padding:14px;color:var(--muted);text-align:center">Nenhuma pasta encontrada</div>';
+}
+function pickMoveDest(p) { state.moveDest = p; document.getElementById('btnMoveConfirm').disabled = false; renderMoveTree(); }
+async function createFolderInMove() {
+  const base = state.moveDest || '/';
+  const name = prompt('Nome da nova subpasta dentro de ' + (base === '/' ? 'Meu Drive' : base) + ':');
+  if (!name || !name.trim()) return;
+  const target = (base === '/' ? '' : base) + '/' + name.trim().replace(/^\/+|\/+$/g, '');
+  try {
+    await api('/_api/mkdir', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: target }) });
+    state.allFolders = (await api('/_api/folders')).folders || [];
+    state.moveDest = target; document.getElementById('btnMoveConfirm').disabled = false; renderMoveTree();
+    toast('Pasta criada: ' + target);
+  } catch (e) { toast('Erro: ' + e.message); }
+}
+async function submitMove() {
+  if (!state.moveDest || !state.movePaths.length) return;
+  const paths = state.movePaths.slice(), dest = state.moveDest;
+  closeModal('moveModal');
+  await executeBatchMove(paths, dest);
+}
+async function executeBatchMove(paths, destDir) {
+  // Ficheiros com o mesmo nome no destino: a mesma pergunta do copiar (antes eram substituídos sem perguntar).
+  let conflito = null;
+  try {
+    const v = await api('/_api/batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'move', verificar: true, paths, destDir }) });
+    if (v.conflitos && v.conflitos.length) {
+      conflito = await perguntarConflitos(v.conflitos, v.total, '«' + destDir + '»');
+      if (!conflito) return;
+    }
+  } catch (e) {}
+  try {
+    const r = await comOperacao('A mover ' + (paths.length === 1 ? '«' + paths[0].split('/').pop() + '»' : paths.length + ' itens'), (opId, signal) => api('/_api/batch', { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'move', paths, destDir, conflito, opId }) }));
+    if (!r) { clearSelection(); return; }
+    if (r.cancelado) { toast('Cancelado: ' + r.done + ' item(ns) já tinham sido movidos.', 5000); clearSelection(); await loadList(); return; }
+    const salt = r.saltados ? (' ' + r.saltados + (r.saltados === 1 ? ' ficheiro saltado' : ' ficheiros saltados') + ' (já existiam).') : '';
+    if (r.errors?.length) toast('Movidos ' + r.done + '; erro: ' + r.errors[0].error, 5000);
+    else toast('Movido(s) ' + r.done + ' item(ns) para ' + (destDir === '/' ? 'Meu Drive' : destDir) + '.' + salt, salt ? 5000 : undefined);
+    clearSelection(); await loadList();
+  } catch (e) { toast('Erro ao mover: ' + e.message); }
+}
+
+async function toggleStar(idx) {
+  const it = state.items[idx]; if (!it) return;
+  const targets = it.merged && Array.isArray(it.paths) ? it.paths : [it.path];
+  try {
+    await api('/_api/batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'star', paths: targets, starred: !it.fav }) });
+    toast(!it.fav ? 'Adicionado às estrelas ⭐' : 'Removido das estrelas');
+    await loadList();
+  } catch (e) { toast('Erro: ' + e.message); }
+}
+async function bulkStar(starred) {
+  const paths = [...state.selected]; if (!paths.length) return;
+  await api('/_api/batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'star', paths, starred }) });
+  toast(starred ? ('Adicionado às estrelas em ' + paths.length + ' item(ns) ⭐') : ('Estrela removida em ' + paths.length + ' item(ns).'));
+  await loadList();
+}
+async function bulkToggleStar() {
+  const selItems = state.items.filter(x => state.selected.has(x.path));
+  if (!selItems.length) return;
+  const allStarred = selItems.every(x => !!x.fav);
+  await bulkStar(!allStarred);
+}
+function bulkDownload() {
+  const files = state.items.filter(i => state.selected.has(i.path) && i.type === 'file');
+  if (!files.length) { toast('Selecione pelo menos 1 ficheiro.'); return; }
+  files.forEach((f, idx) => setTimeout(() => {
+    const a = document.createElement('a'); a.href = encPath(f.path) + '?download=1'; a.download = f.name;
+    document.body.appendChild(a); a.click(); a.remove();
+  }, idx * 350));
+}
+
+function openDelete(idxs) {
+  const targets = idxs.map(i => state.items[i]).filter(Boolean);
+  if (!targets.length) return;
+  state.deleteTargets = targets;
+  const canTrash = targets.every(t => !t.avulso);
+  if (targets.length === 1) {
+    const it = targets[0];
+    document.getElementById('delText').innerHTML = 'Tem a certeza que pretende apagar <b>' + esc(it.name) + '</b>'
+      + (it.type === 'file' ? (' (' + fmtBytes(it.size) + (it.partCount > 1 ? (', ' + it.partCount + ' partes no Telegram') : '') + ')') : (it.merged ? ' (pasta fundida nas 2 nuvens — Telegram e Google Drive)' : ' (pasta e todo o seu conteúdo)'))
+      + '?' + (canTrash ? '<br><small style="color:var(--muted)">"Mover p/ Lixo" mantém recuperável durante 30 dias em <b>🗑️ Lixo</b>.</small>' : '');
+  } else {
+    document.getElementById('delText').innerHTML = 'Tem a certeza que pretende apagar <b>' + targets.length + ' itens selecionados</b>?';
+  }
+  document.getElementById('btnDelTrash').style.display = canTrash ? '' : 'none';
+  document.getElementById('deleteModal').classList.add('show');
+}
+function openDeleteSelected() { openDelete(state.items.map((x, i) => state.selected.has(x.path) ? i : -1).filter(i => i >= 0)); }
+async function submitDelete(trash) {
+  const paths = state.deleteTargets.flatMap(t => (t.merged && Array.isArray(t.paths) ? t.paths : [t.path]));
+  closeModal('deleteModal');
+  try {
+    const r = await comOperacao((trash ? 'A mover para a Reciclagem ' : 'A apagar ') + (paths.length === 1 ? '«' + paths[0].split('/').pop() + '»' : paths.length + ' itens'), (opId, signal) => api('/_api/batch', { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'delete', paths, trash, opId }) }));
+    if (!r) { clearSelection(); return; }
+    if (r.cancelado) toast('Cancelado: ' + r.done + ' item(ns) já tinham sido apagados.', 5000);
+    else if (r.errors?.length) toast('Erro: ' + r.errors[0].error, 5000);
+    else toast(trash ? 'Movido(s) para a Reciclagem.' : 'Apagado(s) definitivamente.');
+    clearSelection(); await loadList();
+  } catch (e) { toast('Erro ao apagar: ' + e.message); }
+}
+
+async function restoreTrashItem(id, tipo, backend) {
+  try { await api('/_api/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, tipo, backend }) }); toast('Item restaurado!'); await loadList(); }
+  catch (e) { toast('Erro: ' + e.message); }
+}
+async function deleteTrashItem(id, tipo, name, backend) {
+  if (!confirm('Apagar definitivamente "' + name + '"?')) return;
+  try { await api('/_api/trash-delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, tipo, backend }) }); toast('Apagado definitivamente.'); await loadList(); }
+  catch (e) { toast('Erro: ' + e.message); }
+}
+async function confirmEmptyTrash() {
+  const eff = effectiveSources();
+  const lbl = eff.length === 2 ? 'Telegram + Google Drive' : (eff[0] === 'gdrive' ? 'Google Drive' : 'Telegram');
+  if (!confirm('Esvaziar permanentemente a Reciclagem de ' + lbl + '?')) return;
+  try { await api('/_api/empty-trash', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sources: eff }) }); toast('Reciclagem esvaziada.'); await loadList(); }
+  catch (e) { toast('Erro: ' + e.message); }
+}
+
+async function syncNow() {
+  const eff = effectiveSources();
+  toast('A sincronizar...');
+  try { await api('/_api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sources: eff }) }); toast('Sincronização concluída.'); await loadList(); }
+  catch (e) { toast('Falha: ' + e.message); }
+}
+

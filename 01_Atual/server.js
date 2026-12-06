@@ -1,0 +1,2631 @@
+'use strict';
+/**
+ * Teldra — Aplicação Multi-Nuvem (Google Drive API v3 + Telegram compatível com o formato TeleDrive)
+ * para Windows e Linux!
+ *
+ * - Modo adaptativo automático:
+ *     • Só Telegram → Raiz `/` (compatível com o formato TeleDrive `td1:` v1/v2)
+ *     • Só Google Drive → Raiz `/` nativa Google Drive (`changes.list` em tempo real)
+ *     • Ambos ligados → `/Telegram` + `/GoogleDrive` com transferência direta entre nuvens!
+ * - Controlo rigoroso de Cache: limpeza de órfãos `dados/temp` ao arrancar, limites configuráveis
+ *   de VFS (`--vfs-cache-max-size`, `--vfs-cache-max-age`) e Prévias, e botão "Limpar Cache Agora".
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const readline = require('readline');
+const { spawn, spawnSync } = require('child_process');
+const { TELDRA_NOME, TELDRA_VERSAO } = require('./src/app-info');
+
+const VERSAO = TELDRA_VERSAO;
+
+// O gramJS (requestIter.js) faz sleep(waitTime - (agora - lastLoad)) com lastLoad = 0 na primeira página
+// das listagens (iterDialogs/iterMessages): o setTimeout recebe um número negativo enorme e o Node avisa
+// "TimeoutNegativeWarning". É inofensivo (dorme 1 ms); calamos só esse caso e deixamos os outros avisos.
+{
+  const avisosPadrao = process.listeners('warning');
+  process.removeAllListeners('warning');
+  process.on('warning', (w) => {
+    if (w && w.name === 'TimeoutNegativeWarning' && (/requestIter/.test(String(w.stack || '')) || /^-1\d{9}/.test(String(w.message || '')))) return;
+    for (const f of avisosPadrao) f.call(process, w);
+  });
+}
+
+// Pasta dos dados: TELDRA_DIR, ou a pasta do utilizador quando a app foi instalada
+// por um instalador (marca instalado.txt), ou dados/ ao lado da app (modo portátil).
+function pastaDadosPadrao() {
+  if (!fs.existsSync(path.join(__dirname, 'instalado.txt'))) return path.join(__dirname, 'dados');
+  if (process.platform === 'win32') return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Teldra');
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'teldra');
+}
+const DIR = process.env.TELDRA_DIR || process.env.TELEDISCO_DIR || pastaDadosPadrao();
+const ARQ_CONFIG = path.join(DIR, 'config.json');
+const ARQ_SERVIDOR = path.join(DIR, 'servidor.json');
+
+function garantirDir() {
+  fs.mkdirSync(DIR, { recursive: true });
+  try { fs.chmodSync(DIR, 0o700); } catch {}
+}
+function lerConfig() {
+  garantirDir();
+  try { return JSON.parse(fs.readFileSync(ARQ_CONFIG, 'utf8')); } catch { return {}; }
+}
+function gravarConfig(cfg) {
+  garantirDir();
+  const tmp = ARQ_CONFIG + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2));
+  fs.renameSync(tmp, ARQ_CONFIG);
+  try { fs.chmodSync(ARQ_CONFIG, 0o600); } catch {}
+}
+function log(...a) {
+  console.log('[' + new Date().toLocaleTimeString('pt-PT') + ']', ...a);
+}
+
+let rl = null;
+function perguntar(q) {
+  if (!rl) rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  return new Promise((r) => rl.question(q, (a) => r(String(a || '').trim())));
+}
+function perguntarSenha(q) {
+  return new Promise((resolve) => {
+    process.stdout.write(q);
+    let buf = '';
+    const wasRaw = process.stdin.isRaw;
+    if (process.stdin.isTTY) process.stdin.setRawMode(true);
+    process.stdin.resume();
+    const ondata = (ch) => {
+      const c = ch.toString('utf8');
+      if (c === '\r' || c === '\n') done();
+      else if (c === '\x03') { process.stdout.write('\n'); process.exit(1); }
+      else if (c === '\x7f' || c === '\b') buf = buf.slice(0, -1);
+      else buf += c;
+    };
+    const done = () => {
+      process.stdin.removeListener('data', ondata);
+      if (process.stdin.isTTY && wasRaw !== undefined) process.stdin.setRawMode(wasRaw);
+      process.stdin.pause();
+      process.stdout.write('\n');
+      resolve(buf);
+    };
+    process.stdin.on('data', ondata);
+  });
+}
+function fecharLeitura() { if (rl) { rl.close(); rl = null; } }
+
+function normalizaTelefone(p) {
+  let s = String(p || '').trim();
+  const temMais = s.startsWith('+') || s.startsWith('00');
+  let d = s.replace(/[^0-9]/g, '');
+  if (s.startsWith('00')) d = d.slice(2);
+  if (!temMais) { d = d.replace(/^0+/, ''); if (d.length === 10 || d.length === 11) d = '55' + d; }
+  if (d.length < 8) throw new Error('Número incompleto. Ex.: +351912345678');
+  return '+' + d;
+}
+
+const { IndexStore } = require('./src/index-store');
+const { TelegramStorage } = require('./src/telegram');
+const { DriveServer, PASTA_MEU_DISCO } = require('./src/webdav');
+const { PonteTeleDrive, codificarManifesto } = require('./src/teledrive');
+const { PonteGoogleDrive } = require('./src/gdrive');
+const canais = require('./src/canais');
+const { Sincronizacao } = require('./src/sincronizacao');
+const cifra = require('./src/cifra');
+const { MotorCifra } = require('./src/motor-cifra');
+const { lerChaveEmbutida, chaveDoAmbiente } = require('./src/chave-api');
+const { normalizarRate } = require('./src/telegram');
+const { montarComRclone, abrirJanelaApp, encontrarRclone, rotuloVolume, pastaLivreLinux } = require('./src/rclone-mount');
+const { abrirJanelaPainel, fecharJanelaPainel, iniciarBandeja } = require('./src/janela');
+const { encontrarFerramentaMedia, encontrarVlc } = require('./src/media-subs');
+const EXT_MEDIA_SISTEMA = /\.(mp4|m4v|mkv|webm|avi|mov|wmv|flv|mpg|mpeg|ts|m2ts|3gp|ogv|vob|rmvb|rm|mp3|m4a|aac|flac|ogg|oga|opus|wav|wma|mka)$/i;
+const { listarLetrasWindows, estadoArranqueAutomatico, definirArranqueAutomatico } = require('./src/system-settings');
+const { migrarArranqueAntigo, traduzirPontoAntigo } = require('./src/migracao-nome');
+const { normalizarConfigCache, limparTempOrfaos, estatisticasCache, limparTudoCache } = require('./src/cache-manager');
+const { obscureToken, revealToken } = require('./src/gdrive');
+
+// A chave da API do Telegram (api_id/api_hash) vive na pasta de dados (config.json), para sobreviver a
+// reinstalações e atualizações. Os instaladores não levam chave nenhuma (decisão do Bruno, 05/12).
+// Recursos: variáveis de ambiente e, no modo portátil, src/ ou vendor/chave-api.dat.
+function chaveApi(cfg) {
+  if (cfg.apiId && cfg.apiHash) return { apiId: String(cfg.apiId), apiHash: String(cfg.apiHash), custom: true, origem: 'dados' };
+  const amb = chaveDoAmbiente();
+  if (amb) return { ...amb, custom: true, origem: 'ambiente' };
+  if (cfg.chaveRemovida) return null;
+  const emb = lerChaveEmbutida();
+  return emb ? { ...emb, custom: false, origem: 'embutida' } : null;
+}
+
+/** No arranque: copia a chave antiga (chave-api.dat do modo portátil) para a pasta de dados, uma vez. */
+function migrarChaveParaDados(cfg) {
+  if ((cfg.apiId && cfg.apiHash) || cfg.chaveRemovida || chaveDoAmbiente()) return false;
+  const emb = lerChaveEmbutida();
+  if (!emb) return false;
+  cfg.apiId = emb.apiId; cfg.apiHash = emb.apiHash;
+  gravarConfig(cfg);
+  log('Chave da API do Telegram copiada para a pasta de dados (' + DIR + '). A sessão mantém-se.');
+  return true;
+}
+
+function mascaraApiId(id) {
+  const s = String(id || '');
+  if (s.length <= 4) return s ? '****' : '';
+  return '*'.repeat(Math.max(2, s.length - 4)) + s.slice(-4);
+}
+
+function novoStorage(cfg, logFn) {
+  const k = chaveApi(cfg);
+  if (!k) throw new Error('Falta a chave da API do Telegram. Guarda-a primeiro em Definições → Telegram (os passos estão lá).');
+  const cc = normalizarConfigCache(cfg.cache);
+  return new TelegramStorage({
+    apiId: k.apiId, apiHash: k.apiHash,
+    session: cfg.session || '',
+    log: logFn || (() => {}),
+    cacheDir: path.join(DIR, 'previas'),
+    previasMaxBytes: cc.previasMaxMb * 1024 * 1024,
+    rate: normalizarRate(cfg.telegram),
+  });
+}
+
+// ==================== LOGIN VIA CLI ====================
+async function fazerLoginCli(cfg, usarQr) {
+  const tg = novoStorage(cfg);
+  await tg.connect();
+  if (usarQr) {
+    console.log('Abra o Telegram no telemóvel: Definições → Dispositivos → Ligar dispositivo de secretária.');
+    const cancel = { cancelled: false };
+    let mostrado = '';
+    const r = await tg.qrLogin(async (url) => {
+      if (url === mostrado) return;
+      mostrado = url;
+      const QRCode = require('qrcode');
+      console.log(await QRCode.toString(url, { type: 'terminal', small: true }));
+    }, cancel);
+    if (r.needPassword) {
+      const pw = await perguntarSenha('Palavra-passe 2FA: ');
+      await tg.checkPassword(pw);
+    }
+  } else {
+    const phone = normalizaTelefone(await perguntar('Número de telefone (ex. +351912345678): '));
+    await tg.sendCode(phone);
+    const codigo = await perguntar('Código recebido: ');
+    const r = await tg.signIn(codigo);
+    if (r.needPassword) {
+      const pw = await perguntarSenha('Palavra-passe 2FA: ');
+      await tg.checkPassword(pw);
+    }
+  }
+  cfg.session = tg.sessionString();
+  gravarConfig(cfg);
+  try {
+    const pCli = new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir: path.join(DIR, 'temp'), log: (m) => log('[Telegram]', m) });
+    await pCli.preparar({ criarSeAusente: true });
+  } catch (e) {
+    log('[Telegram] Aviso ao preparar canal TeleDrive no login CLI:', e.message || String(e));
+  }
+  log('Sessão guardada.');
+  await tg.disconnect();
+}
+
+// ==================== SERVIDOR MULTI-NUVEM ====================
+async function iniciarServidor(cfg, opts) {
+  // Reinício pedido pelo painel: espera que a instância anterior largue a porta e os discos.
+  const pidAnterior = Number(process.env.TELDRA_ESPERAR_PID || 0);
+  delete process.env.TELDRA_ESPERAR_PID;
+  if (pidAnterior) {
+    for (let i = 0; i < 160; i++) {
+      try { process.kill(pidAnterior, 0); } catch { break; }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  const tokenReinicio = process.env.TELDRA_TOKEN_REINICIO || '';
+  delete process.env.TELDRA_TOKEN_REINICIO;
+  // Limpeza automática de temporários órfãos no arranque (evita acumulação em disco!)
+  const tmpDir = path.join(DIR, 'temp');
+  const orfaos = limparTempOrfaos(tmpDir, 0);
+  try { migrarArranqueAntigo(definirArranqueAutomatico, (m) => log(m)); } catch {}
+  if (orfaos.removidos > 0) {
+    log(`[Cache] Limpos ${orfaos.removidos} temporário(s) órfão(s) no arranque (${(orfaos.bytes / 1024 / 1024).toFixed(1)} MB libertados).`);
+  }
+
+  const index = new IndexStore(path.join(DIR, 'indice.json'));
+  const metaInfo = { account: '', mount: '', mounts: { telegram: '', gdrive: '' }, syncPaused: !!cfg.syncPaused };
+  let tg = null;
+  let motorCifra = null; // definido mais abaixo, junto da encriptação
+  let ponte = null;
+  let gdrive = new PonteGoogleDrive({ dadosDir: DIR, log: (m) => log('[GoogleDrive]', m) });
+  gdrive.tokenRefresher = refreshViaRclone;
+  const montagens = { telegram: null, gdrive: null };
+  let authPending = { tg: null, cancel: null, state: 'idle', qrDataUrl: '', error: '' };
+  let quickAuth = { proc: null, state: 'idle', error: '', warning: '' };
+  let server = null;
+  // Discos do Telegram: lista vinda do Telegram e montagens extra (uma letra por disco).
+  let listaCanais = { discos: [], outros: [], semMarca: [] };
+  const extras = new Map(); // id do canal -> { ponte, index, server, mount, disco }
+  // Discos secundários ativos no painel (além do disco de destino): id -> { disco, ponte, index, srv }
+  const painel = new Map();
+
+  function cacheOpts() { return normalizarConfigCache(cfg.cache); }
+
+  // ---- Onde montar cada disco ----
+  // Windows: letra guardada, ou T: (Telegram) e G: (Google Drive) por omissão, se estiverem livres.
+  // Linux: a pasta tem o nome do disco (~/<nome do disco>, ~/Google Drive), que é o que o Nemo mostra.
+  const CASA = os.homedir();
+  const expandirCasa = (p) => String(p || '').replace(/^~(?=$|\/)/, CASA);
+  /** Nome do disco ativo do Telegram, sem o prefixo «TeleDrive» nem o sufixo de aviso. */
+  function nomeDiscoAtivo() {
+    const id = idAtivo();
+    const d = (listaCanais.discos || []).find((x) => x.id === id);
+    if (d && (d.nome || d.title)) return d.nome || d.title;
+    const c = ponte && ponte.estado && ponte.estado.canal;
+    return (c && c.title) ? canais.nomeDeTitulo(c.title) : 'Telegram';
+  }
+  /** Linux: o ponto guardado foi escolhido pelo Teldra (ou é um ~/Teldra* antigo)? Então segue o nome atual do disco. */
+  function ehPontoAutoLinux(p) {
+    if (process.platform === 'win32') return false;
+    if (!p || p === 'auto') return true;
+    const abs = path.resolve(expandirCasa(p));
+    if ((cfg.pontosAutoLinux || []).includes(abs)) return true;
+    return path.dirname(abs) === CASA && /^(Teldra(-.*)?|Google Drive|TeleDiscoDrive|TeleDisco-GoogleDrive)$/.test(path.basename(abs));
+  }
+  /** Linux: ~/<nome>, lembrado como escolhido pelo Teldra (para seguir o nome se o disco mudar de nome). */
+  function pontoAutoLinux(nome, reserva) {
+    const p = pastaLivreLinux(nome, { casa: CASA, reserva });
+    if (!(cfg.pontosAutoLinux || []).includes(p)) {
+      cfg.pontosAutoLinux = [...(cfg.pontosAutoLinux || []), p].slice(-50);
+      gravarConfig(cfg);
+    }
+    return p;
+  }
+  function pontoConfigurado(target = 'telegram') {
+    const win = process.platform === 'win32';
+    if (target === 'gdrive') {
+      const g = cfg.mountPointGdrive ? traduzirPontoAntigo(cfg.mountPointGdrive, 'gdrive') : '';
+      if (win) return g || 'G:';
+      return ehPontoAutoLinux(g) ? pontoAutoLinux('Google Drive', 'Google Drive') : g;
+    }
+    if (opts.montar && opts.montar !== 'auto') return opts.montar;
+    const t = cfg.mountPointTelegram ? traduzirPontoAntigo(cfg.mountPointTelegram, 'telegram')
+      : (cfg.mountPoint ? traduzirPontoAntigo(cfg.mountPoint, 'telegram') : '');
+    if (win) return t || 'T:';
+    return ehPontoAutoLinux(t) ? pontoAutoLinux(nomeDiscoAtivo(), 'Telegram') : t;
+  }
+  /** Há uma letra/pasta escolhida pelo utilizador? (Senão, no Windows, T:/G: só se estiverem livres.) */
+  function temPontoGuardado(target) {
+    if (target === 'gdrive') return !!cfg.mountPointGdrive && !ehPontoAutoLinux(cfg.mountPointGdrive);
+    if (opts.montar && opts.montar !== 'auto') return true;
+    const t = cfg.mountPointTelegram || cfg.mountPoint;
+    return !!t && !ehPontoAutoLinux(t);
+  }
+  /** Guarda a letra/pasta escolhida; no Linux, uma pasta automática fica como "automática" (segue o nome). */
+  function guardarPonto(target, point) {
+    const p = String(point || '').trim();
+    const auto = !p || p === 'auto' || ehPontoAutoLinux(p);
+    if (target === 'gdrive') {
+      if (auto) delete cfg.mountPointGdrive; else cfg.mountPointGdrive = p;
+    } else if (auto) {
+      delete cfg.mountPointTelegram; delete cfg.mountPoint;
+    } else {
+      cfg.mountPointTelegram = p; cfg.mountPoint = p;
+    }
+    gravarConfig(cfg);
+  }
+  const mesmoPonto = (a, b) => String(a || '').toLowerCase().replace(/[\\/]+$/, '') === String(b || '').toLowerCase().replace(/[\\/]+$/, '');
+
+  function autoMountAtivo(target = 'telegram') {
+    if (target === 'gdrive') {
+      return cfg.autoMountGdrive !== undefined ? !!cfg.autoMountGdrive : (cfg.autoMount !== false);
+    }
+    return cfg.autoMountTelegram !== undefined ? !!cfg.autoMountTelegram : (cfg.autoMount !== false);
+  }
+
+  function atualizarServidorJson() {
+    if (!server) return;
+    garantirDir();
+    // Escrita por ficheiro temporário + rename: um corte de luz não deixa servidor.json a meio (auditoria B4).
+    const tmpSrv = ARQ_SERVIDOR + '.tmp';
+    fs.writeFileSync(tmpSrv, JSON.stringify({
+      port: server.port,
+      token: server.token,
+      pid: process.pid,
+      mount: metaInfo.mount || '',
+      mounts: { telegram: metaInfo.mounts.telegram || '', gdrive: metaInfo.mounts.gdrive || '' },
+      at: Date.now(),
+    }), { mode: 0o600 });
+    fs.renameSync(tmpSrv, ARQ_SERVIDOR);
+    try { fs.chmodSync(ARQ_SERVIDOR, 0o600); } catch {}
+  }
+
+  function sincronizarMetaMounts() {
+    metaInfo.mounts = {
+      telegram: montagens.telegram ? montagens.telegram.ponto : '',
+      gdrive: montagens.gdrive ? montagens.gdrive.ponto : '',
+    };
+    metaInfo.mount = metaInfo.mounts.telegram || metaInfo.mounts.gdrive || '';
+    atualizarServidorJson();
+  }
+
+  /** Reconstrói o IndexStore de forma adaptativa: só Telegram ('/'), só Google ('/'), ou ambos ('/Telegram' + '/GoogleDrive'). */
+  function reaplicarIndice() {
+    const temTd = !!(ponte && ponte.estado?.canal);
+    const temGd = !!(gdrive && gdrive.estaConectado());
+    index._reset();
+    if (temTd && temGd) {
+      ponte.aplicar(index, '/Telegram');
+      gdrive.aplicar(index, '/GoogleDrive');
+    } else if (temTd) {
+      ponte.aplicar(index, '/');
+    } else if (temGd) {
+      gdrive.aplicar(index, '/');
+    }
+    if (server) {
+      server.setBackends({
+        storage: tg,
+        ponte: temTd ? ponte : null,
+        gdrive: temGd ? gdrive : null,
+        ganchos: tg ? { aoListar: (arqs) => tg.preaquecer(arqs) } : {},
+      });
+    }
+  }
+
+  async function montarDisco(pontoForcado, target) {
+    const alvoTipo = (target === 'telegram' || target === 'gdrive')
+      ? target
+      : (ponte ? 'telegram' : (gdrive.estaConectado() ? 'gdrive' : 'telegram'));
+    if (alvoTipo === 'telegram' && !ponte) {
+      throw new Error('Ligue primeiro a conta Telegram antes de montar a unidade virtual do Telegram.');
+    }
+    if (alvoTipo === 'gdrive' && !gdrive.estaConectado()) {
+      throw new Error('Ligue primeiro a conta Google Drive antes de montar a unidade virtual do Google Drive.');
+    }
+    if (montagens[alvoTipo]) {
+      return { mounted: true, target: alvoTipo, point: montagens[alvoTipo].ponto };
+    }
+    const outroTipo = alvoTipo === 'telegram' ? 'gdrive' : 'telegram';
+    const outroPonto = montagens[outroTipo] ? montagens[outroTipo].ponto : '';
+    const win = process.platform === 'win32';
+    const alvo = (pontoForcado && pontoForcado !== 'auto')
+      ? pontoForcado
+      : (win && !temPontoGuardado(alvoTipo) ? 'auto' : pontoConfigurado(alvoTipo));
+    if (outroPonto && alvo && alvo.toLowerCase() === outroPonto.toLowerCase()) {
+      throw new Error(`O ponto de montagem "${alvo}" já está em uso pela outra unidade virtual (${outroTipo === 'gdrive' ? 'Google Drive' : 'Telegram'}). Escolha outra letra/pasta.`);
+    }
+    const isGd = alvoTipo === 'gdrive';
+    const m = await montarComRclone({
+      porta: server.port,
+      token: server.token,
+      ponto: alvo,
+      dadosDir: DIR,
+      log,
+      cacheOpts: cacheOpts(),
+      remoteName: isGd ? 'tdd_gdrive' : 'tdd_telegram',
+      davSubPath: isGd ? '/_dav/gdrive' : '/_dav/telegram',
+      // Nome no Explorador: «Google Drive (G:)» e «<nome do disco> (T:)».
+      volname: isGd ? 'Google Drive' : rotuloVolume(nomeDiscoAtivo(), 'Telegram'),
+      perfil: isGd ? 'gdrive' : '',
+      cacheSubDir: alvoTipo,
+      preferLetter: isGd ? 'G:' : 'T:',
+      defaultLinuxDir: isGd ? path.join(CASA, 'Google Drive') : path.join(CASA, 'Telegram'),
+      excludeLetters: [outroPonto, win ? pontoConfigurado(outroTipo) : '', ...pontosExtras()].filter(Boolean),
+    });
+    montagens[alvoTipo] = m;
+    sincronizarMetaMounts();
+    return { mounted: true, target: alvoTipo, point: m.ponto };
+  }
+
+  async function desmontarDisco(target) {
+    const alvos = (target === 'telegram' || target === 'gdrive') ? [target] : ['telegram', 'gdrive'];
+    for (const k of alvos) {
+      if (montagens[k]) {
+        try { montagens[k].desmontar(); } catch {}
+        montagens[k] = null;
+        log(`Unidade virtual (${k === 'gdrive' ? 'Google Drive' : 'Telegram'}) desmontada.`);
+      }
+    }
+    sincronizarMetaMounts();
+    return { mounted: false, target: target || 'all', point: '' };
+  }
+
+  let releituraTotalPendente = false;
+  async function ligarSessaoTelegram(storagePronto, { arranque = false, aoAbrirCanal = null } = {}) {
+    if (tg && tg !== storagePronto) { try { await tg.disconnect(); } catch {} }
+    tg = storagePronto || novoStorage(cfg, (m) => log(m));
+    if (!storagePronto) await tg.connect();
+    const valida = await tg.sessaoValida();
+    if (valida === false) {
+      log('Sessão Telegram expirada ou revogada.');
+      try { await tg.disconnect(); } catch {}
+      tg = null; ponte = null; metaInfo.account = '';
+      reaplicarIndice();
+      return false;
+    }
+    const eu = await tg.me();
+    metaInfo.account = eu.name || eu.phone || eu.id;
+    ponte = null;
+    try {
+      const canalTd = await abrirPonteAtiva();
+      if (canalTd) {
+        if (arranque && ponte.estado.varridoTotalEm) {
+          // Arranque: o índice guardado já está carregado; lê só as mensagens novas (segundos) e deixa a
+          // releitura completa do canal (apagados no telemóvel, etc.) para segundo plano, depois do painel abrir.
+          log('[Telegram] A ler as novidades do canal (índice guardado)...');
+          await ponte.varreduraIncremental();
+          releituraTotalPendente = true;
+        } else {
+          // Primeiro login: o canal já está escolhido; a janela de login pode fechar enquanto o canal é lido.
+          if (aoAbrirCanal) aoAbrirCanal();
+          log('[Telegram] A sincronizar canal (compatível com o formato TeleDrive)...');
+          await ponte.varreduraTotal();
+        }
+      } else {
+        log('[Telegram] Aviso: canal (#teledrive-storage) não encontrado nesta conta.');
+        ponte = null;
+      }
+    } catch (e) {
+      ponte = null;
+      reaplicarIndice();
+      throw e;
+    }
+    reaplicarIndice();
+    if (ponte) await restaurarPainel().catch((e) => log('[Telegram] Painel:', e.message));
+    if (ponte && motorCifra) motorCifra.retomarSeInterrompida();
+    if (ponte) { try { aplicarCifraPorOmissao(); } catch (e) { log('[Telegram] Cifra por omissão:', e.message); } }
+    return !!ponte;
+  }
+
+  // ---------- Discos do Telegram (canais ao estilo do TeleDrive para Windows) ----------
+  function erroCanal(msg, code = 'EINVAL') { return Object.assign(new Error(msg), { code }); }
+  function logCanal(d) { return (m) => log(`[Telegram ${d.nome || d.title}]`, m); }
+  /** Caminho do painel → ficheiro no disco montado. Sem disco montado devolve { montar } com o disco a montar. */
+  function ficheiroNoDisco(caminho) {
+    const juntar = (ponto, rel) => (/^[A-Za-z]:$/.test(ponto) ? ponto + rel.replace(/\//g, '\\') : path.join(ponto, rel));
+    const md = /^\/_disco\/(-?[0-9]+)(\/.*)?$/.exec(caminho);
+    if (md) {
+      const x = extras.get(md[1]);
+      const d = (listaCanais.discos || []).find((y) => y.id === md[1]);
+      if (x && x.mount && x.mount.ponto) return { ficheiro: juntar(x.mount.ponto, md[2] || '/') };
+      return { montar: { tipo: 'disco', id: md[1] }, nome: d ? d.title : 'este disco' };
+    }
+    const temTd = !!(ponte && ponte.estado && ponte.estado.canal);
+    const temGd = !!(gdrive && gdrive.estaConectado());
+    const dentro = (raiz) => {
+      const r = path.posix.normalize(raiz || '/');
+      if (r === '/') return caminho;
+      if (caminho.toLowerCase() === r.toLowerCase()) return '/';
+      return caminho.toLowerCase().startsWith(r.toLowerCase() + '/') ? caminho.slice(r.length) : null;
+    };
+    let tipo = null, rel = null;
+    if (temGd && gdrive.subRaiz && gdrive.subRaiz !== '/' && (rel = dentro(gdrive.subRaiz)) !== null) tipo = 'gdrive';
+    else if (temTd && (rel = dentro(ponte.subRaiz || '/')) !== null) tipo = 'telegram';
+    else if (temGd && (rel = dentro(gdrive.subRaiz || '/')) !== null) tipo = 'gdrive';
+    if (!tipo) throw erroCanal('Este ficheiro não pertence a nenhum disco do Teldra.', 'ENOENT');
+    const m = montagens[tipo];
+    // No disco do Google Drive os ficheiros estão dentro de «O meu disco» (como no Google Drive da Google).
+    if (m && m.ponto) return { ficheiro: juntar(m.ponto, tipo === 'gdrive' ? '/' + PASTA_MEU_DISCO + (rel === '/' ? '' : rel) : rel) };
+    return { montar: { tipo }, nome: tipo === 'gdrive' ? 'Google Drive' : 'Telegram' };
+  }
+
+  function pontosExtras() { return [...extras.values()].map((x) => x.mount && x.mount.ponto).filter(Boolean); }
+  function idAtivo() { return ponte && ponte.estado && ponte.estado.canal ? String(ponte.estado.canal.id) : ''; }
+  function acharDisco(id) {
+    const d = listaCanais.discos.find((x) => x.id === String(id || ''));
+    if (!d) throw erroCanal('Disco não encontrado. Atualiza a lista de discos.', 'ENOENT');
+    return d;
+  }
+  async function atualizarListaCanais() {
+    if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+    listaCanais = await canais.listarCanais(tg);
+    return listaCanais;
+  }
+  function guardarAtivo(id) {
+    if (cfg.canalAtivo !== String(id)) { cfg.canalAtivo = String(id); gravarConfig(cfg); }
+  }
+  async function sincronizarPonte(p) {
+    return p.precisaVarreduraTotal() ? p.varreduraTotal() : p.varreduraIncremental();
+  }
+
+  /** Abre a ponte do disco ativo. Sem discos marcados, usa o caminho antigo (adota ou cria "TeleDrive"). */
+  async function abrirPonteAtiva() {
+    let lista = null;
+    try { lista = await atualizarListaCanais(); }
+    catch (e) { log('[Telegram] Não consegui listar os discos:', e.message || String(e)); }
+    const dec = canais.decidirArranque(lista, cfg.canalAtivo);
+    if (dec.acao === 'esperar') {
+      // Nunca trocar de disco nem criar um canal sem o utilizador saber (auditoria A3).
+      log(dec.motivo === 'lista-falhou'
+        ? '[Telegram] Sem lista de discos agora: não abri nenhum disco. Volta a tentar na próxima sincronização.'
+        : `[Telegram] O disco guardado (id ${cfg.canalAtivo}) não apareceu na lista: não troquei de disco nem criei outro. Escolhe o disco em "Discos Telegram".`);
+      return null;
+    }
+    if (dec.acao === 'usar') {
+      const escolhido = dec.disco;
+      const p = new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: (m) => log('[Telegram]', m), canal: escolhido });
+      const c = await p.preparar({ criarSeAusente: false });
+      if (!c) return null;
+      ponte = p;
+      guardarAtivo(escolhido.id);
+      log(`[Telegram] Disco ativo: "${escolhido.title}".`);
+      return c;
+    }
+    // Caminho antigo: procura um canal TeleDrive (e repõe-lhe a marca) ou cria "TeleDrive".
+    const antiga = new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: (m) => log('[Telegram]', m) });
+    const c = await antiga.preparar({ criarSeAusente: true });
+    if (!c) return null;
+    ponte = new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: (m) => log('[Telegram]', m), canal: c });
+    guardarAtivo(c.id);
+    try { await atualizarListaCanais(); } catch {}
+    return ponte.estado.canal;
+  }
+
+  function reaplicarExtra(x) {
+    x.index._reset();
+    x.ponte.aplicar(x.index, '/');
+  }
+
+  async function montarCanalExtra(id, ponto) {
+    const d = acharDisco(id);
+    if (d.id === idAtivo()) {
+      throw erroCanal('Este é o disco ativo: já é servido pela unidade principal do Telegram.');
+    }
+    if (extras.has(d.id)) return { mounted: true, id: d.id, point: extras.get(d.id).mount.ponto };
+    const base = painel.get(d.id);
+    const p = base ? base.ponte : new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: logCanal(d), canal: d });
+    if (!base && !(await p.preparar({ criarSeAusente: false }))) throw erroCanal(`O canal "${d.title}" já não existe no Telegram.`, 'ENOENT');
+    await sincronizarPonte(p);
+    const idx = base ? base.index : new IndexStore(path.join(DIR, `indice-${d.id}.json`));
+    const srv = new DriveServer({
+      index: idx, storage: tg, ponte: p, gdrive: null, tmpDir,
+      token: crypto.randomBytes(24).toString('hex'),
+      log: (...m) => log(...m), onActivity: () => {},
+      metaInfo: { account: metaInfo.account, mount: '', mounts: { telegram: '', gdrive: '' }, syncPaused: false },
+    });
+    const x = { ponte: p, index: idx, server: srv, mount: null, disco: d };
+    reaplicarExtra(x);
+    srv.setBackends({ storage: tg, ponte: p, gdrive: null, ganchos: { aoListar: (arqs) => tg.preaquecer(arqs) } });
+    await srv.listen(0);
+    const pedido = (ponto && ponto !== 'auto') ? ponto : ultimoPontoCanal(d.id, false);
+    // Linux: ~/<nome do disco> (o Nemo mostra o nome da pasta). Windows: a letra pedida ou a última usada.
+    const pontoFinal = ehPontoAutoLinux(pedido) ? pontoAutoLinux(d.nome || d.title, 'Telegram') : (pedido || undefined);
+    try {
+      x.mount = await montarComRclone({
+        porta: srv.port,
+        token: srv.token,
+        ponto: pontoFinal,
+        dadosDir: DIR,
+        log,
+        cacheOpts: cacheOpts(),
+        remoteName: `tdd_tg_${d.id.replace(/[^0-9]/g, '')}`,
+        davSubPath: '/_dav/telegram',
+        volname: rotuloVolume(d.nome || d.title, 'Telegram'),
+        cacheSubDir: `telegram-${d.id}`,
+        preferLetter: 'N:',
+        defaultLinuxDir: path.join(CASA, 'Telegram'),
+        excludeLetters: [
+          montagens.telegram && montagens.telegram.ponto,
+          montagens.gdrive && montagens.gdrive.ponto,
+          pontoConfigurado('telegram'),
+          pontoConfigurado('gdrive'),
+          ...pontosExtras(),
+        ].filter(Boolean),
+      });
+    } catch (e) {
+      await srv.close().catch(() => {});
+      throw e;
+    }
+    extras.set(d.id, x);
+    cfg.canaisMontados = Object.assign({}, cfg.canaisMontados || {}, { [d.id]: x.mount.ponto });
+    gravarConfig(cfg);
+    log(`[Telegram] Disco "${d.title}" montado em ${x.mount.ponto}.`);
+    return { mounted: true, id: d.id, point: x.mount.ponto };
+  }
+
+  /** Letra (ou pasta) onde o disco esteve montado da última vez: a sugestão para voltar a montá-lo. */
+  function ultimoPontoCanal(id, eAtivo) {
+    if (eAtivo) return (montagens.telegram && montagens.telegram.ponto) || pontoConfigurado('telegram') || '';
+    return (cfg.canaisMontados && cfg.canaisMontados[id]) || (cfg.canaisUltimoPonto && cfg.canaisUltimoPonto[id]) || '';
+  }
+
+  async function desmontarCanalExtra(id, { esquecer = true } = {}) {
+    const x = extras.get(String(id));
+    if (x) {
+      try { x.mount && x.mount.desmontar(); } catch {}
+      await x.server.close().catch(() => {});
+      extras.delete(String(id));
+      log(`[Telegram] Disco "${x.disco.title}" desmontado.`);
+    }
+    if (esquecer && cfg.canaisMontados && cfg.canaisMontados[String(id)]) {
+      // A letra deixa de ser montada no arranque, mas fica como sugestão para a próxima vez.
+      cfg.canaisUltimoPonto = Object.assign({}, cfg.canaisUltimoPonto || {}, { [String(id)]: cfg.canaisMontados[String(id)] });
+      delete cfg.canaisMontados[String(id)];
+      gravarConfig(cfg);
+    }
+    return { mounted: false, id: String(id) };
+  }
+
+  // ---------- Vários discos no painel ----------
+  function guardarPainel() {
+    const ids = [...painel.keys()];
+    const antes = JSON.stringify(cfg.discosPainel || []);
+    if (antes !== JSON.stringify(ids)) { cfg.discosPainel = ids; gravarConfig(cfg); }
+  }
+  /** Junta um disco secundário ao painel. Usa a ponte do disco montado, se houver, para não haver duas a escrever no mesmo índice. */
+  async function ligarPainel(id, { ponteExistente = null } = {}) {
+    const d = acharDisco(id);
+    if (d.id === idAtivo() || painel.has(d.id)) return;
+    const x = extras.get(d.id);
+    let p, idx;
+    if (x) { p = x.ponte; idx = x.index; }
+    else {
+      p = ponteExistente || new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: logCanal(d), canal: d });
+      if (!ponteExistente) {
+        if (!(await p.preparar({ criarSeAusente: false }))) throw erroCanal(`O canal "${d.title}" já não existe no Telegram.`, 'ENOENT');
+        await sincronizarPonte(p);
+      }
+      idx = new IndexStore(path.join(DIR, `indice-${d.id}.json`));
+      idx._reset();
+      p.aplicar(idx, '/');
+    }
+    const srv = new DriveServer({
+      index: idx, storage: tg, ponte: p, gdrive: null, tmpDir,
+      token: server ? server.token : null,
+      log: (...m) => log(...m), onActivity: () => {},
+      metaInfo: { account: metaInfo.account, mount: '', mounts: { telegram: '', gdrive: '' }, syncPaused: false },
+    });
+    srv.setBackends({ storage: tg, ponte: p, gdrive: null, ganchos: { aoListar: (arqs) => tg.preaquecer(arqs) } });
+    painel.set(d.id, { disco: d, ponte: p, index: idx, srv });
+    guardarPainel();
+    log(`[Telegram] Disco "${d.title}" juntou-se ao painel.`);
+  }
+  function desligarPainel(id) {
+    const q = painel.get(String(id));
+    if (!q) return;
+    painel.delete(String(id));
+    guardarPainel();
+    log(`[Telegram] Disco "${q.disco.title}" saiu do painel.`);
+  }
+  async function restaurarPainel() {
+    for (const id of (cfg.discosPainel || [])) {
+      if (!ponte || id === idAtivo()) continue;
+      try { await ligarPainel(id); }
+      catch (e) { log(`[Telegram] Não consegui voltar a pôr o disco ${id} no painel:`, e.message); painel.delete(id); }
+    }
+    guardarPainel();
+  }
+
+  /** Troca o disco ativo (janela web e unidade principal), como mudar de disco no TeleDrive.
+   *  manterAnterior: o disco que era o de destino continua no painel (usado por "Usar como destino"). */
+  async function ativarCanal(id, { manterAnterior = false } = {}) {
+    const d = acharDisco(id);
+    if (d.id === idAtivo()) return { ok: true, id: d.id };
+    const anteriorId = idAtivo();
+    const anteriorPonte = ponte;
+    if (extras.has(d.id)) await desmontarCanalExtra(d.id);
+    const q = painel.get(d.id);
+    const p = q ? q.ponte : new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: (m) => log('[Telegram]', m), canal: d });
+    if (!q && !(await p.preparar({ criarSeAusente: false }))) throw erroCanal(`O canal "${d.title}" já não existe no Telegram.`, 'ENOENT');
+    await sincronizarPonte(p);
+    const pontoPrincipal = montagens.telegram ? montagens.telegram.ponto : '';
+    if (pontoPrincipal) await desmontarDisco('telegram');
+    if (q) painel.delete(d.id);
+    ponte = p;
+    guardarAtivo(d.id);
+    reaplicarIndice();
+    if (manterAnterior && anteriorId && anteriorPonte) {
+      try { await ligarPainel(anteriorId, { ponteExistente: anteriorPonte }); }
+      catch (e) { log('[Telegram] O disco anterior não ficou no painel:', e.message); }
+    }
+    guardarPainel();
+    log(`[Telegram] Disco ativo mudou para "${d.title}".`);
+    if (pontoPrincipal) {
+      await new Promise((r) => setTimeout(r, 500));
+      // Linux: a pasta automática passa a ter o nome do novo disco ativo.
+      const pontoNovo = ehPontoAutoLinux(pontoPrincipal) ? undefined : pontoPrincipal;
+      await montarDisco(pontoNovo, 'telegram').catch((e) => log('Remontagem do disco ativo falhou:', e.message));
+    }
+    return { ok: true, id: d.id };
+  }
+
+  async function descreverCanais({ atualizar = true } = {}) {
+    if (atualizar && tg) await atualizarListaCanais();
+    const ativo = idAtivo();
+    // Letras do Windows para escolher onde montar cada disco (livres, ocupadas pelo sistema ou por outro disco do Teldra).
+    let letras = [];
+    if (process.platform === 'win32') {
+      const livres = new Set((await listarLetrasWindows('', []).catch(() => [])).map((l) => l.letter));
+      const daTeldra = {};
+      const marcar = (pt, nome) => { if (pt && /^[A-Za-z]:$/.test(pt)) daTeldra[pt.toUpperCase()] = nome; };
+      // O disco ativo desmontado guarda a sua letra: aparece livre para ele e reservada para os outros.
+      const letraAtivoReservada = (ponte && !montagens.telegram) ? String(pontoConfigurado('telegram') || '').toUpperCase() : '';
+      if (ponte && montagens.telegram) marcar(montagens.telegram.ponto, 'disco ativo');
+      if (gdrive.estaConectado()) marcar(montagens.gdrive ? montagens.gdrive.ponto : pontoConfigurado('gdrive'), 'Google Drive');
+      for (const x of extras.values()) marcar(x.mount && x.mount.ponto, x.disco.nome);
+      letras = 'DEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((l) => {
+        const L = l + ':';
+        const usadoPor = daTeldra[L] || (livres.has(L) ? '' : 'sistema');
+        const reservadaAtivo = !usadoPor && L === letraAtivoReservada && livres.has(L);
+        return { letter: L, livre: !usadoPor && !reservadaAtivo, usadoPor: reservadaAtivo ? 'disco ativo' : usadoPor, reservadaAtivo };
+      });
+    }
+    return {
+      ligado: !!tg,
+      plataforma: process.platform,
+      letras,
+      palavraApagar: canais.PALAVRA_APAGAR,
+      prefixo: canais.PREFIXO,
+      maxNomeCompat: canais.MAX_NOME_COMPAT,
+      maxNomeLivre: canais.MAX_NOME_LIVRE,
+      marcaTeleDrive: canais.MARCA,
+      marcaTeldra: canais.MARCA_TELDRA,
+      discos: listaCanais.discos.map((d) => {
+        const x = extras.get(d.id);
+        const eAtivo = d.id === ativo;
+        const pt = eAtivo ? (montagens.telegram ? montagens.telegram.ponto : '') : (x && x.mount ? x.mount.ponto : '');
+        return {
+          ...d,
+          ativo: eAtivo,
+          noPainel: eAtivo || painel.has(d.id),
+          montado: !!pt,
+          ponto: pt,
+          pontoGuardado: ultimoPontoCanal(d.id, eAtivo),
+          ficheiros: eAtivo && ponte ? Object.keys(ponte.estado.ficheiros || {}).length
+            : (x ? Object.keys(x.ponte.estado.ficheiros || {}).length : null),
+          bytes: eAtivo && ponte ? ponte.resumo().bytes : (x ? x.ponte.resumo().bytes : (painel.has(d.id) ? painel.get(d.id).ponte.resumo().bytes : null)),
+        };
+      }),
+      outros: listaCanais.outros || [],
+    };
+  }
+
+  const ctrlCanais = {
+    /** Resumo leve para a barra lateral (sem perguntar nada ao Telegram). */
+    discosResumo() {
+      const ativo = idAtivo();
+      return listaCanais.discos.map((d) => {
+        const x = extras.get(d.id);
+        const eAtivo = d.id === ativo;
+        return {
+          id: d.id, nome: d.nome, title: d.title, compativel: d.compativel !== false, ativo: eAtivo,
+          noPainel: eAtivo || painel.has(d.id),
+          ponto: eAtivo ? (montagens.telegram ? montagens.telegram.ponto : '') : (x && x.mount ? x.mount.ponto : ''),
+          pontoGuardado: ultimoPontoCanal(d.id, eAtivo),
+        };
+      });
+    },
+    async canaisListar() { return descreverCanais(); },
+    async canalCriar(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const c = await canais.criarCanal(tg, body.nome, { compativel: body.compativel !== false });
+      log(`[Telegram] Disco criado: "${c.title}".`);
+      await atualizarListaCanais().catch(() => {});
+      if (!listaCanais.discos.some((d) => d.id === c.id)) listaCanais.discos.push(c);
+      if (body.ativar) await ativarCanal(c.id);
+      return { ok: true, disco: c, ...(await descreverCanais({ atualizar: false })) };
+    },
+    async canalAtivar(body = {}) {
+      await ativarCanal(body.id, { manterAnterior: !!body.manterAnterior });
+      return { ok: true, ...(await descreverCanais({ atualizar: false })) };
+    },
+    /** Liga ou desliga um disco no painel. Desligar o disco de destino passa o destino ao próximo do painel. */
+    async canalPainel(body = {}) {
+      if (!tg || !ponte) throw erroCanal('Liga primeiro a conta Telegram.');
+      const d = acharDisco(body.id);
+      if (body.ligar) {
+        await ligarPainel(d.id);
+      } else if (d.id === idAtivo()) {
+        const proximo = [...painel.keys()][0];
+        if (!proximo) throw erroCanal('É o único disco Telegram no painel. Para o esconder, desliga a fonte Telegram no painel.', 'EPERM');
+        await ativarCanal(proximo);
+      } else {
+        desligarPainel(d.id);
+      }
+      return { ok: true, discos: ctrlCanais.discosResumo() };
+    },
+    async canalRenomear(body = {}) {
+      const d = acharDisco(body.id);
+      const r = await canais.renomearCanal(tg, d, body.nome, { compativel: d.compativel !== false });
+      for (const p of [ponte, extras.get(d.id) && extras.get(d.id).ponte]) {
+        if (p && p.canalFixo && p.canalFixo.id === d.id) {
+          p.canalFixo.title = r.title;
+          if (p.estado.canal) p.estado.canal.title = r.title;
+          p.guardar();
+        }
+      }
+      log(`[Telegram] Disco "${d.title}" passou a chamar-se "${r.title}".`);
+      return { ok: true, ...(await descreverCanais()) };
+    },
+    async canalApagar(body = {}) {
+      const d = acharDisco(body.id);
+      if (!canais.confirmacaoValida(body.confirmacao)) {
+        throw erroCanal(`Para apagar, escreve exatamente ${canais.PALAVRA_APAGAR}.`);
+      }
+      if (listaCanais.discos.length <= 1) {
+        throw erroCanal('Este é o único disco da conta. Cria outro disco antes de apagar este.', 'EPERM');
+      }
+      if (extras.has(d.id)) await desmontarCanalExtra(d.id);
+      desligarPainel(d.id);
+      if (d.id === idAtivo()) {
+        const outro = listaCanais.discos.find((x) => x.id !== d.id);
+        await ativarCanal(outro.id);
+      }
+      await canais.apagarCanal(tg, d, { confirmacao: body.confirmacao, totalDiscos: listaCanais.discos.length });
+      try { fs.rmSync(PonteTeleDrive.arquivoDoCanal(DIR, d.id), { force: true }); } catch {}
+      try { fs.rmSync(path.join(DIR, `indice-${d.id}.json`), { force: true }); } catch {}
+      if (cfg.canaisMontados && cfg.canaisMontados[d.id]) { delete cfg.canaisMontados[d.id]; gravarConfig(cfg); }
+      if (cfg.canaisUltimoPonto && cfg.canaisUltimoPonto[d.id]) { delete cfg.canaisUltimoPonto[d.id]; gravarConfig(cfg); }
+      log(`[Telegram] Disco "${d.title}" APAGADO no Telegram, a pedido do utilizador.`);
+      return { ok: true, ...(await descreverCanais()) };
+    },
+    async canalMontar(body = {}) {
+      const id = String(body.id || '');
+      if (id && id === idAtivo()) {
+        const pedido = body.point || body.ponto;
+        const r = await montarDisco(pedido, 'telegram');
+        // Letra escolhida à mão para o disco ativo: passa a ser a dele (no arranque e como sugestão).
+        if (pedido && pedido !== 'auto' && r && r.point && cfg.mountPointTelegram !== r.point) {
+          cfg.mountPointTelegram = r.point;
+          gravarConfig(cfg);
+        }
+        return { ok: true, ...r, ...(await descreverCanais({ atualizar: false })) };
+      }
+      const r = await montarCanalExtra(id, body.point || body.ponto);
+      return { ok: true, ...r, ...(await descreverCanais({ atualizar: false })) };
+    },
+    async canalDesmontar(body = {}) {
+      const id = String(body.id || '');
+      if (id && id === idAtivo()) await desmontarDisco('telegram');
+      else await desmontarCanalExtra(id);
+      return { ok: true, ...(await descreverCanais({ atualizar: false })) };
+    },
+    async canalReconstruir(body = {}) {
+      const d = acharDisco(body.id);
+      if (d.id === idAtivo()) {
+        await ponte.varreduraTotal();
+        reaplicarIndice();
+      } else if (extras.has(d.id)) {
+        const x = extras.get(d.id);
+        await x.ponte.varreduraTotal();
+        reaplicarExtra(x);
+      } else {
+        const p = new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: logCanal(d), canal: d });
+        await p.varreduraTotal();
+      }
+      log(`[Telegram] Índice do disco "${d.title}" reconstruído a partir do Telegram.`);
+      return { ok: true, ...(await descreverCanais({ atualizar: false })) };
+    },
+    /** Formata um disco: apaga os ficheiros do canal (fica o canal, a letra, as definições e a marca TeleDrive). */
+    async canalFormatar(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const d = acharDisco(body.id);
+      if (String(body.confirmacao || '').trim() !== String(d.nome || '').trim()) {
+        throw erroCanal(`Para formatar, escreve exatamente o nome do disco: ${d.nome}`);
+      }
+      const opcoes = { apagarCopiaChave: !!body.apagarCopiaChave };
+      let r;
+      if (d.id === idAtivo() && ponte) {
+        r = await ponte.formatar(opcoes);
+        reaplicarIndice();
+      } else if (extras.has(d.id)) {
+        const x = extras.get(d.id);
+        r = await x.ponte.formatar(opcoes);
+        reaplicarExtra(x);
+      } else if (painel.has(d.id)) {
+        const q = painel.get(d.id);
+        r = await q.ponte.formatar(opcoes);
+        q.index._reset();
+        q.ponte.aplicar(q.index, '/');
+      } else {
+        const p = new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: logCanal(d), canal: d });
+        if (!(await p.preparar({ criarSeAusente: false }))) throw erroCanal(`O canal "${d.title}" já não existe no Telegram.`, 'ENOENT');
+        r = await p.formatar(opcoes);
+      }
+      log(`[Telegram] Disco "${d.title}" FORMATADO a pedido do utilizador: ${r.apagadas} mensagem(ns) apagada(s)`
+        + (opcoes.apagarCopiaChave ? ', incluindo a cópia da chave.' : (r.copiasChaveMantidas ? ', cópia da chave mantida.' : '.')));
+      return { ok: true, formatado: r, ...(await descreverCanais({ atualizar: false })) };
+    },
+    /** Abre a letra (ou pasta) de um disco montado pelo Teldra no Explorador / gestor de ficheiros. */
+    async abrirNoExplorador(body = {}) {
+      const pedido = String(body.ponto || '').trim().toLowerCase();
+      const pontos = [montagens.telegram && montagens.telegram.ponto, montagens.gdrive && montagens.gdrive.ponto, ...pontosExtras()].filter(Boolean);
+      const ponto = pontos.find((p) => p.toLowerCase() === pedido);
+      if (!ponto) throw erroCanal('Esse disco não está montado pelo Teldra.', 'ENOENT');
+      const { spawn } = require('child_process');
+      const alvo = /^[A-Za-z]:$/.test(ponto) ? ponto + '\\' : ponto;
+      const cmd = process.platform === 'win32' ? 'explorer.exe' : (process.platform === 'darwin' ? 'open' : 'xdg-open');
+      try { spawn(cmd, [alvo], { detached: true, stdio: 'ignore', windowsHide: false }).unref(); }
+      catch (e) { throw erroCanal('Não consegui abrir o gestor de ficheiros: ' + e.message, 'EIO'); }
+      return { ok: true, ponto };
+    },
+    /**
+     * Abre um ficheiro no programa do sistema. Vídeo/áudio com VLC: abre pelo endereço local (não precisa do disco).
+     * Sem VLC (ou outro tipo de ficheiro): abre pelo disco montado com o programa associado.
+     * Se o disco não estiver montado, devolve { precisaMontar, montar } para o painel propor montá-lo.
+     * O caminho vem codificado (encodeURIComponent) para o painel não o desviar para o servidor do disco.
+     */
+    async abrirNoSistema(body = {}) {
+      let caminho = String(body.caminho || '');
+      try { caminho = decodeURIComponent(caminho); } catch {}
+      caminho = path.posix.normalize('/' + caminho.replace(/\\/g, '/')).replace(/\/+$/, '');
+      if (!caminho || caminho === '/') throw erroCanal('Ficheiro inválido.');
+      const media = body.media === true || EXT_MEDIA_SISTEMA.test(caminho);
+      if (media && body.modo !== 'disco') {
+        const vlc = encontrarVlc();
+        if (vlc) {
+          const url = server.criarBilhete(caminho);
+          if (!url) throw erroCanal('Ficheiro não encontrado.', 'ENOENT');
+          try { spawn(vlc.cmd, [...vlc.args, url], { detached: true, stdio: 'ignore', windowsHide: false }).unref(); }
+          catch (e) { throw erroCanal('Não consegui abrir o ' + vlc.nome + ': ' + e.message, 'EIO'); }
+          log(`Aberto no ${vlc.nome}: ${caminho}`);
+          return { ok: true, via: 'vlc', programa: vlc.nome };
+        }
+      }
+      const alvo = ficheiroNoDisco(caminho);
+      if (!alvo.ficheiro) return { ok: false, precisaMontar: true, montar: alvo.montar, nome: alvo.nome };
+      const cmd = process.platform === 'win32' ? 'explorer.exe' : (process.platform === 'darwin' ? 'open' : 'xdg-open');
+      try { spawn(cmd, [alvo.ficheiro], { detached: true, stdio: 'ignore', windowsHide: false }).unref(); }
+      catch (e) { throw erroCanal('Não consegui abrir o programa do sistema: ' + e.message, 'EIO'); }
+      log(`Aberto no programa do sistema: ${alvo.ficheiro}`);
+      return { ok: true, via: 'disco', ficheiro: alvo.ficheiro };
+    },
+    /**
+     * Caminho de um ficheiro ou pasta no disco montado, como o sistema o vê:
+     * T:\Pasta\ficheiro no Windows, /ponto/de/montagem/Pasta/ficheiro no Linux.
+     * Sem disco montado devolve { montado: false } e o painel copia o caminho do painel.
+     */
+    async caminhoNoSistema(body = {}) {
+      let caminho = String(body.caminho || '/');
+      try { caminho = decodeURIComponent(caminho); } catch {}
+      caminho = path.posix.normalize('/' + caminho.replace(/\\/g, '/'));
+      if (caminho.length > 1) caminho = caminho.replace(/\/+$/, '');
+      let alvo;
+      try { alvo = ficheiroNoDisco(caminho); } catch { return { ok: true, montado: false }; }
+      if (!alvo.ficheiro) return { ok: true, montado: false, nome: alvo.nome };
+      let f = alvo.ficheiro;
+      if (/^[A-Za-z]:$/.test(f)) f += '\\';
+      else if (!/^[A-Za-z]:\\$/.test(f) && f.length > 1) f = f.replace(/[\\/]+$/, '');
+      return { ok: true, montado: true, caminho: f };
+    },
+    async canalCompativel(body = {}) {
+      const d = acharDisco(body.id);
+      if (d.compativel) return { ok: true, ...(await descreverCanais({ atualizar: false })) };
+      const r = await canais.tornarCompativel(tg, d);
+      for (const p of [ponte, extras.get(d.id) && extras.get(d.id).ponte]) {
+        if (p && p.canalFixo && p.canalFixo.id === d.id) {
+          p.canalFixo.title = r.title;
+          if (p.estado.canal) p.estado.canal.title = r.title;
+          p.guardar();
+        }
+      }
+      log(`[Telegram] Disco "${d.title}" ficou compatível com o TeleDrive ("${r.title}").`);
+      return { ok: true, ...(await descreverCanais()) };
+    },
+    async canalMarcar(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const c = (listaCanais.outros || []).find((x) => x.id === String(body.id || ''));
+      if (!c) throw erroCanal('Canal não encontrado. Atualiza a lista.', 'ENOENT');
+      if (!c.adotavel) throw erroCanal(c.motivo || 'Este canal não pode ser usado como disco.', 'EPERM');
+      const r = await canais.adotarCanal(tg, c, { compativel: body.compativel !== false });
+      log(`[Telegram] Canal "${c.title}" passou a disco "${r.title}" (#teledrive-storage).`);
+      return { ok: true, disco: r, ...(await descreverCanais()) };
+    },
+  };
+
+  async function limparAuthPendente() {
+    if (authPending.cancel) {
+      authPending.cancel.cancelled = true;
+      if (authPending.cancel.wake) authPending.cancel.wake();
+    }
+    if (authPending.tg && authPending.tg !== tg) {
+      try { await authPending.tg.disconnect(); } catch {}
+    }
+    authPending = { tg: null, cancel: null, state: 'idle', qrDataUrl: '', error: '' };
+  }
+
+  /**
+   * Fim do login (QR, telefone ou 2FA). Responde ao painel assim que o canal TeleDrive está localizado
+   * (ou criado): a leitura completa do canal continua em segundo plano, com metaInfo.telegramACarregar
+   * ligado, e o painel mostra «A carregar o disco» até acabar. Antes, a janela de login ficava parada
+   * em «A localizar ou criar o canal» durante a leitura toda.
+   */
+  async function concluirAuthTelegram(tgAuthed) {
+    cfg.session = tgAuthed.sessionString();
+    gravarConfig(cfg);
+    authPending = { tg: tgAuthed, cancel: null, state: 'preparing', qrDataUrl: '', error: '' };
+    metaInfo.telegramACarregar = true;
+    let avisar;
+    const canalAberto = new Promise((r) => { avisar = r; });
+    const tarefa = ligarSessaoTelegram(tgAuthed, { aoAbrirCanal: () => avisar(true) });
+    tarefa.then((ok) => avisar(ok), (e) => avisar(e));
+    const r = await canalAberto;
+    if (r !== true) {
+      metaInfo.telegramACarregar = false;
+      const e = r instanceof Error ? r : new Error('Não foi possível localizar nem criar o canal TeleDrive na tua conta Telegram.');
+      authPending = { tg: null, cancel: null, state: 'error', qrDataUrl: '', error: e.message || String(e) };
+      throw e;
+    }
+    authPending = { tg: null, cancel: null, state: 'done', qrDataUrl: '', error: '' };
+    const depois = async () => {
+      try {
+        const ok = await tarefa;
+        if (ok && autoMountAtivo('telegram') && !montagens.telegram) {
+          await montarDisco(undefined, 'telegram').catch((e) => log('Montagem automática Telegram após login falhou:', e.message));
+        }
+      } catch (e) {
+        log('[Telegram] Falha ao ler o canal depois do login:', e.message || String(e));
+      } finally {
+        metaInfo.telegramACarregar = false;
+      }
+    };
+    // Canal já indexado (tarefa acabou): espera pela montagem como antes; senão segue em segundo plano.
+    const pronta = await Promise.race([tarefa.then(() => true, () => true), new Promise((t) => setImmediate(() => t(false)))]);
+    if (pronta) await depois(); else depois();
+  }
+
+  // ---- Ligação rápida Google Drive via rclone authorize (browser-only para o utilizador) ----
+  const RCLONE_QUICK_CONF = path.join(DIR, 'gdrive-quick-rclone.conf');
+  const RCLONE_QUICK_REMOTE = 'telequickgd';
+
+  function lerTokenDoConfigRclone() {
+    if (!fs.existsSync(RCLONE_QUICK_CONF)) return null;
+    const txt = fs.readFileSync(RCLONE_QUICK_CONF, 'utf8');
+    const m = new RegExp(`\\[${RCLONE_QUICK_REMOTE}\\][\\s\\S]*?token\\s*=\\s*([^\\n\\r]+)`).exec(txt);
+    if (!m) return null;
+    const raw = m[1].trim();
+    if (!raw) return null;
+    // O rclone guarda o campo `token` do backend drive em JSON plano (NÃO ofuscado).
+    // Se existir um ficheiro antigo ofuscado (v3.3), descodifica e migra automaticamente.
+    if (raw.startsWith('{')) {
+      return { tok: JSON.parse(raw), migrated: false };
+    }
+    const decoded = JSON.parse(revealToken(raw));
+    return { tok: decoded, migrated: true };
+  }
+
+  function guardarTokenNoConfigRclone(tok) {
+    const body = `[${RCLONE_QUICK_REMOTE}]\ntype = drive\ntoken = ${JSON.stringify(tok)}\n`;
+    garantirDir();
+    fs.writeFileSync(RCLONE_QUICK_CONF, body, 'utf8');
+    try { fs.chmodSync(RCLONE_QUICK_CONF, 0o600); } catch {}
+  }
+
+  function garantirConfigRcloneQuick() {
+    try {
+      const lido = lerTokenDoConfigRclone();
+      if (lido && lido.migrated) {
+        guardarTokenNoConfigRclone(lido.tok);
+        log('[GoogleDrive] Migrado gdrive-quick-rclone.conf para formato JSON nativo do rclone.');
+        return;
+      }
+      if (lido) return;
+    } catch {}
+    if (gdrive.auth.clientSource === 'rclone' && gdrive.auth.refreshToken) {
+      guardarTokenNoConfigRclone({
+        access_token: gdrive.auth.accessToken || '',
+        token_type: 'Bearer',
+        refresh_token: gdrive.auth.refreshToken,
+        expiry: new Date(gdrive.auth.expiryDate || Date.now()).toISOString(),
+      });
+    }
+  }
+
+  /** Pede ao rclone para renovar o token com o cliente dele e lê o novo do config. */
+  async function refreshViaRclone() {
+    const rclone = encontrarRclone();
+    if (!rclone) throw new Error('rclone indisponível para renovar o token Google.');
+    garantirConfigRcloneQuick();
+    await new Promise((resolve) => {
+      const cp = spawn(rclone, ['--config', RCLONE_QUICK_CONF, 'about', `${RCLONE_QUICK_REMOTE}:`], {
+        stdio: 'ignore', windowsHide: true,
+      });
+      const t = setTimeout(() => { try { cp.kill(); } catch {} resolve(); }, 60000);
+      t.unref?.();
+      cp.on('exit', () => { clearTimeout(t); resolve(); });
+      cp.on('error', () => { clearTimeout(t); resolve(); });
+    });
+    const lido = lerTokenDoConfigRclone();
+    if (!lido || !lido.tok?.access_token) {
+      throw new Error('Não encontrei o token renovado no config do rclone.');
+    }
+    const tok = lido.tok;
+    gdrive.auth.accessToken = tok.access_token;
+    if (tok.refresh_token) gdrive.auth.refreshToken = tok.refresh_token;
+    gdrive.auth.expiryDate = tok.expiry ? Date.parse(tok.expiry) : Date.now() + 55 * 60 * 1000;
+    gdrive._guardarAuth();
+    return tok.access_token;
+  }
+
+  garantirConfigRcloneQuick();
+
+  async function cancelarQuickAuth() {
+    if (quickAuth.proc) {
+      try { quickAuth.proc.kill(); } catch {}
+      quickAuth.proc = null;
+    }
+    quickAuth.state = 'idle';
+    return { ok: true };
+  }
+
+  // ---- Janela do painel, bandeja, reiniciar e sair ----
+  let bandeja = null;
+  let reiniciando = false;
+  let temporizadorJanela = null;
+  // A sair (Desligar, Sair da bandeja ou «Ao fechar o painel: sair»): a janela fecha, mas o Teldra não fica
+  // na bandeja, por isso a bandeja não deve avisar «continua a funcionar aqui».
+  let aSair = false;
+  const urlPainel = () => `http://127.0.0.1:${server.port}/?token=${server.token}`;
+  const ctrlJanela = {
+    janelaEstado() {
+      return { abertas: server.janelas ? server.janelas.size : 0, aSair: aSair || reiniciando, ficaNaBandeja: cfg.aoFecharJanela !== 'sair' };
+    },
+    async janelaAbrir() {
+      const n = server.janelas ? server.janelas.size : 0;
+      if (n > 0 && server.avisarJanelas) { server.avisarJanelas('focar', {}); return { ok: true, jaAberta: true }; }
+      return abrirJanelaPainel(urlPainel(), DIR);
+    },
+    async janelaFechar() {
+      setTimeout(() => { fecharJanelaPainel(DIR).catch(() => {}); }, 150);
+      return { ok: true };
+    },
+    async servidorReiniciar() {
+      if (reiniciando) return { ok: true };
+      reiniciando = true;
+      log(`A reiniciar ${TELDRA_NOME} a pedido do painel...`);
+      setTimeout(async () => {
+        if (process.env.INVOCATION_ID) { await desligar({ manterJanela: true, codigo: 75 }); return; } // systemd volta a arrancar
+        try {
+          const out = fs.openSync(path.join(DIR, 'servidor.log'), 'a');
+          const err = fs.openSync(path.join(DIR, 'servidor-err.log'), 'a');
+          const args = process.argv.slice(1).filter((a) => a !== '--abrir-ui');
+          const env = Object.assign({}, process.env, { TELDRA_ESPERAR_PID: String(process.pid), TELDRA_TOKEN_REINICIO: server.token });
+          spawn(process.execPath, args, { cwd: __dirname, detached: true, stdio: ['ignore', out, err], windowsHide: true, env }).unref();
+        } catch (e) {
+          log('Não consegui lançar a nova instância:', e.message);
+          reiniciando = false;
+          return;
+        }
+        await desligar({ manterJanela: true });
+      }, 300);
+      return { ok: true };
+    },
+    async servidorSair(body = {}) {
+      log(`Pedido para sair do ${TELDRA_NOME} (${body && body.origem ? String(body.origem).slice(0, 40) : 'sem origem'}).`);
+      aSair = true;
+      setTimeout(() => { desligar({}); }, 300);
+      return { ok: true };
+    },
+  };
+  // Quando a última janela fecha: fica na bandeja, ou sai de tudo se for essa a escolha.
+  const aoMudarJanelas = (n) => {
+    clearTimeout(temporizadorJanela);
+    if (n > 0 || reiniciando) return;
+    temporizadorJanela = setTimeout(() => {
+      if ((server.janelas ? server.janelas.size : 0) > 0 || reiniciando) return;
+      if (cfg.aoFecharJanela === 'sair') { log('Janela do painel fechada: a sair (definição «Ao fechar o painel: sair»).'); desligar({}); }
+      else if (!bandeja) log('Janela do painel fechada; o Teldra continua a correr em segundo plano.');
+    }, 5000);
+  };
+
+  // ---------- Encriptação compatível com o TeleDrive (chave de conteúdo + frase de recuperação) ----------
+  const chaveiro = cifra.obterChaveiro(DIR);
+  function refDoDisco(d) { return { type: 'channel', id: String(d.id), hash: String(d.hash || '0') }; }
+  /** Todas as pontes abertas, cada uma com a forma de voltar a montar o seu índice. */
+  function pontesAbertas() {
+    const out = [];
+    if (ponte) out.push({ id: idAtivo(), ponte, reaplicar: () => reaplicarIndice() });
+    for (const [id, x] of extras) out.push({ id, ponte: x.ponte, reaplicar: () => reaplicarExtra(x) });
+    for (const [id, q] of painel) out.push({ id, ponte: q.ponte, reaplicar: () => { q.index._reset(); q.ponte.aplicar(q.index, '/'); } });
+    const vistos = new Set();
+    return out.filter((o) => (vistos.has(o.ponte) ? false : (vistos.add(o.ponte), true)));
+  }
+  async function relerCifrados() {
+    let lidos = 0;
+    for (const o of pontesAbertas()) {
+      if (!o.ponte.estado.cifradosGuardados) {
+        // Índice de uma versão sem encriptação: os ficheiros cifrados foram saltados, por isso varre de novo.
+        const antes = Object.values(o.ponte.estado.ficheiros || {}).filter((f) => f.e).length;
+        try { await o.ponte.varreduraTotal(); } catch (e) { log('[Telegram] Não consegui varrer o disco para ler os cifrados:', e.message); continue; }
+        lidos += Object.values(o.ponte.estado.ficheiros || {}).filter((f) => f.e).length - antes;
+        o.reaplicar();
+        continue;
+      }
+      const r = o.ponte.reprocessarCifrados();
+      lidos += r.lidos;
+      if (r.lidos) o.reaplicar();
+    }
+    return lidos;
+  }
+  /** Todas as cópias da chave do disco, mais recente primeiro (pode haver mais do que uma). */
+  /** Mensagens das cópias da chave enviadas nesta sessão, por disco (a pesquisa do Telegram demora a vê-las). */
+  const copiasEnviadas = new Map();
+  function lembrarCopia(discoId, msgId, teldra = false) {
+    if (!Number.isInteger(msgId)) return;
+    datasCanalEm = 0; // cópia nova: a data da chave volta a ser lida do canal
+    const k = `${teldra ? 't' : 'd'}:${discoId}`;
+    const l = copiasEnviadas.get(k) || [];
+    l.push(msgId);
+    copiasEnviadas.set(k, l.slice(-20));
+  }
+  /**
+   * Procura as cópias da chave de um disco: pesquisa + as que já se conhecem (varredura e envios).
+   * `teldra`: as da Chave Teldra (teldra.keybackup) em vez das da Chave TeleDrive.
+   */
+  function procurarCopias(d, teldra = false) {
+    const ids = [...(copiasEnviadas.get(`${teldra ? 't' : 'd'}:${d.id}`) || [])];
+    const campo = teldra ? 'copiaTeldraMsgId' : 'copiaChaveMsgId';
+    for (const o of pontesAbertas()) {
+      if (o.id === String(d.id) && o.ponte.estado && Number.isInteger(o.ponte.estado[campo])) ids.push(o.ponte.estado[campo]);
+    }
+    return tg.procurarCopiasChave(refDoDisco(d), { ids, teldra });
+  }
+  async function copiasDoCanal(d, teldra = false) {
+    const msgs = await procurarCopias(d, teldra);
+    const out = [];
+    for (const m of msgs.slice(0, 10)) {
+      try {
+        const blob = tg.lerCopiaChave ? await tg.lerCopiaChave(m) : await tg.downloadMessage(m);
+        let dica = null;
+        try { dica = cifra.lerCopia(blob).dica; } catch { continue; }
+        out.push({ blob, dica, msgId: m.id, data: m.date ? m.date * 1000 : null, disco: d });
+      } catch (e) { log(`[Telegram] Não consegui descarregar a cópia da chave (mensagem ${m.id}):`, e.message); }
+    }
+    return out;
+  }
+  async function copiaDoCanal(d) {
+    const todas = await copiasDoCanal(d);
+    if (!todas.length) return null;
+    return { ...todas[0], todas, msgIds: todas.map((c) => c.msgId) };
+  }
+  /**
+   * Lê a chave com a frase: experimenta todas as cópias do disco (e, se nenhuma abrir, as dos outros
+   * discos), cada uma com a frase exata e as variantes de teclado. Recusa trocar uma chave diferente
+   * sem `substituir`.
+   */
+  async function restaurarDaCopia(copia, frase, substituir, { procurarNosOutros = false } = {}) {
+    const f = String(frase || '');
+    let achado = null;
+    const tentar = async (lista) => {
+      for (const c of lista) {
+        const r = await cifra.abrirCopia(c.blob, f);
+        if (r) return { ...r, copia: c };
+      }
+      return null;
+    };
+    achado = await tentar(copia.todas || [copia]);
+    if (!achado && procurarNosOutros) {
+      for (const d of listaCanais.discos) {
+        if (d.id === copia.disco.id) continue;
+        let outras = [];
+        try { outras = await copiasDoCanal(d); } catch { continue; }
+        achado = await tentar(outras);
+        if (achado) break;
+      }
+    }
+    const n = (copia.todas || [copia]).length;
+    if (!achado) {
+      log(`[Telegram] Restaurar chave falhou no disco "${copia.disco.title}": ${n} cópia(s) da chave, frase com ${Array.from(f).length} caracteres, nenhuma variante abriu.`);
+      const dicas = [...new Set((copia.todas || [copia]).map((c) => c.dica).filter(Boolean))];
+      throw erroCanal(
+        `A frase não abre ${n > 1 ? `nenhuma das ${n} cópias da chave` : 'a cópia da chave'} deste disco`
+        + `${procurarNosOutros ? ' nem as dos outros discos' : ''}.`
+        + (dicas.length > 1 ? ` Há cópias com dicas diferentes: ${dicas.map((x) => `"${x}"`).join(', ')}.` : '')
+        + ' Confirma maiúsculas, acentos e a frase usada nesse canal.', 'EACCES');
+    }
+    const c = achado.copia;
+    log(`[Telegram] Cópia da chave aberta (disco "${c.disco.title}", mensagem ${c.msgId}${achado.variante ? `, com a frase ajustada: variante ${achado.variante}` : ''}).`);
+    const chave = achado.chave;
+    const atual = chaveiro.chave();
+    if (atual && !atual.equals(chave) && !substituir) {
+      throw erroCanal('O Teldra já tem outra chave. Se a trocares, os ficheiros que cifraste com a chave atual deixam de abrir aqui. Confirma a troca para continuar.', 'ECONFLICT');
+    }
+    if (!atual || !atual.equals(chave)) chaveiro.definir(chave);
+    return { chave, variante: achado.variante, disco: c.disco };
+  }
+
+  /** Ponte de um disco para o motor: a aberta, se houver; senão uma só para a tarefa (sem montar nada). */
+  const pontesDaTarefa = new Map();
+  async function ponteParaTarefa(id) {
+    const aberta = pontesAbertas().find((o) => o.id === String(id));
+    if (aberta) return aberta;
+    if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+    if (pontesDaTarefa.has(String(id))) return pontesDaTarefa.get(String(id));
+    const d = acharDisco(id);
+    const p = new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: logCanal(d), canal: d });
+    if (!(await p.preparar({ criarSeAusente: false }))) throw erroCanal(`O canal "${d.title}" já não existe no Telegram.`, 'ENOENT');
+    await sincronizarPonte(p);
+    const o = { id: d.id, ponte: p, reaplicar: () => {} };
+    pontesDaTarefa.set(d.id, o);
+    return o;
+  }
+  /** Ficheiros que uma tarefa tem de tratar, mais os cifrados que ainda nenhuma chave abre. */
+  /** `kidExcluir`: na troca, os ficheiros que já estão com a chave nova (antes de a criar, conta todos). */
+  async function itensDaTarefa(tipo, id, kidExcluir = null) {
+    const alvo = tipo === 'tirar' ? [acharDisco(id)] : listaCanais.discos;
+    const itens = [];
+    let pendentes = 0;
+    const falhas = [];
+    for (const d of alvo) {
+      let o;
+      try { o = await ponteParaTarefa(d.id); } catch (e) { falhas.push(`${d.nome || d.title}: ${e.message}`); continue; }
+      pendentes += o.ponte.contarCifradosPendentes();
+      for (const f of o.ponte.listarCifrados()) {
+        if (kidExcluir && f.kid === kidExcluir) continue;
+        // A troca da Chave TeleDrive não mexe nos ficheiros da Chave Teldra de um disco separado.
+        if (tipo === 'trocar' && chaveiro.tipoChave(f.kid, d.id) === 'teldra') continue;
+        itens.push({ disco: d.id, id: f.id, nome: f.nome, bytes: f.bytes, msgIds: f.msgIds });
+      }
+    }
+    return { itens, pendentes, falhas };
+  }
+  /** Fim da troca de chave: as cópias antigas da chave (com a chave velha) deixam de servir. */
+  async function concluirTarefaCifra(t) {
+    if (!t.extra) return;
+    if (t.extra.copiasAntigas) {
+      for (const [discoId, ids] of Object.entries(t.extra.copiasAntigas || {})) {
+        if (!ids.length) continue;
+        try { await tg.deleteMessages(ids, refDoDisco(acharDisco(discoId))); }
+        catch (e) { log(`[Cifra] Não consegui apagar as cópias antigas da chave no disco ${discoId}:`, e.message); }
+      }
+      log(`[Cifra] Tarefa "${t.tipo}" concluída: cópias antigas da chave apagadas do Telegram.`);
+    }
+    if (t.extra.kidAntiga) esquecerChaveSeLivre(t.extra.kidAntiga);
+  }
+  /**
+   * Depois de uma troca, esquece neste PC a chave antiga (e outras retiradas que já nenhum ficheiro usa),
+   * como se a nova tivesse sido criada de raiz. Um disco sem índice neste PC, ou com ficheiros cifrados
+   * sem kid conhecido, faz com que as chaves fiquem guardadas por segurança.
+   */
+  /** Ficheiros cifrados de um disco agrupados por chave, cada uma com a data (para as distinguir). */
+  function chavesDoDisco(d, p) {
+    const porKid = new Map();
+    const atual = chaveiro.chaveDoDisco(d.id);
+    const kidAtual = atual ? cifra.idChave(atual) : null;
+    if (kidAtual && (chaveiro.temChavePropria(d.id) || chaveiro.cifrarEnvios(d.id))) porKid.set(kidAtual, 0);
+    for (const f of p.listarCifrados()) porKid.set(f.kid || '', (porKid.get(f.kid || '') || 0) + 1);
+    const ordem = { teledrive: 0, teldra: 1, retirada: 2 };
+    return [...porKid.entries()].map(([kid, n]) => {
+      const tipo = kid ? (chaveiro.tipoChave(kid, d.id) || 'desconhecida') : 'desconhecida';
+      return { kid: kid || null, tipo, n, ...chaveiro.datasDaChave(kid, d.id) };
+    }).sort((a, b) => (ordem[a.tipo] ?? 3) - (ordem[b.tipo] ?? 3) || (b.desde || b.ate || 0) - (a.desde || a.ate || 0));
+  }
+  /**
+   * Data de cada chave lida do canal: a da cópia mais antiga da Chave TeleDrive (nos discos que a usam)
+   * e a da cópia mais antiga da Chave Teldra de cada disco. As cópias de chaves anteriores saem do canal
+   * na troca, por isso o que lá está é da chave atual. Só lê as mensagens (sem descarregar) e no máximo
+   * uma vez por minuto; o valor deste PC só fica quando o canal não tem cópia.
+   */
+  let datasCanalEm = 0;
+  function dataDaChaveDoCanal(forcar = false) {
+    if (!tg || (!forcar && Date.now() - datasCanalEm < 60000)) return Promise.resolve();
+    datasCanalEm = Date.now();
+    return (async () => {
+      let teledrive = null;
+      const discos = {};
+      const menor = (msgs) => msgs.reduce((m, x) => (x && x.date && (!m || x.date * 1000 < m) ? x.date * 1000 : m), null);
+      for (const d of listaCanais.discos) {
+        if (chaveiro.temChave() && !chaveiro.temChavePropria(d.id)) {
+          try { const m = menor(await procurarCopias(d, false)); if (m && (!teledrive || m < teledrive)) teledrive = m; } catch {}
+        }
+        if (chaveiro.temChavePropria(d.id)) {
+          try { const m = menor(await procurarCopias(d, true)); if (m) discos[d.id] = m; } catch {}
+        }
+      }
+      chaveiro.definirDatasDoCanal({ teledrive, discos });
+    })().catch(() => {});
+  }
+  function esquecerChaveSeLivre(kid) {
+    const abertas = new Map(pontesAbertas().map((o) => [o.id, o.ponte]));
+    const usadas = new Set();
+    for (const d of listaCanais.discos) {
+      const p = abertas.get(d.id) || ponteGuardada(d);
+      if (!p) { log(`[Cifra] A chave antiga (${kid}) fica guardada neste PC: o disco "${d.title}" ainda não tem índice aqui.`); return false; }
+      for (const f of p.listarCifrados()) {
+        if (!f.kid) { log(`[Cifra] A chave antiga (${kid}) fica guardada neste PC: há ficheiros cifrados sem chave conhecida no disco "${d.title}".`); return false; }
+        usadas.add(f.kid);
+      }
+    }
+    const retiradas = (chaveiro.dados.chavesAntigas || []).map((a) => a && a.chave && cifra.idChave(Buffer.from(a.chave, 'base64'))).filter(Boolean);
+    const livres = [...new Set([kid, ...retiradas])].filter((k) => k && !usadas.has(k));
+    let n = 0;
+    for (const k of livres) if (chaveiro.esquecerRetirada(k)) n++;
+    if (usadas.has(kid)) log(`[Cifra] A chave antiga (${kid}) fica guardada neste PC: ainda há ficheiros com ela.`);
+    if (n) log(`[Cifra] ${n} chave(s) antiga(s) apagada(s) deste PC: já nenhum ficheiro as usa.`);
+    return n > 0;
+  }
+  motorCifra = new MotorCifra({ dadosDir: DIR, chaveiro, obterPonte: ponteParaTarefa, aoConcluir: concluirTarefaCifra, log });
+  if (tg && ponte) motorCifra.retomarSeInterrompida();
+  /** Discos com cópia da chave, cada um com as cópias que a frase abre (e com a chave atual). */
+  async function copiasVerificadas(frase, apenas = null) {
+    const atual = chaveiro.chave();
+    const out = [];
+    for (const d of (apenas ? [apenas] : listaCanais.discos)) {
+      let todas = [];
+      try { todas = await copiasDoCanal(d); } catch (e) { log(`[Telegram] Cópias da chave do disco "${d.title}":`, e.message); continue; }
+      if (!todas.length && !apenas) continue;
+      const verificadas = [];
+      if (frase) {
+        for (const c of todas) {
+          const r = await cifra.abrirCopia(c.blob, frase);
+          if (r && atual && r.chave.equals(atual)) verificadas.push(c.msgId);
+        }
+      }
+      out.push({ disco: d, todas: todas.map((c) => c.msgId), verificadas });
+    }
+    return out;
+  }
+  /**
+   * Guarda no canal do disco uma cópia da Chave Teldra como mensagem de texto (#teldra-keybackup), que o
+   * TeleDrive não mostra nem deixa apagar, e confirma que ficou lá.
+   */
+  async function guardarCopiaTeldra(d, chave, frase, dica) {
+    const blob = await cifra.codificarCopia(chave, frase, dica);
+    let r;
+    try { r = await tg.enviarCopiaChaveTexto(refDoDisco(d), blob, cifra.MARCA_COPIA_TELDRA); }
+    catch (e) { throw erroCanal(`O Telegram não confirmou a cópia da Chave Teldra no disco "${d.title}": ${e.message}`, 'EIO'); }
+    lembrarCopia(d.id, r.msgId, true);
+    return r.msgId;
+  }
+  /** Cópias da Chave Teldra do disco que a frase abre e que são desta chave. */
+  /**
+   * Frase nova de uma troca de chave: a troca muda a chave e a frase ao mesmo tempo, para uma frase
+   * exposta deixar de abrir os dados (as cópias com a frase antiga saem do canal no fim).
+   */
+  function fraseNovaDaTroca(body, atual) {
+    const nova = String(body.fraseNova || '');
+    if (Array.from(nova).length < 8) throw erroCanal('A frase nova tem de ter pelo menos 8 caracteres.', 'EINVAL');
+    if (body.fraseNova2 !== undefined && String(body.fraseNova2) !== nova) throw erroCanal('As duas frases novas não são iguais.', 'EINVAL');
+    if (nova === atual) throw erroCanal('A frase nova tem de ser diferente da atual: ao trocar a chave, a frase muda com ela.', 'EINVAL');
+    return nova;
+  }
+  async function copiasTeldraVerificadas(d, chave, frase) {
+    if (!frase) return [];
+    const out = [];
+    for (const c of await copiasDoCanal(d, true)) {
+      const r = await cifra.abrirCopia(c.blob, frase);
+      if (r && r.chave.equals(chave)) out.push(c.msgId);
+    }
+    return out;
+  }
+  /**
+   * Ponte só de leitura com o índice guardado de um disco que não está aberto no painel (para contar os
+   * ficheiros cifrados sem ir ao Telegram). Fica em memória enquanto o ficheiro do índice não mudar.
+   */
+  const indicesGuardados = new Map();
+  function ponteGuardada(d) {
+    const arq = PonteTeleDrive.arquivoDoCanal(DIR, d.id);
+    let st;
+    try { st = fs.statSync(arq); } catch { return null; }
+    const c = indicesGuardados.get(d.id);
+    if (c && c.mtime === st.mtimeMs && c.size === st.size) return c.ponte;
+    try {
+      const p = new PonteTeleDrive({ storage: null, dadosDir: DIR, tmpDir, log: () => {}, canal: d });
+      indicesGuardados.set(d.id, { mtime: st.mtimeMs, size: st.size, ponte: p });
+      return p;
+    } catch { return null; }
+  }
+  /** O disco já usa encriptação: tem cópia da chave no canal ou ficheiros cifrados. */
+  function discoTemCifra(p) {
+    if (!p || !p.estado) return false;
+    const e = p.estado;
+    return !!(e.copiaChaveMsgId || e.copiaTeldraMsgId || p.contarCifradosPendentes() || p.listarCifrados().length);
+  }
+  /**
+   * "Cifrar envios" vem ligado por omissão num disco que já usa encriptação (primeira vez neste PC).
+   * Se este PC já abre os ficheiros cifrados do disco, liga logo; senão fica à espera da frase
+   * (a janela pergunta). Só até o utilizador escolher: depois manda a escolha dele.
+   */
+  function aplicarCifraPorOmissao() {
+    const out = { ligados: [], pedirFrase: [] };
+    let abertas = null;
+    for (const d of listaCanais.discos) {
+      if (chaveiro.decidiuCifra(d.id)) continue;
+      if (!abertas) abertas = new Map(pontesAbertas().map((o) => [o.id, o.ponte]));
+      const p = abertas.get(d.id) || ponteGuardada(d);
+      if (!discoTemCifra(p)) continue;
+      // A chave deste PC serve se é a própria do disco, ou se já abriu ficheiros dele sem deixar nenhum à espera.
+      const chaveServe = chaveiro.temChavePropria(d.id)
+        || (chaveiro.temChave() && p.listarCifrados().length > 0 && !p.contarCifradosPendentes());
+      if (chaveServe) {
+        chaveiro.definirCifrarEnvios(d.id, true);
+        out.ligados.push(d.id);
+        log(`[Telegram] O disco "${d.title}" já usa encriptação: envios cifrados ligados por omissão (podes desligar em Encriptação).`);
+      } else out.pedirFrase.push(d.id);
+    }
+    return out;
+  }
+  setInterval(() => { try { if (tg) aplicarCifraPorOmissao(); } catch (e) { log('[Telegram] Cifra por omissão:', e.message); } }, 60000).unref();
+  const ctrlCifra = {
+    async cifraEstado() {
+      // Espera pela data do canal no máximo 3 s (senão fica a deste PC até à próxima leitura).
+      await Promise.race([dataDaChaveDoCanal(), new Promise((r) => setTimeout(r, 3000))]);
+      const omissao = tg ? aplicarCifraPorOmissao() : { ligados: [], pedirFrase: [] };
+      const abertas = new Map(pontesAbertas().map((o) => [o.id, o.ponte]));
+      return {
+        ligado: !!tg,
+        temChave: chaveiro.temChave(),
+        chaveDesde: chaveiro.temChave() ? (chaveiro.dados.chaveDesde || null) : null,
+        discosTeldra: chaveiro.discosComChavePropria(),
+        iteracoes: cifra.ITERACOES,
+        maxDica: cifra.MAX_DICA,
+        tarefa: motorCifra ? motorCifra.estado() : null,
+        discos: listaCanais.discos.map((d) => {
+          // Disco fechado no painel: conta pelo índice guardado (pode estar um pouco atrasado).
+          const p = abertas.get(d.id) || ponteGuardada(d);
+          return {
+            id: d.id, nome: d.nome, title: d.title, ativo: d.id === idAtivo(),
+            cifrar: chaveiro.cifrarEnvios(d.id),
+            // Disco com encriptação e sem escolha feita neste PC: a cifra fica ligada assim que houver a frase.
+            pedirFrase: omissao.pedirFrase.includes(d.id),
+            aberto: abertas.has(d.id),
+            contado: !!p,
+            pendentes: p ? p.contarCifradosPendentes() : null,
+            cifrados: p ? p.listarCifrados().length : null,
+            chaveAntiga: p ? p.contarChaveAntiga() : null,
+            chavePropria: chaveiro.temChavePropria(d.id),
+            chaveDesde: chaveiro.desdeDaChave(d.id),
+            chaves: p ? chavesDoDisco(d, p) : null,
+            copiaTeldra: p ? !!(p.estado && p.estado.copiaTeldraMsgId) : null,
+            porChave: p ? p.contarPorChave() : null,
+            compativel: d.compativel !== false,
+          };
+        }),
+      };
+    },
+    /** Diz se o disco já tem cópia da chave no Telegram (e a dica, se houver). */
+    async cifraCopia(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const d = acharDisco(body.id);
+      if (body.teldra) {
+        // Cópia da Chave Teldra deste disco (mensagem de texto): a mais recente.
+        const t = (await copiasDoCanal(d, true))[0] || null;
+        return { ok: true, existe: !!t, dica: t ? t.dica : null, data: t ? t.data : null };
+      }
+      const c = await copiaDoCanal(d);
+      if (!c && body.outros) {
+        // Disco sem cópia: a dica da cópia de outro disco com a mesma Chave TeleDrive, para sugerir.
+        for (const o of listaCanais.discos) {
+          if (String(o.id) === String(d.id) || chaveiro.temChavePropria(o.id)) continue;
+          try {
+            const oc = await copiaDoCanal(o);
+            if (oc && oc.dica) return { ok: true, existe: false, dica: null, dicaSugerida: oc.dica, data: null };
+          } catch {}
+        }
+      }
+      return { ok: true, existe: !!c, dica: c ? c.dica : null, data: c ? c.data : null };
+    },
+    /** "Restaurar chave": lê a cópia da chave do disco com a frase e passa a abrir os ficheiros cifrados. */
+    async cifraRestaurar(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const d = acharDisco(body.id);
+      const c = await copiaDoCanal(d);
+      if (!c) throw erroCanal('Este disco não tem cópia da chave no Telegram (teledrive.keybackup).', 'ENOENT');
+      const ok = await restaurarDaCopia(c, body.frase, !!body.substituir, { procurarNosOutros: true });
+      // Primeira vez neste PC: quem restaura a chave de um disco cifrado quer os envios cifrados (pode desligar).
+      for (const x of [d, ok.disco]) {
+        if (!chaveiro.decidiuCifra(x.id)) { chaveiro.definirCifrarEnvios(x.id, true); log(`[Telegram] Envios cifrados ligados por omissão no disco "${x.title}".`); }
+      }
+      const lidos = await relerCifrados();
+      log(`[Telegram] Chave de encriptação restaurada a partir do disco "${ok.disco.title}" (${lidos} ficheiro(s) cifrado(s) passaram a abrir).`);
+      return { ok: true, lidos, variante: ok.variante, discoCopia: ok.disco.id !== d.id ? (ok.disco.nome || ok.disco.title) : null, ...(await ctrlCifra.cifraEstado()) };
+    },
+    /**
+     * Liga "Cifrar envios" num disco. Se o disco já tem cópia da chave, pede a frase dessa cópia (como o
+     * TeleDrive). Se não tem, cria a chave (se preciso) e guarda no canal uma cópia protegida pela frase nova.
+     */
+    async cifraLigar(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const d = acharDisco(body.id);
+      if (chaveiro.temChavePropria(d.id)) {
+        // Disco com Chave Teldra: a chave já cá está, só volta a ligar os envios cifrados.
+        chaveiro.definirCifrarEnvios(d.id, true);
+        log(`[Telegram] Envios cifrados ligados no disco "${d.title}" (Chave Teldra).`);
+        return { ok: true, criouCopia: false, lidos: 0, ...(await ctrlCifra.cifraEstado()) };
+      }
+      const frase = String(body.frase || '');
+      const c = await copiaDoCanal(d);
+      if (c) {
+        await restaurarDaCopia(c, frase, !!body.substituir);
+      } else {
+        if (Array.from(frase).length < 8) throw erroCanal('A frase de recuperação tem de ter pelo menos 8 caracteres.', 'EINVAL');
+        const chave = chaveiro.obterOuCriar();
+        const blob = await cifra.codificarCopia(chave, frase, String(body.dica || ''));
+        const enviada = await tg.uploadBuffer(blob, cifra.ARQ_COPIA, cifra.MARCA_COPIA, refDoDisco(d));
+        lembrarCopia(d.id, enviada && enviada.msgId);
+        log(`[Telegram] Cópia da chave guardada no disco "${d.title}" (teledrive.keybackup).`);
+      }
+      chaveiro.definirCifrarEnvios(d.id, true);
+      const lidos = await relerCifrados();
+      log(`[Telegram] Envios cifrados ligados no disco "${d.title}".`);
+      return { ok: true, criouCopia: !c, lidos, ...(await ctrlCifra.cifraEstado()) };
+    },
+    /**
+     * Apaga a chave deste PC. Só a chave local: a cópia no canal (teledrive.keybackup) fica, e com a
+     * frase volta-se a restaurar. Recusa se nenhum disco tiver cópia, porque aí a chave perdia-se de vez.
+     */
+    async cifraApagarChave(body = {}) {
+      if (!chaveiro.temChave()) return { ok: true, ...(await ctrlCifra.cifraEstado()) };
+      if (!canais.confirmacaoValida(body.confirmacao)) throw erroCanal(`Escreve ${canais.PALAVRA_APAGAR} para confirmar.`, 'EINVAL');
+      if (tg && !body.semCopia) {
+        let temCopia = false;
+        for (const d of listaCanais.discos) {
+          try { if ((await procurarCopias(d)).length) { temCopia = true; break; } } catch {}
+        }
+        if (!temCopia) throw erroCanal('Nenhum disco tem cópia desta chave no Telegram. Se a apagares, os ficheiros cifrados ficam perdidos de vez. Liga "Cifrar envios" num disco para criar a cópia primeiro.', 'ECONFLICT');
+      }
+      chaveiro.apagar();
+      let tirados = 0;
+      const abertas = pontesAbertas();
+      const idsAbertos = new Set(abertas.map((o) => o.id));
+      for (const o of abertas) { tirados += o.ponte.esquecerCifrados(); o.reaplicar(); }
+      for (const d of listaCanais.discos) {
+        if (idsAbertos.has(d.id)) continue;
+        try { tirados += new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: logCanal(d), canal: d }).esquecerCifrados(); } catch {}
+      }
+      // Volta a varrer os discos abertos em segundo plano, para os cifrados ficarem à espera da chave.
+      (async () => {
+        for (const o of abertas) {
+          try { await o.ponte.varreduraTotal(); o.reaplicar(); } catch (e) { log('[Telegram] Varredura depois de apagar a chave:', e.message); }
+        }
+      })();
+      log(`[Telegram] Chave de encriptação apagada deste PC (${tirados} ficheiro(s) cifrado(s) deixaram de abrir aqui; a cópia no canal ficou).`);
+      return { ok: true, tirados, ...(await ctrlCifra.cifraEstado()) };
+    },
+    /**
+     * "Mudar frase": a mesma chave, protegida por outra frase. Envia uma cópia nova (teledrive.keybackup,
+     * igual à do TeleDrive) e apaga as antigas que a frase atual abre. Sem a frase atual, as antigas ficam.
+     */
+    async cifraMudarFrase(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      if (!chaveiro.temChave()) throw erroCanal('Este PC não tem chave. Restaura-a primeiro com a frase atual.', 'ENOENT');
+      const nova = String(body.fraseNova || '');
+      if (Array.from(nova).length < 8) throw erroCanal('A frase nova tem de ter pelo menos 8 caracteres.', 'EINVAL');
+      if (body.fraseNova2 !== undefined && String(body.fraseNova2) !== nova) throw erroCanal('As duas frases novas não são iguais.', 'EINVAL');
+      const fraseAtual = String(body.fraseAtual || '');
+      const d = acharDisco(body.id);
+      const alvos = await copiasVerificadas(fraseAtual, body.todos === false ? d : null);
+      if (!alvos.some((a) => a.disco.id === d.id)) alvos.unshift({ disco: d, todas: [], verificadas: [] });
+      if (fraseAtual && !alvos.some((a) => a.verificadas.length)) {
+        throw erroCanal('A frase atual não abre nenhuma cópia desta chave. Confirma-a, ou deixa o campo vazio (as cópias antigas ficam no canal).', 'EACCES');
+      }
+      const blob = await cifra.codificarCopia(chaveiro.chave(), nova, String(body.dica || ''));
+      let apagadas = 0; let ficaram = 0;
+      const nomes = [];
+      for (const a of alvos) {
+        const ref = refDoDisco(a.disco);
+        const r = await tg.uploadBuffer(blob, cifra.ARQ_COPIA, cifra.MARCA_COPIA, ref);
+        lembrarCopia(a.disco.id, r && r.msgId);
+        const [ok] = await tg.mensagensExistem(ref, [r.msgId]);
+        if (!ok) throw erroCanal(`O Telegram não confirmou a cópia nova no disco "${a.disco.title}"; as antigas ficaram.`, 'EIO');
+        if (a.verificadas.length) { await tg.deleteMessages(a.verificadas, ref); apagadas += a.verificadas.length; }
+        ficaram += a.todas.length - a.verificadas.length;
+        nomes.push(a.disco.nome || a.disco.title);
+      }
+      log(`[Telegram] Frase da chave mudada em ${nomes.length} disco(s): ${nomes.join(', ')} (${apagadas} cópia(s) antiga(s) apagada(s), ${ficaram} ficaram).`);
+      return { ok: true, discos: nomes, apagadas, ficaram, ...(await ctrlCifra.cifraEstado()) };
+    },
+    /** Quanto há para tratar antes de "Trocar chave" ou "Tirar a cifra". */
+    async cifraEstimar(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const tipo = body.tipo === 'tirar' ? 'tirar' : 'trocar';
+      const r = await itensDaTarefa(tipo, body.id);
+      return { ok: true, tipo, ficheiros: r.itens.length, bytes: r.itens.reduce((s, i) => s + i.bytes, 0), pendentes: r.pendentes, falhas: r.falhas };
+    },
+    /**
+     * Arranca "Trocar chave" (todos os discos; pede a frase para guardar a chave nova no canal) ou
+     * "Tirar a cifra" (um disco; desliga os envios cifrados nesse disco).
+     */
+    async cifraTarefaIniciar(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      if (!chaveiro.temChave()) throw erroCanal('Este PC não tem chave de encriptação.', 'ENOENT');
+      if (motorCifra.ocupado()) throw erroCanal('Já há uma tarefa de cifra em curso.', 'ECONFLICT');
+      if (!canais.confirmacaoValida(body.confirmacao)) throw erroCanal(`Escreve ${canais.PALAVRA_APAGAR} para confirmar.`, 'EINVAL');
+      const tipo = body.tipo === 'tirar' ? 'tirar' : 'trocar';
+      if (tipo === 'tirar') {
+        const d = acharDisco(body.id);
+        const { itens } = await itensDaTarefa('tirar', d.id);
+        chaveiro.definirCifrarEnvios(d.id, false);
+        return { ok: true, tarefa: motorCifra.iniciar({ tipo, disco: d.id, discoNome: d.nome || d.title, itens }) };
+      }
+      // Trocar: confirma a frase numa cópia atual, cria a chave nova e guarda-a já no canal.
+      const frase = String(body.frase || '');
+      const fraseNova = fraseNovaDaTroca(body, frase);
+      const alvos = await copiasVerificadas(frase);
+      if (!alvos.some((a) => a.verificadas.length)) throw erroCanal('A frase atual não abre nenhuma cópia da chave atual. Confirma-a e tenta outra vez.', 'EACCES');
+      const comCopia = alvos.filter((a) => a.todas.length);
+      const nova = crypto.randomBytes(32);
+      const dica = String(body.dica || '');
+      const blob = await cifra.codificarCopia(nova, fraseNova, dica);
+      const copiasAntigas = {};
+      const enviadas = [];
+      try {
+        for (const a of comCopia) {
+          const ref = refDoDisco(a.disco);
+          const r = await tg.uploadBuffer(blob, cifra.ARQ_COPIA, cifra.MARCA_COPIA, ref);
+          enviadas.push({ ref, msgId: r.msgId });
+          lembrarCopia(a.disco.id, r && r.msgId);
+          const [ok] = await tg.mensagensExistem(ref, [r.msgId]);
+          if (!ok) throw erroCanal(`O Telegram não confirmou a cópia da chave nova no disco "${a.disco.title}".`, 'EIO');
+          copiasAntigas[a.disco.id] = a.todas;
+        }
+      } catch (e) {
+        for (const x of enviadas) await tg.deleteMessages([x.msgId], x.ref).catch(() => {});
+        throw e;
+      }
+      const chaveiroAntes = chaveiro.chave();
+      chaveiro.definir(nova); // a chave anterior fica guardada em chavesAntigas
+      const kidNova = cifra.idChave(nova);
+      const { itens } = await itensDaTarefa('trocar', null, kidNova);
+      log(`[Cifra] Chave nova criada (${kidNova}) e guardada em ${comCopia.length} disco(s).`);
+      const kidAntiga = cifra.idChave(chaveiroAntes);
+      return { ok: true, tarefa: motorCifra.iniciar({ tipo, itens, extra: { kidNova, copiasAntigas, kidAntiga } }) };
+    },
+    /**
+     * "Atualizar cifra": volta a cifrar com a chave atual os ficheiros que estão numa chave antiga, para o
+     * TeleDrive os voltar a abrir. `itens` = [{ disco, id }] (disco vazio = disco de destino) ou `todos`.
+     * Usa o mesmo motor da troca: um de cada vez, o original só sai depois de a cópia nova estar no canal.
+     */
+    async cifraAtualizar(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      if (motorCifra.ocupado()) throw erroCanal('Já há uma tarefa de cifra em curso. Espera que acabe ou cancela-a em Encriptação.', 'ECONFLICT');
+      const itens = [];
+      const falhas = [];
+      let jaAtuais = 0;
+      // Cada disco vai para a chave dele: a Chave Teldra, se tiver, senão a Chave TeleDrive.
+      const juntar = (discoId, f) => {
+        const alvo = chaveiro.chaveDoDisco(discoId);
+        if (!alvo) { falhas.push(`${discoId}: este PC não tem a chave deste disco`); return; }
+        const kidNova = cifra.idChave(alvo);
+        if (f.kid === kidNova) { jaAtuais++; return; }
+        itens.push({ disco: discoId, id: f.id, nome: f.nome, bytes: f.bytes, msgIds: f.msgIds, kidNova });
+      };
+      const pedidos = Array.isArray(body.itens) ? body.itens.slice(0, 20000) : [];
+      const porDisco = new Map();
+      if (body.todos) {
+        // «Atualizar cifra retirada»: em todos os discos, só os ficheiros com uma chave retirada.
+        for (const d of listaCanais.discos) porDisco.set(d.id, 'retirada');
+      } else if (body.disco) {
+        // «Passar tudo para a Chave Teldra»: os ficheiros do disco que não estão na chave dele.
+        porDisco.set(String(body.disco), 'todos');
+      } else {
+        for (const p of pedidos) {
+          const d = String((p && p.disco) || idAtivo());
+          if (!porDisco.has(d)) porDisco.set(d, new Set());
+          if (p && p.id) porDisco.get(d).add(String(p.id));
+        }
+      }
+      for (const [discoId, filtro] of porDisco) {
+        let o;
+        try { acharDisco(discoId); o = await ponteParaTarefa(discoId); } catch (e) { falhas.push(`${discoId}: ${e.message}`); continue; }
+        for (const f of o.ponte.listarCifrados()) {
+          if (filtro === 'retirada') { if (chaveiro.tipoChave(f.kid, discoId) === 'retirada') juntar(discoId, f); }
+          else if (filtro === 'todos') { if (f.kid) juntar(discoId, f); }
+          else if (filtro.has(f.id)) juntar(discoId, f);
+        }
+      }
+      if (!itens.length) {
+        const extra = falhas.length ? ` ${falhas.join('; ')}.` : '';
+        throw erroCanal((jaAtuais ? 'Esses ficheiros já estão com a chave do disco.' : 'Não há ficheiros para atualizar.') + extra, 'ENOENT');
+      }
+      log(`[Cifra] Atualizar cifra: ${itens.length} ficheiro(s) para a chave de cada disco.`);
+      return { ok: true, ficheiros: itens.length, jaAtuais, falhas, tarefa: motorCifra.iniciar({ tipo: 'atualizar', itens }) };
+    },
+
+    // ---------- Chave Teldra: chave própria de um disco (sem compatibilidade com o TeleDrive) ----------
+    /**
+     * "Separar chave": cria a Chave Teldra do disco, guarda a cópia no canal (mensagem de texto #teldra-keybackup, para o
+     * TeleDrive não a confundir com a dele) e liga os envios cifrados. Os ficheiros que já lá estão ficam
+     * como estão (na Chave TeleDrive, continuam a abrir no telemóvel).
+     */
+    async cifraSeparar(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const d = acharDisco(body.id);
+      if (chaveiro.temChavePropria(d.id)) throw erroCanal('Este disco já tem Chave Teldra.', 'ECONFLICT');
+      if (!body.percebo) throw erroCanal('Confirma que percebes que o TeleDrive deixa de abrir os ficheiros cifrados novos deste disco.', 'EINVAL');
+      const frase = String(body.frase || '');
+      if (Array.from(frase).length < 8) throw erroCanal('A frase tem de ter pelo menos 8 caracteres.', 'EINVAL');
+      if (body.frase2 !== undefined && String(body.frase2) !== frase) throw erroCanal('As duas frases não são iguais.', 'EINVAL');
+      const chave = crypto.randomBytes(32);
+      await guardarCopiaTeldra(d, chave, frase, String(body.dica || ''));
+      chaveiro.definirPropria(d.id, chave);
+      chaveiro.definirCifrarEnvios(d.id, true);
+      log(`[Cifra] Disco "${d.title}" separado: Chave Teldra própria (${cifra.idChave(chave)}). Os envios novos deixam de abrir no TeleDrive.`);
+      return { ok: true, ...(await ctrlCifra.cifraEstado()) };
+    },
+    /**
+     * "Voltar à Chave TeleDrive": o disco volta a cifrar com a chave partilhada e os ficheiros da Chave
+     * Teldra são cifrados de novo com ela, em segundo plano. A Chave Teldra fica guardada como retirada
+     * até ao fim, e as cópias dela no canal só saem quando tudo terminar bem.
+     */
+    async cifraVoltar(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const d = acharDisco(body.id);
+      if (!chaveiro.temChavePropria(d.id)) throw erroCanal('Este disco já usa a Chave TeleDrive.', 'ENOENT');
+      if (!chaveiro.temChave()) throw erroCanal('Este PC não tem a Chave TeleDrive. Restaura-a primeiro (cartão de cima).', 'ENOENT');
+      if (motorCifra.ocupado()) throw erroCanal('Já há uma tarefa de cifra em curso. Espera que acabe ou cancela-a.', 'ECONFLICT');
+      const kidPropria = cifra.idChave(chaveiro.chavePropria(d.id));
+      const kidNova = cifra.idChave(chaveiro.chave());
+      const o = await ponteParaTarefa(d.id);
+      const itens = o.ponte.listarCifrados().filter((f) => f.kid === kidPropria)
+        .map((f) => ({ disco: d.id, id: f.id, nome: f.nome, bytes: f.bytes, msgIds: f.msgIds, kidNova }));
+      let copias = [];
+      try { copias = (await copiasDoCanal(d, true)).map((c) => c.msgId); } catch {}
+      chaveiro.removerPropria(d.id, { guardarComoRetirada: true });
+      log(`[Cifra] Disco "${d.title}" volta à Chave TeleDrive: ${itens.length} ficheiro(s) a cifrar de novo.`);
+      if (!itens.length) {
+        if (copias.length) await tg.deleteMessages(copias, refDoDisco(d)).catch(() => {});
+        return { ok: true, ficheiros: 0, ...(await ctrlCifra.cifraEstado()) };
+      }
+      const tarefa = motorCifra.iniciar({ tipo: 'atualizar', disco: d.id, discoNome: d.nome || d.title, itens, extra: { copiasAntigas: { [d.id]: copias } } });
+      return { ok: true, ficheiros: itens.length, tarefa, ...(await ctrlCifra.cifraEstado()) };
+    },
+    /** "Restaurar" a Chave Teldra de um disco a partir da cópia (#teldra-keybackup) desse canal. */
+    async cifraRestaurarPropria(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const d = acharDisco(body.id);
+      const todas = await copiasDoCanal(d, true);
+      if (!todas.length) throw erroCanal('Este disco não tem cópia da Chave Teldra no Telegram (teldra.keybackup).', 'ENOENT');
+      let achado = null;
+      for (const c of todas) { const r = await cifra.abrirCopia(c.blob, body.frase); if (r) { achado = r; break; } }
+      if (!achado) throw erroCanal('A frase não abre a cópia da Chave Teldra deste disco.', 'EACCES');
+      const atual = chaveiro.chavePropria(d.id);
+      if (atual && !atual.equals(achado.chave) && !body.substituir) throw erroCanal('Este disco já tem outra Chave Teldra neste PC. Confirma a troca para continuar.', 'ECONFLICT');
+      chaveiro.definirPropria(d.id, achado.chave);
+      const lidos = await relerCifrados();
+      log(`[Cifra] Chave Teldra do disco "${d.title}" restaurada (${lidos} ficheiro(s) passaram a abrir).`);
+      return { ok: true, lidos, variante: achado.variante, ...(await ctrlCifra.cifraEstado()) };
+    },
+    /** "Mudar frase" da Chave Teldra de um disco: cópia nova no canal, as antigas que a frase atual abre saem. */
+    async cifraMudarFrasePropria(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const d = acharDisco(body.id);
+      const chave = chaveiro.chavePropria(d.id);
+      if (!chave) throw erroCanal('Este disco não tem Chave Teldra neste PC.', 'ENOENT');
+      const nova = String(body.fraseNova || '');
+      if (Array.from(nova).length < 8) throw erroCanal('A frase nova tem de ter pelo menos 8 caracteres.', 'EINVAL');
+      if (body.fraseNova2 !== undefined && String(body.fraseNova2) !== nova) throw erroCanal('As duas frases novas não são iguais.', 'EINVAL');
+      const verificadas = await copiasTeldraVerificadas(d, chave, String(body.fraseAtual || ''));
+      if (body.fraseAtual && !verificadas.length) throw erroCanal('A frase atual não abre nenhuma cópia desta Chave Teldra. Confirma-a, ou deixa o campo vazio (as cópias antigas ficam no canal).', 'EACCES');
+      await guardarCopiaTeldra(d, chave, nova, String(body.dica || ''));
+      if (verificadas.length) await tg.deleteMessages(verificadas, refDoDisco(d));
+      log(`[Cifra] Frase da Chave Teldra do disco "${d.title}" mudada (${verificadas.length} cópia(s) antiga(s) apagada(s)).`);
+      return { ok: true, apagadas: verificadas.length, ...(await ctrlCifra.cifraEstado()) };
+    },
+    /** "Trocar chave" só neste disco: Chave Teldra nova e os ficheiros dela cifrados de novo, em segundo plano. */
+    async cifraTrocarPropria(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const d = acharDisco(body.id);
+      const antiga = chaveiro.chavePropria(d.id);
+      if (!antiga) throw erroCanal('Este disco não tem Chave Teldra neste PC.', 'ENOENT');
+      if (motorCifra.ocupado()) throw erroCanal('Já há uma tarefa de cifra em curso.', 'ECONFLICT');
+      if (!canais.confirmacaoValida(body.confirmacao)) throw erroCanal(`Escreve ${canais.PALAVRA_APAGAR} para confirmar.`, 'EINVAL');
+      const frase = String(body.frase || '');
+      const fraseNova = fraseNovaDaTroca(body, frase);
+      const verificadas = await copiasTeldraVerificadas(d, antiga, frase);
+      if (!verificadas.length) throw erroCanal('A frase atual não abre a cópia da Chave Teldra deste disco. Confirma-a e tenta outra vez.', 'EACCES');
+      let todas = [];
+      try { todas = (await copiasDoCanal(d, true)).map((c) => c.msgId); } catch {}
+      const nova = crypto.randomBytes(32);
+      await guardarCopiaTeldra(d, nova, fraseNova, String(body.dica || ''));
+      const kidAntiga = cifra.idChave(antiga);
+      chaveiro.definirPropria(d.id, nova); // a anterior fica como retirada
+      const kidNova = cifra.idChave(nova);
+      const o = await ponteParaTarefa(d.id);
+      const itens = o.ponte.listarCifrados().filter((f) => f.kid === kidAntiga)
+        .map((f) => ({ disco: d.id, id: f.id, nome: f.nome, bytes: f.bytes, msgIds: f.msgIds, kidNova }));
+      log(`[Cifra] Chave Teldra nova no disco "${d.title}" (${kidNova}); ${itens.length} ficheiro(s) a cifrar de novo.`);
+      if (!itens.length) {
+        if (todas.length) await tg.deleteMessages(todas, refDoDisco(d)).catch(() => {});
+        esquecerChaveSeLivre(kidAntiga);
+        return { ok: true, ficheiros: 0, ...(await ctrlCifra.cifraEstado()) };
+      }
+      return { ok: true, ficheiros: itens.length, tarefa: motorCifra.iniciar({ tipo: 'trocar-disco', disco: d.id, discoNome: d.nome || d.title, itens, extra: { copiasAntigas: { [d.id]: todas }, kidAntiga } }), ...(await ctrlCifra.cifraEstado()) };
+    },
+    /** "Apagar" a Chave Teldra deste PC (só se o canal tiver cópia dela). */
+    async cifraApagarPropria(body = {}) {
+      const d = acharDisco(body.id);
+      if (!chaveiro.temChavePropria(d.id)) return { ok: true, ...(await ctrlCifra.cifraEstado()) };
+      if (!canais.confirmacaoValida(body.confirmacao)) throw erroCanal(`Escreve ${canais.PALAVRA_APAGAR} para confirmar.`, 'EINVAL');
+      if (tg) {
+        let tem = false;
+        try { tem = (await procurarCopias(d, true)).length > 0; } catch {}
+        if (!tem) throw erroCanal('Este disco não tem cópia da Chave Teldra no Telegram. Se a apagares, os ficheiros cifrados com ela ficam perdidos de vez.', 'ECONFLICT');
+      }
+      chaveiro.removerPropria(d.id, { guardarComoRetirada: false });
+      chaveiro.definirCifrarEnvios(d.id, false);
+      const o = pontesAbertas().find((x) => x.id === d.id);
+      if (o) {
+        o.ponte.esquecerCifrados(); o.reaplicar();
+        (async () => { try { await o.ponte.varreduraTotal(); o.reaplicar(); } catch (e) { log('[Cifra] Varredura depois de apagar a Chave Teldra:', e.message); } })();
+      }
+      log(`[Cifra] Chave Teldra do disco "${d.title}" apagada deste PC (a cópia no canal ficou).`);
+      return { ok: true, ...(await ctrlCifra.cifraEstado()) };
+    },
+    async cifraTarefaPausar() { return { ok: true, tarefa: motorCifra.pausar() }; },
+    async cifraTarefaRetomar() {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      return { ok: true, tarefa: motorCifra.retomar() };
+    },
+    async cifraTarefaCancelar() { return { ok: true, tarefa: motorCifra.cancelar() }; },
+    async cifraTarefaLimpar() { return { ok: true, tarefa: motorCifra.limpar() }; },
+    async cifraDesligar(body = {}) {
+      const d = acharDisco(body.id);
+      chaveiro.definirCifrarEnvios(d.id, false);
+      log(`[Telegram] Envios cifrados desligados no disco "${d.title}" (os ficheiros já cifrados continuam a abrir).`);
+      return { ok: true, ...(await ctrlCifra.cifraEstado()) };
+    },
+  };
+
+  const ctrl = {
+    ...ctrlCanais,
+    ...ctrlJanela,
+    ...ctrlCifra,
+    async getSettings() {
+      const k = chaveApi(cfg);
+      const tdPt = montagens.telegram ? montagens.telegram.ponto : pontoConfigurado('telegram');
+      const gdPt = montagens.gdrive ? montagens.gdrive.ponto : pontoConfigurado('gdrive');
+      const [freeLettersTelegram, freeLettersGdrive] = await Promise.all([
+        listarLetrasWindows(tdPt, [gdPt]),
+        listarLetrasWindows(gdPt, [tdPt]),
+      ]);
+      const tdMount = {
+        active: !!montagens.telegram,
+        point: montagens.telegram ? montagens.telegram.ponto : '',
+        configuredPoint: pontoConfigurado('telegram'),
+        autoMount: autoMountAtivo('telegram'),
+        available: !!ponte,
+      };
+      const gdMount = {
+        active: !!montagens.gdrive,
+        point: montagens.gdrive ? montagens.gdrive.ponto : '',
+        configuredPoint: pontoConfigurado('gdrive'),
+        autoMount: autoMountAtivo('gdrive'),
+        available: gdrive.estaConectado(),
+      };
+      return {
+        loggedIn: !!(ponte || gdrive.estaConectado()),
+        telegramLoggedIn: !!ponte,
+        gdriveLoggedIn: gdrive.estaConectado(),
+        account: metaInfo.account || '',
+        channel: ponte?.estado?.canal ? { id: ponte.estado.canal.id, title: ponte.estado.canal.title } : null,
+        hasCustomApi: !!(cfg.apiId && cfg.apiHash),
+        hasKey: !!k,
+        keySource: k ? k.origem : '',
+        dataDir: DIR,
+        apiIdMasked: k ? mascaraApiId(k.apiId) : '',
+        gdrive: gdrive.infoSegura(),
+        gdriveRedirectUri: `http://127.0.0.1:${server.port}/_api/gdrive/oauth/callback`,
+        platform: process.platform,
+        mount: tdMount,
+        mounts: { telegram: tdMount, gdrive: gdMount },
+        freeLetters: freeLettersTelegram,
+        freeLettersTelegram,
+        freeLettersGdrive,
+        autoStart: estadoArranqueAutomatico(),
+        syncPaused: !!cfg.syncPaused,
+        aoFecharJanela: cfg.aoFecharJanela === 'sair' ? 'sair' : 'bandeja',
+        bandejaAtiva: !!bandeja,
+        componentes: {
+          ffmpeg: !!encontrarFerramentaMedia('ffmpeg'), vlc: encontrarVlc() ? encontrarVlc().nome : '',
+          winfsp: process.platform === 'win32'
+            ? [process.env['ProgramFiles(x86)'], process.env.ProgramFiles].filter(Boolean).some((p) => fs.existsSync(path.join(p, 'WinFsp', 'bin', 'winfsp-x64.dll')))
+            : null,
+        },
+        cache: estatisticasCache(DIR, cfg.cache),
+        telegramRate: tg ? tg.rateInfo() : normalizarRate(cfg.telegram),
+      };
+    },
+
+    async updateSettings(body) {
+      if (typeof body.autoStart === 'boolean') definirArranqueAutomatico(body.autoStart);
+      if (body.aoFecharJanela === 'sair' || body.aoFecharJanela === 'bandeja') {
+        cfg.aoFecharJanela = body.aoFecharJanela;
+        gravarConfig(cfg);
+      }
+      if (typeof body.syncPaused === 'boolean') {
+        cfg.syncPaused = body.syncPaused;
+        metaInfo.syncPaused = body.syncPaused;
+        gravarConfig(cfg);
+      }
+      if (typeof body.autoMount === 'boolean') {
+        cfg.autoMount = body.autoMount;
+        cfg.autoMountTelegram = body.autoMount;
+        gravarConfig(cfg);
+      }
+      if (typeof body.autoMountTelegram === 'boolean') { cfg.autoMountTelegram = body.autoMountTelegram; gravarConfig(cfg); }
+      if (typeof body.autoMountGdrive === 'boolean') { cfg.autoMountGdrive = body.autoMountGdrive; gravarConfig(cfg); }
+      if (body.telegramRate) {
+        const novo = normalizarRate(body.telegramRate);
+        cfg.telegram = novo;
+        gravarConfig(cfg);
+        if (tg) tg.applyRate(novo); // aplicado em tempo real, sem reiniciar
+      }
+      const novoTd = typeof body.mountPointTelegram === 'string' && body.mountPointTelegram.trim()
+        ? body.mountPointTelegram.trim()
+        : (typeof body.mountPoint === 'string' && body.mountPoint.trim() ? body.mountPoint.trim() : '');
+      if (novoTd) {
+        guardarPonto('telegram', novoTd);
+        const novo = pontoConfigurado('telegram');
+        if (montagens.telegram && !mesmoPonto(path.resolve(expandirCasa(novo)), path.resolve(montagens.telegram.ponto)) && !mesmoPonto(novo, montagens.telegram.ponto)) {
+          await desmontarDisco('telegram');
+          await new Promise((r) => setTimeout(r, 500));
+          await montarDisco(novo, 'telegram');
+        }
+      }
+      if (typeof body.mountPointGdrive === 'string' && body.mountPointGdrive.trim()) {
+        guardarPonto('gdrive', body.mountPointGdrive.trim());
+        const novo = pontoConfigurado('gdrive');
+        if (montagens.gdrive && !mesmoPonto(path.resolve(expandirCasa(novo)), path.resolve(montagens.gdrive.ponto)) && !mesmoPonto(novo, montagens.gdrive.ponto)) {
+          await desmontarDisco('gdrive');
+          await new Promise((r) => setTimeout(r, 500));
+          await montarDisco(novo, 'gdrive');
+        }
+      }
+      return await this.getSettings();
+    },
+
+    async mountStart(point, target) {
+      const alvoTipo = (target === 'telegram' || target === 'gdrive') ? target : (ponte ? 'telegram' : 'gdrive');
+      if (point && typeof point === 'string' && point.trim()) guardarPonto(alvoTipo, point);
+      // Linux: uma pasta automática é recalculada (nome atual do disco) em vez de usar a que veio do painel.
+      const r = await montarDisco(ehPontoAutoLinux(point) ? undefined : point, alvoTipo);
+      return { ok: true, ...r, settings: await this.getSettings() };
+    },
+    async mountStop(target) {
+      const r = await desmontarDisco(target);
+      return { ok: true, ...r, settings: await this.getSettings() };
+    },
+    setSyncPaused(paused) {
+      cfg.syncPaused = !!paused;
+      metaInfo.syncPaused = !!paused;
+      gravarConfig(cfg);
+      log(cfg.syncPaused ? 'Sincronização automática PAUSADA pelo utilizador.' : 'Sincronização automática RETOMADA.');
+      return { ok: true, syncPaused: cfg.syncPaused };
+    },
+
+    // ---- Cache ----
+    getCache() { return estatisticasCache(DIR, cfg.cache); },
+    async updateCacheSettings(body) {
+      const novo = normalizarConfigCache({ ...(cfg.cache || {}), ...(body || {}) });
+      const mudouVfs = (cfg.cache?.vfsMaxSize !== novo.vfsMaxSize) || (cfg.cache?.vfsMaxAge !== novo.vfsMaxAge);
+      cfg.cache = novo;
+      gravarConfig(cfg);
+      if (tg?.previas) {
+        tg.previas.limite = novo.previasMaxMb * 1024 * 1024;
+        if (tg.previas.total > tg.previas.limite) await tg.previas._enxugar().catch(() => {});
+      }
+      if (mudouVfs && (montagens.telegram || montagens.gdrive)) {
+        const ativos = [
+          montagens.telegram ? { k: 'telegram', pt: montagens.telegram.ponto } : null,
+          montagens.gdrive ? { k: 'gdrive', pt: montagens.gdrive.ponto } : null,
+        ].filter(Boolean);
+        await desmontarDisco('all');
+        await new Promise((r) => setTimeout(r, 400));
+        for (const a of ativos) {
+          await montarDisco(a.pt, a.k).catch(() => {});
+        }
+      }
+      return this.getCache();
+    },
+    async clearCache() {
+      return await limparTudoCache(DIR, tg?.previas || null, cfg.cache);
+    },
+
+    // ---- Telegram Auth ----
+    async saveCredentials({ apiId, apiHash, useDefault }) {
+      await limparAuthPendente();
+      if (tg) { try { await tg.disconnect(); } catch {} tg = null; }
+      ponte = null; metaInfo.account = '';
+      if (useDefault) { delete cfg.apiId; delete cfg.apiHash; cfg.chaveRemovida = true; }
+      else {
+        const idClean = String(apiId || '').trim(), hashClean = String(apiHash || '').trim();
+        if (!/^\d{4,15}$/.test(idClean)) throw Object.assign(new Error('API ID inválido (apenas dígitos).'), { code: 'EINVAL' });
+        if (!/^[a-f0-9]{32}$/i.test(hashClean)) throw Object.assign(new Error('API Hash inválido (32 caracteres hex).'), { code: 'EINVAL' });
+        cfg.apiId = idClean; cfg.apiHash = hashClean;
+        delete cfg.chaveRemovida;
+      }
+      cfg.session = '';
+      gravarConfig(cfg);
+      try { fs.rmSync(path.join(DIR, 'teledrive.json'), { force: true }); } catch {}
+      for (const id of [...extras.keys()]) await desmontarCanalExtra(id);
+      painel.clear();
+      reaplicarIndice();
+      await desmontarDisco('telegram');
+      return { ok: true, needLogin: true, settings: await this.getSettings() };
+    },
+    async qrStart() {
+      await limparAuthPendente();
+      const QRCode = require('qrcode');
+      const tgQr = novoStorage({ ...cfg, session: '' }, (m) => log('[Auth QR]', m));
+      await tgQr.connect();
+      const cancel = { cancelled: false };
+      authPending = { tg: tgQr, cancel, state: 'waiting', qrDataUrl: '', error: '' };
+      let firstQrResolve;
+      const firstQr = new Promise((r) => { firstQrResolve = r; });
+      tgQr.qrLogin(async (url) => {
+        try {
+          authPending.qrDataUrl = await QRCode.toDataURL(url, { width: 280, margin: 2 });
+          if (firstQrResolve) { firstQrResolve(); firstQrResolve = null; }
+        } catch {}
+      }, cancel).then(async (r) => {
+        if (r.needPassword) { authPending.state = 'need_password'; authPending.qrDataUrl = ''; }
+        else await concluirAuthTelegram(tgQr);
+      }).catch((e) => {
+        if (firstQrResolve) { firstQrResolve(); firstQrResolve = null; }
+        if (!cancel.cancelled) { authPending.state = 'error'; authPending.error = e.message || String(e); }
+      });
+      await Promise.race([firstQr, new Promise((r) => setTimeout(r, 8000))]);
+      return this.qrStatus();
+    },
+    qrStatus() { return { state: authPending.state, qrDataUrl: authPending.qrDataUrl, error: authPending.error }; },
+    async qrCancel() { await limparAuthPendente(); return { ok: true }; },
+    async phoneSend(phone) {
+      await limparAuthPendente();
+      const tgPh = novoStorage({ ...cfg, session: '' }, (m) => log('[Auth Tel]', m));
+      await tgPh.connect();
+      const sent = await tgPh.sendCode(normalizaTelefone(phone));
+      authPending = { tg: tgPh, cancel: null, state: 'phone_code', qrDataUrl: '', error: '' };
+      return { ok: true, viaApp: !!sent.viaApp };
+    },
+    async phoneCode(code) {
+      if (!authPending.tg) throw Object.assign(new Error('Peça primeiro o código pelo telefone.'), { code: 'EINVAL' });
+      const r = await authPending.tg.signIn(String(code || '').trim());
+      if (r.needPassword) { authPending.state = 'need_password'; return { ok: true, needPassword: true }; }
+      await concluirAuthTelegram(authPending.tg);
+      return { ok: true, needPassword: false, loggedIn: true };
+    },
+    async submit2FA(password) {
+      if (!authPending.tg) throw Object.assign(new Error('Nenhum login à espera de 2FA.'), { code: 'EINVAL' });
+      await authPending.tg.checkPassword(String(password || ''));
+      await concluirAuthTelegram(authPending.tg);
+      return { ok: true, loggedIn: true };
+    },
+    async logout() {
+      await limparAuthPendente();
+      if (tg) { try { await tg.logout(); } catch {} try { await tg.disconnect(); } catch {} tg = null; }
+      ponte = null; metaInfo.account = '';
+      cfg.session = ''; gravarConfig(cfg);
+      try { fs.rmSync(path.join(DIR, 'teledrive.json'), { force: true }); } catch {}
+      for (const id of [...extras.keys()]) await desmontarCanalExtra(id);
+      painel.clear();
+      reaplicarIndice();
+      await desmontarDisco('telegram');
+      return { ok: true, loggedIn: gdrive.estaConectado() };
+    },
+
+    // ---- Google Drive Auth ----
+    async gdriveSaveCredentials(body) {
+      const info = gdrive.guardarCredenciais(body || {});
+      return { ok: true, gdrive: info };
+    },
+    async gdriveAuthStart() {
+      const redirectUri = `http://127.0.0.1:${server.port}/_api/gdrive/oauth/callback`;
+      const url = gdrive.urlAutorizacao(redirectUri);
+      abrirJanelaApp(url);
+      return { ok: true, url, redirectUri };
+    },
+    async gdriveCallback(code, state) {
+      const redirectUri = `http://127.0.0.1:${server.port}/_api/gdrive/oauth/callback`;
+      const info = await gdrive.trocarCodigoPorTokens(code, state, redirectUri);
+      await gdrive.varreduraTotal();
+      reaplicarIndice();
+      if (autoMountAtivo('gdrive') && !montagens.gdrive) {
+        await montarDisco(undefined, 'gdrive').catch((e) => log('Montagem após login Google Drive falhou:', e.message));
+      }
+      return info;
+    },
+    async gdriveLogout() {
+      gdrive.desligar();
+      try { fs.rmSync(RCLONE_QUICK_CONF, { force: true }); } catch {}
+      reaplicarIndice();
+      await desmontarDisco('gdrive');
+      return { ok: true, settings: await this.getSettings() };
+    },
+
+    // ---- Google Drive: ligação rápida (só login no browser, via rclone authorize) ----
+    async gdriveAuthQuick() {
+      if (quickAuth.proc) return { started: true, state: 'waiting' };
+      const rclone = encontrarRclone();
+      if (!rclone) throw new Error('rclone não encontrado (vendor/rclone.exe).');
+      quickAuth = { proc: null, state: 'waiting', error: '', warning: '' };
+      // rclone abre o browser sozinho, faz o OAuth com o cliente público dele e
+      // imprime o token JSON no stdout quando o utilizador autoriza.
+      const cp = spawn(rclone, ['authorize', 'drive'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      quickAuth.proc = cp;
+      let out = '';
+      cp.stdout.on('data', (d) => { out += d.toString(); });
+      cp.on('exit', async (code) => {
+        quickAuth.proc = null;
+        const m = /\{\s*"access_token"[\s\S]*?\}/.exec(out);
+        if (code !== 0 || !m) {
+          quickAuth.state = 'error';
+          quickAuth.error = code === null ? 'Cancelado.' : 'Login cancelado ou falhou.';
+          return;
+        }
+        try {
+          const tok = JSON.parse(m[0]);
+          guardarTokenNoConfigRclone(tok);
+          gdrive.connectFromRcloneToken(tok);
+          gdrive.tokenRefresher = refreshViaRclone;
+          quickAuth.state = 'syncing';
+          try {
+            await gdrive.varreduraTotal();
+          } catch (syncErr) {
+            if (syncErr && syncErr.code === 'EQUOTA') {
+              // O login OAuth já foi concluído e o token está guardado; a sincronização será retomada em segundo plano.
+              quickAuth.warning = syncErr.message;
+              log('[GoogleDrive] Conta ligada, mas varredura inicial adiada por quota temporária do cliente rclone.');
+            } else {
+              throw syncErr;
+            }
+          }
+          reaplicarIndice();
+          if (autoMountAtivo('gdrive') && !montagens.gdrive) await montarDisco(undefined, 'gdrive').catch(() => {});
+          quickAuth.state = 'done';
+          log(`[GoogleDrive] Ligação rápida concluída: ${gdrive.auth.email || 'conta ligada'}.`);
+        } catch (e) {
+          quickAuth.state = 'error';
+          quickAuth.error = e.message || String(e);
+        }
+      });
+      // Segurança: se ninguém autorizar em 10 min, cancela
+      setTimeout(() => { if (quickAuth.proc) { try { quickAuth.proc.kill(); } catch {} } }, 10 * 60 * 1000).unref();
+      return { started: true, state: 'waiting' };
+    },
+    gdriveQuickStatus() {
+      return { state: quickAuth.state, error: quickAuth.error, warning: quickAuth.warning || '' };
+    },
+    gdriveQuickCancel() { return cancelarQuickAuth(); },
+  };
+
+  server = new DriveServer({
+    index,
+    storage: null,
+    ponte: null,
+    gdrive: null,
+    tmpDir,
+    token: /^[0-9a-f]{48}$/.test(tokenReinicio) ? tokenReinicio : crypto.randomBytes(24).toString('hex'),
+    log: (...m) => log(...m),
+    onActivity: () => {},
+    metaInfo,
+    ctrl,
+    onSync: async (body = {}) => {
+      const srcs = Array.isArray(body?.sources) && body.sources.length ? new Set(body.sources) : null;
+      if (!srcs || srcs.has('telegram')) {
+        if (!ponte && cfg.session) {
+          await ligarSessaoTelegram(tg || null).catch((e) => log('[Telegram] Falha ao religar:', e.message));
+        } else if (ponte) {
+          const r = await ponte.varreduraTotal();
+          if (r && !r.ok && r.motivo === 'canal não encontrado') {
+            const canal = await ponte.preparar({ criarSeAusente: true });
+            if (canal) await ponte.varreduraTotal();
+          }
+        }
+      }
+      if (gdrive.estaConectado() && (!srcs || srcs.has('gdrive'))) await gdrive.varreduraTotal();
+      reaplicarIndice();
+      return { ok: true };
+    },
+  });
+  server.aoMudarJanelas = aoMudarJanelas;
+  server.subServidor = (id) => { const q = painel.get(String(id)); return q ? q.srv : null; };
+  server.subServidoresLista = () => [...painel.entries()].map(([id, q]) => [id, q.srv]);
+  // Sincronizar pastas do PC com um disco (/_disco/<id>/... é um disco Telegram secundário do painel).
+  const sincronizacao = new Sincronizacao({
+    ficheiro: path.join(DIR, 'sincronizacao.json'),
+    log: (...m) => log(...m),
+    servidorDe: (caminho) => {
+      const m = /^\/_disco\/(-?[0-9]+)(\/.*)?$/.exec(String(caminho || ''));
+      if (!m) return { srv: server, caminho };
+      const q = painel.get(String(m[1]));
+      return q ? { srv: q.srv, caminho: m[2] || '/' } : null;
+    },
+  });
+  server.sincronizacao = sincronizacao;
+  sincronizacao.iniciarAgendamento();
+  // A sincronização aparece numa só linha na caixa do canto (cliente/12-sincronizacao.js), fora do panorama de envios.
+
+  if (cfg.session) {
+    try { await ligarSessaoTelegram(null, { arranque: true }); }
+    catch (e) { log('Sessão Telegram não ligou automaticamente:', e.message); }
+  }
+  if (gdrive.estaConectado()) {
+    // Aplica imediatamente a cache local (se existir) para NÃO bloquear o arranque da janela Web!
+    reaplicarIndice();
+  }
+
+  const porta = opts.porta || cfg.porta || 8388;
+  try {
+    await server.listen(porta);
+  } catch (e) {
+    if (e && e.code === 'EADDRINUSE') {
+      throw new Error(`A porta ${porta} já está em uso (provavelmente existe outra instância do ${TELDRA_NOME} em execução). Feche-a com Parar-Teldra ou use --porta XXXX.`);
+    }
+    throw e;
+  }
+  log(`${TELDRA_NOME} v${VERSAO} pronto em http://127.0.0.1:${server.port}/ (apenas 127.0.0.1).`);
+  atualizarServidorJson();
+
+  if (!opts.semMontar) {
+    // «--montar auto» (o que os lançadores passam) segue a memória/caixa de cada disco;
+    // só uma letra ou pasta explícita (--montar M:) força a montagem do Telegram.
+    const forcar = !!(opts.montar && opts.montar !== 'auto');
+    log(`Arranque: Telegram ${autoMountAtivo('telegram') || forcar ? 'monta' : 'fica desligado'}, Google Drive ${autoMountAtivo('gdrive') ? 'monta' : 'fica desligado'} (caixas das Definições).`);
+    if (ponte && (forcar || autoMountAtivo('telegram'))) {
+      try {
+        await montarDisco(opts.montar && opts.montar !== 'auto' ? opts.montar : undefined, 'telegram');
+      } catch (e) {
+        log('Montagem automática Telegram falhou (a janela Web continua operacional):', e.message);
+      }
+    }
+    if (gdrive.estaConectado() && autoMountAtivo('gdrive')) {
+      try {
+        await montarDisco(undefined, 'gdrive');
+      } catch (e) {
+        log('Montagem automática Google Drive falhou (a janela Web continua operacional):', e.message);
+      }
+    }
+    for (const [id, pt] of Object.entries(cfg.canaisMontados || {})) {
+      if (!ponte || id === idAtivo()) continue;
+      try { await montarCanalExtra(id, pt); }
+      catch (e) { log(`[Telegram] Montagem automática do disco ${id} falhou:`, e.message); }
+    }
+  }
+
+  // Documentos da Google (.gsheet, .gdoc, .gform…): o sistema passa a mostrá-los como «Google Sheets» e a
+  // abri-los no navegador (no Windows só se a app oficial da Google não tratar deles). Em segundo plano.
+  setTimeout(() => { require('./src/tipos-google').registarNoSistema({ appDir: __dirname, log }); }, 4000).unref();
+  bandeja = iniciarBandeja(__dirname, log, DIR);
+  if (bandeja) log('A pôr o ícone do Teldra na bandeja de notificações...');
+  else log('Sem ícone na bandeja neste sistema.');
+  log('Ao fechar o painel: ' + (cfg.aoFecharJanela === 'sair' ? 'sair do Teldra (escolhido nas Definições).' : 'fica na bandeja.'));
+
+  if (opts.abrirUi) {
+    abrirJanelaPainel(urlPainel(), DIR);
+    log('Janela do painel aberta.');
+  }
+
+  // Releitura completa do canal do Telegram em segundo plano (o arranque usou o índice guardado).
+  if (releituraTotalPendente && ponte) {
+    releituraTotalPendente = false;
+    const p = ponte;
+    (async () => {
+      try {
+        log('[Telegram] A reler o canal todo em segundo plano...');
+        const r = await p.varreduraTotalSombra();
+        if (ponte !== p) return;
+        if (r.ok) { reaplicarIndice(); log(`[Telegram] Canal relido: ${r.lidas} mensagem(ns).`); }
+        else if (r.motivo) log('[Telegram] Releitura do canal adiada:', r.motivo);
+      } catch (e) {
+        log('[Telegram] Falha ao reler o canal em segundo plano:', e.message);
+      }
+    })();
+  }
+
+  // Sincronização inicial do Google Drive em segundo plano (não bloqueia a abertura da janela!)
+  let gdSyncing = false;
+  if (gdrive.estaConectado()) {
+    gdSyncing = true;
+    (async () => {
+      try {
+        log('[GoogleDrive] A sincronizar em segundo plano...');
+        if (gdrive.cache.startPageToken) await gdrive.varreduraIncremental();
+        else await gdrive.varreduraTotal();
+        gdrive.lastError = '';
+        reaplicarIndice();
+        const rz = gdrive.resumo();
+        log(`[GoogleDrive] Ativo em "${gdrive.subRaiz}": ${rz.ficheiros} ficheiro(s), ${rz.pastas} pasta(s).`);
+      } catch (e) {
+        gdrive.lastError = e.message || String(e);
+        log('[GoogleDrive] Falha ao sincronizar no arranque:', e.message);
+      } finally {
+        gdSyncing = false;
+      }
+    })();
+  }
+
+  // Sincronização em tempo real: Google Drive changes.list a cada 15 s (60 s com cliente partilhado rclone); Telegram a cada 2 min.
+  let ticks15s = 0;
+  const timer = setInterval(async () => {
+    if (cfg.syncPaused) return;
+    ticks15s++;
+    const gdIntervalTicks = gdrive.auth.clientSource === 'rclone' ? 4 : 1; // 60s para rclone partilhado, 15s para credenciais próprias
+    if (gdrive.estaConectado() && !gdSyncing && ticks15s % gdIntervalTicks === 0) {
+      gdSyncing = true;
+      try {
+        const r = await gdrive.varreduraIncremental();
+        gdrive.lastError = '';
+        if (r.ok && r.mudancas > 0) {
+          reaplicarIndice();
+          log(`[GoogleDrive] Tempo real: +${r.mudancas} alteração(ões) sincronizada(s).`);
+        }
+      } catch (e) {
+        gdrive.lastError = e.message || String(e);
+      } finally {
+        gdSyncing = false;
+      }
+    }
+    if (ponte && !metaInfo.telegramACarregar && ticks15s % 8 === 0) { // 8 × 15s = 2 min (não durante a 1.ª leitura)
+      try {
+        const r = await ponte.varreduraIncremental();
+        if (r.ok && r.lidas > 0) {
+          reaplicarIndice();
+          log(`[Telegram] Novidades detetadas (+${r.lidas} msg); árvore atualizada.`);
+        } else if (r && !r.ok && r.motivo === 'canal não encontrado') {
+          reaplicarIndice();
+          log('[Telegram] Canal TeleDrive foi removido no Telegram; cache local limpa.');
+        }
+      } catch {}
+    }
+    if (ticks15s % 8 === 0) {
+      for (const x of extras.values()) {
+        try {
+          const r = await x.ponte.varreduraIncremental();
+          if (r && r.ok && r.lidas > 0) reaplicarExtra(x);
+        } catch {}
+      }
+      for (const [id, q] of painel) {
+        if (extras.has(id)) continue; // a montagem já sincroniza esta ponte
+        try {
+          const r = await q.ponte.varreduraIncremental();
+          if (r && r.ok && r.lidas > 0) reaplicarExtra(q);
+        } catch {}
+      }
+    }
+  }, 15 * 1000);
+
+  let saindo = false;
+  const desligar = async ({ manterJanela = false, codigo = 0 } = {}) => {
+    if (saindo) return;
+    saindo = true;
+    aSair = true;
+    clearInterval(timer);
+    clearTimeout(temporizadorJanela);
+    log(`A encerrar ${TELDRA_NOME}...`);
+    if (server.avisarJanelas) server.avisarJanelas(manterJanela ? 'reiniciar' : 'sair', {});
+    if (!manterJanela) await fecharJanelaPainel(DIR).catch(() => {});
+    if (bandeja) { try { bandeja.kill(); } catch {} }
+    await limparAuthPendente();
+    if (quickAuth.proc) { try { quickAuth.proc.kill(); } catch {} }
+    for (const id of [...extras.keys()]) await desmontarCanalExtra(id, { esquecer: false });
+    await desmontarDisco();
+    try { await server.close(); } catch {}
+    try { fs.rmSync(ARQ_SERVIDOR, { force: true }); } catch {}
+    try { if (tg) await tg.disconnect(); } catch {}
+    process.exit(codigo);
+  };
+  process.on('SIGINT', () => { log('Sinal SIGINT recebido (Ctrl+C ou consola)'); desligar({}); });
+  process.on('SIGTERM', () => { log('Sinal SIGTERM recebido'); desligar({}); });
+  if (process.platform === 'win32') {
+    process.on('SIGBREAK', () => { log('Sinal SIGBREAK recebido (Ctrl+Break)'); desligar({}); });
+    process.on('SIGHUP', () => { log('Sinal SIGHUP recebido: a consola do servidor fechou; o Teldra continua'); });
+  }
+}
+
+// ==================== MODO FAKE (TESTES OFFLINE — TELEGRAM + GOOGLE DRIVE) ====================
+async function iniciarFake(opts = {}) {
+  const fakeDir = path.join(DIR, 'fake-test');
+  fs.mkdirSync(fakeDir, { recursive: true });
+  const index = new IndexStore(path.join(fakeDir, 'indice-fake.json'));
+  const memMsgs = new Map();
+  let nextMsgId = 100;
+
+  const fakeStorage = {
+    async canalExiste() { return true; },
+    async uploadFile(localPath, displayName, caption) {
+      const id = nextMsgId++;
+      const buf = fs.readFileSync(localPath);
+      memMsgs.set(id, { buf, name: displayName, caption });
+      return { msgId: id, size: buf.length };
+    },
+    async uploadBuffer(buf, displayName, caption) {
+      const id = nextMsgId++;
+      memMsgs.set(id, { buf: Buffer.from(buf), name: displayName, caption });
+      return { msgId: id, size: buf.length };
+    },
+    async editCaption(msgId, caption) { const m = memMsgs.get(msgId); if (m) m.caption = caption; },
+    async downloadMessage(m) { this.contagem.descargas++; const rec = memMsgs.get(m.id); return rec ? rec.buf : Buffer.alloc(0); },
+    async deleteMessages(ids) { for (const id of ids) memMsgs.delete(id); },
+    // O falso conta os pedidos para os testes de desempenho (tests/desempenho.test.js) e respeita minId como o verdadeiro.
+    contagem: { varrerTotal: 0, varrerDesde: 0, porIds: 0, descargas: 0 },
+    async *varrerCanal(ref, minId) {
+      if (minId) this.contagem.varrerDesde++; else this.contagem.varrerTotal++;
+      for (const [id, rec] of memMsgs.entries()) {
+        if (id <= (minId || 0)) continue;
+        yield { msg: { id, message: rec.caption }, info: { name: rec.name, size: rec.buf.length } };
+      }
+    },
+    async mensagensPorIds(ids) {
+      this.contagem.porIds++;
+      return ids.filter((id) => memMsgs.has(id)).map((id) => ({ msg: { id, message: memMsgs.get(id).caption }, info: { name: memMsgs.get(id).name, size: memMsgs.get(id).buf.length } }));
+    },
+    async *readRange(part, start, end) {
+      const rec = memMsgs.get(part.msgId);
+      if (!rec) throw Object.assign(new Error('Not found'), { code: 'ENOENT' });
+      yield rec.buf.subarray(start, end + 1);
+    },
+  };
+
+  const ponte = new PonteTeleDrive({ storage: fakeStorage, dadosDir: fakeDir, tmpDir: path.join(fakeDir, 'tmp'), log: (m) => log('[FAKE-TD]', m) });
+  ponte.estado.canal = { type: 'channel', id: '999999', hash: '0', title: 'TeleDrive' };
+  const demoBuf = Buffer.from('Conteudo de teste raiz TeleDrive');
+  memMsgs.set(nextMsgId++, {
+    buf: demoBuf,
+    name: 'ola.txt',
+    caption: codificarManifesto({ id: 'demo-uuid-0001', name: 'ola.txt', folderPath: '', size: demoBuf.length }),
+  });
+  await ponte.varreduraTotal();
+
+  const gdrive = opts.gdrive || null;
+  if (gdrive && gdrive.estaConectado()) {
+    ponte.aplicar(index, '/Telegram');
+    gdrive.aplicar(index, '/GoogleDrive');
+  } else {
+    ponte.aplicar(index, '/');
+  }
+
+  const server = new DriveServer({
+    index,
+    storage: fakeStorage,
+    ponte,
+    gdrive,
+    tmpDir: path.join(fakeDir, 'tmp'),
+    token: opts.token || crypto.randomBytes(24).toString('hex'),
+    log: (m) => log(m),
+    metaInfo: { account: 'Teste Offline', mount: 'M:', mounts: { telegram: 'M:', gdrive: gdrive && gdrive.estaConectado() ? 'G:' : '' } },
+  });
+  await server.listen(opts.porta || 0);
+  log(`[FAKE] Servidor em http://127.0.0.1:${server.port}/`);
+  return { server, ponte, gdrive, index, memMsgs, fakeStorage };
+}
+
+// ==================== CLI ====================
+if (require.main === module) {
+  (async () => {
+    const argv = process.argv.slice(2);
+    const cmd = argv.find((a) => !a.startsWith('--')) || 'ajuda';
+    const argValor = (nome) => { const i = argv.indexOf(nome); return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : undefined; };
+    const opts = {
+      porta: argValor('--porta') ? Number(argValor('--porta')) : 8388,
+      montar: argv.includes('--sem-montar') ? null : (argValor('--montar') || (argv.includes('--montar') ? 'auto' : null)),
+      semMontar: argv.includes('--sem-montar'),
+      abrirUi: argv.includes('--abrir-ui'),
+    };
+    const cfg = lerConfig();
+    if (cmd === 'login' || cmd === 'serve') { try { migrarChaveParaDados(cfg); } catch (e) { log('Não foi possível migrar a chave da API:', e.message); } }
+
+    if (cmd === 'login') { await fazerLoginCli(cfg, argv.includes('--qr')); fecharLeitura(); }
+    else if (cmd === 'serve') {
+      if (argv.includes('--fake')) await iniciarFake(opts);
+      else await iniciarServidor(cfg, opts);
+    }
+    else if (cmd === 'status') {
+      console.log(`${TELDRA_NOME} v${VERSAO}`);
+      console.log('Telegram:', cfg.session ? 'sessão guardada' : 'não ligado');
+      const gd = new PonteGoogleDrive({ dadosDir: DIR });
+      console.log('Google Drive:', gd.estaConectado() ? `ligado (${gd.auth.email})` : 'não ligado');
+      console.log('Cache atual:', (estatisticasCache(DIR, cfg.cache).totalBytes / 1024 / 1024).toFixed(1), 'MB');
+      console.log('Arranque automático:', estadoArranqueAutomatico() ? 'Ligado' : 'Desligado');
+      try {
+        const s = JSON.parse(fs.readFileSync(ARQ_SERVIDOR, 'utf8'));
+        const mList = [
+          s.mounts?.telegram ? `Telegram=${s.mounts.telegram}` : '',
+          s.mounts?.gdrive ? `GoogleDrive=${s.mounts.gdrive}` : '',
+        ].filter(Boolean);
+        const mTxt = mList.length ? `, montado: ${mList.join(' | ')}` : (s.mount ? `, montado em ${s.mount}` : '');
+        console.log(`Servidor ativo: http://127.0.0.1:${s.port}/ (pid ${s.pid}${mTxt})`);
+      } catch { console.log('Servidor: parado'); }
+    }
+    else if (cmd === 'logout') {
+      cfg.session = ''; gravarConfig(cfg);
+      new PonteGoogleDrive({ dadosDir: DIR }).desligar();
+      console.log('Sessões encerradas.');
+    }
+    else {
+      console.log(`${TELDRA_NOME} v${VERSAO} — Cliente Multi-Nuvem (Google Drive + Telegram)
+Uso:
+  node server.js serve [--porta 8388] [--montar auto|M:|~/Teldra|--sem-montar] [--abrir-ui]
+  node server.js login [--qr]
+  node server.js status
+  node server.js logout`);
+    }
+  })().catch((e) => { console.error('Erro:', e.message || e); process.exitCode = 1; });
+}
+
+module.exports = { iniciarFake };
