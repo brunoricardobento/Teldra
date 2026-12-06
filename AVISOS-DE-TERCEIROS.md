@@ -15,6 +15,14 @@ O código do Teldra é MIT. Os instaladores trazem estes programas de terceiros,
 
 **FFmpeg (GPLv3):** o ffmpeg e o ffprobe são programas à parte, que o Teldra chama como processos externos; não estão ligados ao código do Teldra. São os binários dos builds BtbN, sem alterações. Ao abrigo da GPLv3, qualquer pessoa pode pedir o código-fonte correspondente aos binários incluídos através de uma issue neste repositório, durante pelo menos três anos depois da última versão que os inclua; o código está também nos endereços acima.
 
+## Xerife TeleDisco (origem do Teldra)
+
+O Teldra derivou do Xerife TeleDisco 0.9.2, de Xerife Tech, declarado sob a licença MIT (campo `license` do seu `package.json`). Partes de `src/telegram.js`, `src/index-store.js` e `src/chave-api.js` descendem desse código. O aviso de copyright está no [LICENSE](LICENSE), com o texto da licença MIT.
+
+## TeleDrive (formato compatível)
+
+O Teldra lê e escreve o formato de ficheiros e de encriptação da app TeleDrive (https://github.com/Mahmud0808/TeleDrive, Apache License 2.0). A parte compatível do Teldra foi escrita de raiz, em JavaScript.
+
 ## Pacotes npm (node_modules)
 
 O Teldra usa estes pacotes diretamente: `telegram` (MIT), `big-integer` (Unlicense), `jszip` (MIT ou GPLv3, usado sob MIT), `mammoth` (BSD-2-Clause), `qrcode` (MIT) e `xlsx` (Apache-2.0). As dependências deles usam licenças MIT, ISC, Apache-2.0, BSD-2/3-Clause, 0BSD, Zlib e BlueOak-1.0.0. Cada pacote traz o texto da sua licença na própria pasta dentro de `node_modules`.

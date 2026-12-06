@@ -45,6 +45,12 @@ Teldra is free and open source. If you find it useful and would like to help kee
 
 **[☕ ko-fi.com/teldra](https://ko-fi.com/teldra)** (card or PayPal, no account needed)
 
+## Origin and credits
+
+Teldra started as a fork of **Xerife TeleDisco** 0.9.2 by Xerife Tech ([t.me/xerifetech](https://t.me/xerifetech)), released under the MIT License. It has since been heavily modified and extended: Google Drive, multiple drives, encryption, panel, media player, folder sync, Windows and Linux installers, and a cache that no longer fills up the disk. Parts of the Telegram code still descend from the original.
+
+It also uses the **TeleDrive** app format ([github.com/Mahmud0808/TeleDrive](https://github.com/Mahmud0808/TeleDrive), Apache 2.0), reimplemented from scratch for compatibility, including encryption. Thanks to both projects.
+
 ## License
 
 Teldra is released under the [MIT License](LICENSE). The installers include third-party programs under their own licenses (Node.js, rclone, WinFsp and ffmpeg): see [AVISOS-DE-TERCEIROS.md](AVISOS-DE-TERCEIROS.md).
