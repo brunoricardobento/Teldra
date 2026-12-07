@@ -117,6 +117,8 @@ Name: "atalho"; Description: "{cm:TarefaAtalho}"; GroupDescription: "{cm:GrupoAt
 ; A janela própria (Electron) saiu a 05/12: tira-a das instalações antigas
 Type: filesandordirs; Name: "{app}\vendor\electron"
 Type: filesandordirs; Name: "{app}\electron"
+; O abridor antigo dos atalhos do Google Drive (o Defender bloqueava-o) saiu a 07/12
+Type: files; Name: "{app}\scripts\tipos-google\abrir-google.js"
 ; Se um componente deixar de ser escolhido numa reinstalação, sai
 #ifndef SemDeps
 Type: filesandordirs; Name: "{app}\vendor\ffmpeg"; Components: not ffmpeg

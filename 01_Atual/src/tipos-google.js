@@ -90,7 +90,7 @@ async function abridorValido(progId, raizes) {
 /** Regista (ou retira) os tipos no Windows. Devolve um resumo para o registo. */
 async function registarWindows({ appDir, log = () => {} }) {
   const pasta = path.join(appDir, 'scripts', 'tipos-google');
-  const abridor = path.join(pasta, 'abrir-google.js');
+  const abridor = path.join(pasta, 'abrir-documento-google.js');
   const wscript = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe');
   const comando = `"${wscript}" //nologo "${abridor}" "%1"`;
   const HKCU = 'HKCU\\Software\\Classes';
