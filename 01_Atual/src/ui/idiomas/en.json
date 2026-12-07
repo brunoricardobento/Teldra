@@ -1654,5 +1654,6 @@
  "🟢 Google Drive montado em": "🟢 Google Drive mounted on",
  "🟢 Ligar Google Drive": "🟢 Connect Google Drive",
  "🟢 Telegram montado em": "🟢 Telegram mounted on",
- "🧹 Limpar Cache Agora": "🧹 Clear Cache Now"
+ "🧹 Limpar Cache Agora": "🧹 Clear Cache Now",
+ "{} ficou preso de uma sessão anterior e não foi possível desmontá-lo. Corra no terminal: fusermount -uz \"{}\"": "{} was left stuck by a previous session and could not be unmounted. Run in a terminal: fusermount -uz \"{}\""
 }

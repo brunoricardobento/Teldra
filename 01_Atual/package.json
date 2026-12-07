@@ -16,7 +16,7 @@
     "docs:sync": "node scripts/sync-readme.js",
     "pack:win": "node ../03_Instaladores/Portatil/fazer-portatil.js --windows --vazio",
     "pack:linux": "node ../03_Instaladores/Portatil/fazer-portatil.js --linux --vazio",
-    "test": "node tests/td1-codec.test.js && node tests/cifra.test.js && node tests/canais.test.js && node tests/painel-discos.test.js && node tests/gdrive-retry.test.js && node tests/dual-mounts-and-merged-ui.test.js && node tests/media-and-editor.test.js && node tests/sincronizacao.test.js && node tests/desempenho.test.js && node tests/idioma.test.js && node tests/capas-audio.test.js && node tests/miniaturas.test.js"
+    "test": "node tests/td1-codec.test.js && node tests/cifra.test.js && node tests/canais.test.js && node tests/painel-discos.test.js && node tests/gdrive-retry.test.js && node tests/dual-mounts-and-merged-ui.test.js && node tests/media-and-editor.test.js && node tests/sincronizacao.test.js && node tests/desempenho.test.js && node tests/idioma.test.js && node tests/capas-audio.test.js && node tests/miniaturas.test.js && node tests/ponto-morto.test.js"
   },
   "dependencies": {
     "big-integer": "^1.6.52",
