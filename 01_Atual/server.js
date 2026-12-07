@@ -211,6 +211,7 @@ async function fazerLoginCli(cfg, usarQr) {
 async function iniciarServidor(cfg, opts) {
   // Fotogramas dos vídeos nas Miniaturas: só com ffmpeg; guardados para sempre em dados/miniaturas
   miniaturas.configurarVideo({ ligado: cfg.miniaturasVideo !== false, dir: path.join(DIR, 'miniaturas'), ffmpeg: () => encontrarFerramentaMedia('ffmpeg') });
+  require('./src/fila-miniaturas').configurar({ dir: path.join(DIR, 'miniaturas'), maxBytes: 300 * 1024 * 1024 });
   // Reinício pedido pelo painel: espera que a instância anterior largue a porta e os discos.
   const pidAnterior = Number(process.env.TELDRA_ESPERAR_PID || 0);
   delete process.env.TELDRA_ESPERAR_PID;

@@ -256,9 +256,9 @@ function renderIcones(el) {
       + '<input type="checkbox" class="chk" ' + (sel ? 'checked' : '') + ' onclick="event.stopPropagation();toggleSelect(' + idx + ',event)">'
       + (it.fav ? '<span class="icone-estrela">★</span>' : '')
       + '<div class="icone-img">' + (temMiniatura(it) && it.category === 'video'
-        ? '<span>' + fileEmoji('video') + '</span><img class="icone-mini video sobre" loading="lazy" alt="" src="' + esc(urlMiniatura(it)) + '" onload="this.classList.add(\'ok\')" onerror="this.remove()">'
+        ? '<span>' + fileEmoji('video') + '</span><img class="icone-mini video sobre" alt="" data-mini="' + esc(urlMiniatura(it)) + '" onload="this.classList.add(\'ok\')" onerror="this.remove()">'
         : temMiniatura(it)
-        ? '<img class="icone-mini ' + it.category + '" loading="lazy" alt="" src="' + esc(urlMiniatura(it)) + '" onerror="this.outerHTML=\'' + fileEmoji(it.category) + '\'">'
+        ? '<img class="icone-mini ' + it.category + '" alt="" data-mini="' + esc(urlMiniatura(it)) + '" onerror="this.outerHTML=\'' + fileEmoji(it.category) + '\'">'
         : fileEmoji(it.category)) + '</div>'
       + '<div class="icone-nome" translate="no">' + esc(it.name) + '</div></div>';
   }).join('') + '</div>';

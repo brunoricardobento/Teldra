@@ -659,6 +659,36 @@ class PonteGoogleDrive {
     }
   }
 
+  /**
+   * Miniatura feita pela própria Google (imagens, vídeos, PDF, Office…): { mime, dados } ou null se não houver.
+   * Um pedido à API (thumbnailLink) e a imagem pequena, sem descarregar o ficheiro e sem novas tentativas:
+   * com limite de pedidos lança code EQUOTA (quem chama faz pausa). `signal` cancela.
+   */
+  async miniatura(gdId, { signal, tamanho = 320 } = {}) {
+    const { resp, text, json } = await this._fetchComRetry(
+      `${API_BASE}/files/${encodeURIComponent(gdId)}?fields=hasThumbnail,thumbnailLink&supportsAllDrives=true`,
+      { signal }, { maxRetries: 0, auth: true });
+    if (!resp.ok) {
+      const e = this._erroApi(resp.status, json, text);
+      if (this._ehErroQuotaOuTransitorio(resp.status, json, text) && (resp.status === 429 || resp.status === 403)) e.code = 'EQUOTA';
+      throw e;
+    }
+    const meta = await resp.json();
+    if (!meta || !meta.thumbnailLink) return null;
+    const link = /=s\d+$/.test(meta.thumbnailLink) ? meta.thumbnailLink.replace(/=s\d+$/, `=s${tamanho}`) : meta.thumbnailLink;
+    // Ficheiros privados: a imagem pede o token; se a Google a recusar com ele, tenta sem.
+    for (const auth of [true, false]) {
+      const r = await this._fetchComRetry(link, { signal }, { maxRetries: 0, auth });
+      if (r.resp.ok) {
+        const dados = Buffer.from(await r.resp.arrayBuffer());
+        if (dados.length < 64) return null;
+        return { mime: (r.resp.headers.get('content-type') || 'image/jpeg').split(';')[0], dados };
+      }
+      if (r.resp.status === 429) throw Object.assign(new Error('Google Drive: limite de pedidos nas miniaturas'), { code: 'EQUOTA' });
+    }
+    return null;
+  }
+
   /** Semáforo das leituras: espera por vez e devolve a função que a liberta. */
   _vezDeLer() {
     const LIMITE = 8;

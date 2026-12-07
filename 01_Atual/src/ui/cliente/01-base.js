@@ -244,10 +244,19 @@ function rotaDisco(url, opts) {
   opts.body = JSON.stringify(corpo);
   return prefixoDisco(alvo) + url;
 }
+/** Pedidos do painel a decorrer (as miniaturas esperam por eles; ver 14-miniaturas.js). */
+const apiPendentes = new Map();
+let apiSeq = 0;
 async function api(url, opts = {}) {
   url = rotaDisco(url, opts);
-  const r = await fetch(url, opts);
-  const txt = await r.text();
+  const fundo = /\/_api\/(transferencias|status)\b/.test(url);
+  const id = ++apiSeq;
+  if (!fundo) apiPendentes.set(id, Date.now());
+  let r, txt;
+  try {
+    r = await fetch(url, opts);
+    txt = await r.text();
+  } finally { apiPendentes.delete(id); }
   let data = null;
   try { data = JSON.parse(txt); } catch { data = { error: txt }; }
   if (!r.ok) {

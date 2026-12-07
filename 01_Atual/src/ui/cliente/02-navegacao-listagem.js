@@ -255,6 +255,7 @@ function toggleSortDir() {
 }
 
 async function loadList() {
+  miniaturasLargar(); // mudou de pasta, página ou filtro: as miniaturas que faltavam deixam de interessar
   try {
     const eff = effectiveSources();
     const qs = new URLSearchParams({
@@ -436,17 +437,21 @@ function origemBadgeHtml(it) {
   return '<span class="badge tg" title="Telegram">✈️ Telegram</span>';
 }
 
-/** Miniaturas (servidor: /_api/miniatura). Imagens, documentos e capas de música; o navegador só as pede quando aparecem. */
+/** Miniaturas (servidor: /_api/miniatura). Imagens, documentos e capas de música; só as visíveis, em baixa prioridade (14-miniaturas.js). */
 function temMiniatura(it) {
   if (!it || it.type !== 'file' || !(it.size > 0)) return false;
-  if (it.category === 'video') return !!(state.status && state.status.miniVideo) && !/\.(rmvb|rm)$/i.test(it.name || ''); // só com ffmpeg e a opção ligada
+  if (it.category === 'video') {
+    if (/\.(rmvb|rm)$/i.test(it.name || '')) return false;
+    if (it.inGoogleDrive) return true; // a Google já tem a miniatura (não precisa de ffmpeg)
+    return !!(state.status && state.status.miniVideo); // Telegram: só com ffmpeg e a opção ligada
+  }
   return it.category === 'image' || it.category === 'doc' || it.category === 'audio';
 }
 /** Pré-visualização do cartão. Vídeo: o ícone fica até o fotograma chegar (pode demorar, é feito em segundo plano). */
 function htmlPreviaCartao(it) {
   if (!temMiniatura(it)) return '';
-  if (it.category === 'video') return '<div class="card-prev video"><span class="prev-ico">' + fileEmoji('video') + '</span><img class="sobre" loading="lazy" alt="" src="' + esc(urlMiniatura(it)) + '" onload="this.classList.add(\'ok\')" onerror="this.remove()"></div>';
-  return '<div class="card-prev ' + it.category + '"><img loading="lazy" alt="" src="' + esc(urlMiniatura(it)) + '" onerror="this.parentNode.remove()"></div>';
+  if (it.category === 'video') return '<div class="card-prev video"><span class="prev-ico">' + fileEmoji('video') + '</span><img class="sobre" alt="" data-mini="' + esc(urlMiniatura(it)) + '" onload="this.classList.add(\'ok\')" onerror="this.remove()"></div>';
+  return '<div class="card-prev ' + it.category + '"><img alt="" data-mini="' + esc(urlMiniatura(it)) + '" onerror="this.parentNode.remove()"></div>';
 }
 function urlMiniatura(it) { return '/_api/miniatura?path=' + encodeURIComponent(it.path) + '&v=' + (it.size || 0) + '-' + (it.mtime || ''); }
 
