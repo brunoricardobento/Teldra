@@ -271,7 +271,7 @@
       + (t.atual && t.estado === 'a-correr' ? '<div class="cifra-sub">Agora: ' + esc(t.atual) + '</div>' : '')
       + (t.mensagem ? '<div class="cifra-sub">' + esc(t.mensagem) + '</div>' : '');
     if (t.listaErros && t.listaErros.length) {
-      h += '<details class="cifra-sub"><summary>Ver erros</summary>' + t.listaErros.map(function (e) { return '<div>' + esc(e.nome) + ': ' + esc(e.erro) + '</div>'; }).join('') + '</details>';
+      h += '<details class="cifra-sub"><summary>Ver erros</summary>' + t.listaErros.map(function (e) { return '<div><span translate="no">' + esc(e.nome) + '</span>: ' + esc(e.erro) + '</div>'; }).join('') + '</details>';
     }
     h += '<div style="display:flex;gap:6px;margin-top:6px">';
     if (t.estado === 'a-correr') h += '<button class="btn sm" data-cifra="t-pausar">Pausar</button>';

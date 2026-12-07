@@ -14,10 +14,22 @@
 - **Telegram (formato TeleDrive):** subpastas, ficheiros acima de 2 GB em fatias, Favoritos, Reciclagem de 30 dias, vários discos (um por canal) e proteção contra os limites do Telegram (FloodWait).
 - **Encriptação compatível com o TeleDrive:** a mesma frase de recuperação abre os ficheiros no telemóvel e no PC. Chave opcional própria por disco.
 - **Google Drive em tempo real:** alterações feitas no navegador ou no telemóvel aparecem em segundos; documentos da Google aparecem como atalhos.
-- **Painel:** vistas Detalhes, Miniaturas e Ícones, arrastar e largar (também entre o Telegram e o Drive), leitor de vídeo e música com legendas, editor de documentos, abrir no VLC.
+- **Painel:** vistas Detalhes, Miniaturas e Ícones, com miniaturas de fotografias, fotogramas de vídeos, capas de música e pré-visualização de documentos. Arrastar e largar (também entre o Telegram e o Drive), seleção por área, leitor de vídeo e música com legendas, editor de documentos, abrir no VLC.
+- **Português e inglês:** a interface muda de língua nas Definições.
 - **Sincronizar pastas** do PC com um disco do Teldra (Espelho ou Atualizar), com comparação antes de enviar.
 
 O guia completo está em [01_Atual/GUIA-DE-USO.md](01_Atual/GUIA-DE-USO.md).
+
+## Capturas
+
+| | |
+|---|---|
+| ![Fotografias em miniaturas](docs/screenshots/01-miniaturas-imagens.png)<br><sub>Fotografias em miniaturas, direto do Telegram</sub> | ![Vídeos](docs/screenshots/02-videos.png)<br><sub>Vídeos com fotogramas como miniatura</sub> |
+| ![Leitor de vídeo](docs/screenshots/03-leitor-video-legendas.png)<br><sub>Leitor de vídeo com legendas .srt e menu de estilo</sub> | ![Leitor de música](docs/screenshots/05-leitor-musica.png)<br><sub>Leitor de música com capa, artista e lista</sub> |
+| ![Documentos](docs/screenshots/06-documentos.png)<br><sub>Documentos com pré-visualização do texto</sub> | ![Encriptação](docs/screenshots/08-encriptacao-duas-chaves.png)<br><sub>Chave TeleDrive partilhada e Chave Teldra por disco</sub> |
+| ![Músicas](docs/screenshots/04-musica.png)<br><sub>Músicas com capas</sub> | ![Menu do clique direito](docs/screenshots/09-menu-contexto.png)<br><sub>Menu do clique direito</sub> |
+
+<sub>Conteúdo de exemplo: filmes abertos da Blender Foundation (CC BY 3.0), música de Kevin MacLeod (incompetech.com, CC BY 3.0) e Musopen (domínio público), fotografias CC0 da Wikimedia Commons.</sub>
 
 ## Instalar
 
@@ -30,6 +42,8 @@ Descarrega a última versão em **[Releases](../../releases)**.
   ```
   O segundo pacote é opcional (legendas embutidas, miniaturas de vídeo e conversão).
 
+> **Aviso do Windows (SmartScreen):** o instalador ainda não tem assinatura digital, que é paga. Por isso o Windows pode mostrar «O Windows protegeu o computador». Carrega em **Mais informações** e depois em **Executar mesmo assim**. O código está todo aqui, e cada release diz como foi construída.
+
 Também podes correr a partir do código: instala o Node.js 18 ou mais recente, entra em `01_Atual`, corre `npm install` e depois `Iniciar-Teldra-Windows.bat` ou `./Instalar-Linux.sh`.
 
 ## Primeiro arranque: as tuas credenciais
@@ -40,6 +54,22 @@ O Teldra **não traz credenciais de ninguém**. Cada pessoa usa as suas:
 - **Google Drive:** o botão «Entrar com a conta Google» funciona logo, mas usa o acesso partilhado do rclone, que a Google vai limitar a partir de 1 de abril de 2027. Recomendamos criar a tua própria credencial OAuth: o separador **Definições → Google Drive** tem o passo a passo.
 
 Os dados (sessão, tokens, chaves de encriptação, definições) ficam em `%LOCALAPPDATA%\Teldra` no Windows e em `~/.local/share/teldra` no Linux. Nada é enviado para outro lado além do Telegram e da Google.
+
+## Teldra e Xerife TeleDisco
+
+O Teldra nasceu do Xerife TeleDisco (ver [Origem e créditos](#origem-e-créditos)). O que mudou:
+
+| | Xerife TeleDisco 0.9.2 | Teldra |
+|---|---|---|
+| Sistemas | Windows | Windows e Linux |
+| Pastas | Cada pasta é uma conversa do Telegram | Subpastas a sério, no formato do TeleDrive (abrem no telemóvel) |
+| Cache do disco | Até 10 GB, guardada 7 dias | 1 GB e 5 minutos por omissão, com limpeza automática e botão para limpar |
+| Apagar | Pelo disco, muito lento | Vai para a Reciclagem do Teldra (30 dias), pelo disco ou pelo painel |
+| Google Drive | Não | Sim, em tempo real, também como disco |
+| Encriptação | Não | Compatível com a do TeleDrive, com chave opcional por disco |
+| Leitor e painel | Miniaturas só no Explorador do Windows; sem leitor | Painel próprio com miniaturas, leitor de vídeo com legendas e de música com capas |
+| Sincronizar pastas | Não | Sim (Espelho ou Atualizar), com comparação antes |
+| Língua | Português do Brasil | Português de Portugal e inglês |
 
 ## Apoiar o projeto
 

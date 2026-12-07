@@ -202,7 +202,8 @@
 
 <div class="vid-mini-dock" id="videoMiniDock"></div>
 <div class="miniplayer" id="miniPlayer">
-  <div class="mini-title" id="mpTitle">—</div>
+  <div class="mini-cover" id="mpCover" style="display:none"><div class="audio-disc">🎵</div></div>
+  <div class="mini-title" id="mpTitle" translate="no">—</div>
   <div class="p-btns">
     <button class="p-btn" onclick="playerPrev()" title="Anterior">⏮</button>
     <button class="p-btn play" id="mpPlayBtn" onclick="playerTogglePlay()">▶</button>
@@ -335,6 +336,17 @@
           <div style="font-size:12px;color:var(--muted)" id="autoStartHint">Quando ligado, os discos virtuais configurados ficam prontos mal ligas o PC.</div>
         </div>
 
+        <div class="set-card" id="cardIdioma">
+          <b translate="no">Idioma · Language</b>
+          <label style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px" translate="no">
+            <select id="selIdioma" onchange="mudarIdioma(this.value)">
+              <option value="auto">Automático · Automatic</option>
+              <option value="pt">Português</option>
+              <option value="en">English</option>
+            </select>
+          </label>
+        </div>
+
         <div class="set-card" id="cardAoFechar">
           <b>Ao fechar o painel (✕ ou Esc)</b>
           <label class="switch"><input type="radio" name="aoFecharJanela" id="radFecharBandeja" value="bandeja" onchange="guardarAoFechar(this.value)"><span>Minimizar para a bandeja de notificações (o {{APP_NOME}} continua a funcionar)</span></label>
@@ -429,6 +441,7 @@
               <option value="4096">4 GB</option>
             </select>
           </div>
+          <label class="switch"><input type="checkbox" id="chkMiniVideo" onchange="guardarMiniVideo(this.checked)"><span>Mostrar fotogramas dos vídeos nas Miniaturas (precisa do ffmpeg; feitos em segundo plano e guardados)</span></label>
           <div><button class="btn primary sm" onclick="saveCacheLimits()">Guardar Limites de Cache</button></div>
         </div>
       </div>

@@ -2,7 +2,7 @@
 
 Teldra — monta a tua conta Google Drive. Lê, escreve, edita e faz streaming. Multiplataforma; compatível com o formato TeleDrive.
 
-## Destaques (v3.7.0)
+## Destaques (v3.8.0)
 - **Google Drive nativo (API v3 + `changes.list`)**: sincronização delta em tempo real sem `bisync` nem versões duplicadas, ligação rápida no browser (OAuth público do rclone ou credenciais próprias), upload resumível em 8 MiB, streaming Range, exportação de Google Docs e Reciclagem/Estrelas nativos.
 - **Telegram (compatível com o formato TeleDrive `td1:`)**: subpastas aninhadas, vídeos > 2 GB em fatias de 512 MiB, proteção anti-FloodWait e partilha de contas existentes sem alterar os identificadores no disco.
 - **Modo adaptativo**: só Telegram → raiz `/`; só Google Drive → raiz `/`; ambos → `/Telegram` + `/GoogleDrive` com transferência direta entre nuvens.

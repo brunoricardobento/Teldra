@@ -82,19 +82,25 @@ function Abrir-Painel {
   Api '/_api/janela/abrir' | Out-Null
 }
 
+# Idioma: o servidor passa TELDRA_IDIOMA (pt ou en); sem ele segue o idioma do Windows.
+$idi = $env:TELDRA_IDIOMA
+if (-not $idi) { try { $idi = if ((Get-UICulture).Name -like 'pt*') { 'pt' } else { 'en' } } catch { $idi = 'pt' } }
+$EN = ($idi -eq 'en')
+function Txt([string]$pt, [string]$en) { if ($EN) { $en } else { $pt } }
+
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-$itAbrir = $menu.Items.Add('Abrir painel')
+$itAbrir = $menu.Items.Add((Txt 'Abrir painel' 'Open panel'))
 $itAbrir.Font = New-Object System.Drawing.Font $itAbrir.Font, ([System.Drawing.FontStyle]::Bold)
-$itFechar = $menu.Items.Add('Fechar painel')
+$itFechar = $menu.Items.Add((Txt 'Fechar painel' 'Close panel'))
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
-$itReiniciar = $menu.Items.Add('Reiniciar o Teldra')
-$itSair = $menu.Items.Add('Sair do Teldra')
-$itSair.ToolTipText = 'Desmonta os discos virtuais, fecha o painel e desliga o servidor'
+$itReiniciar = $menu.Items.Add((Txt 'Reiniciar o Teldra' 'Restart Teldra'))
+$itSair = $menu.Items.Add((Txt 'Sair do Teldra' 'Quit Teldra'))
+$itSair.ToolTipText = (Txt 'Desmonta os discos virtuais, fecha o painel e desliga o servidor' 'Unmounts the virtual disks, closes the panel and shuts down the server')
 
 $itAbrir.add_Click({ Abrir-Painel })
 $itFechar.add_Click({ Api '/_api/janela/fechar' | Out-Null })
-$itReiniciar.add_Click({ $icone.Text = 'Teldra (a reiniciar...)'; Api '/_api/servidor/reiniciar' | Out-Null })
-$itSair.add_Click({ $icone.Text = 'Teldra (a sair...)'; Api '/_api/servidor/sair' | Out-Null })
+$itReiniciar.add_Click({ $icone.Text = (Txt 'Teldra (a reiniciar...)' 'Teldra (restarting...)'); Api '/_api/servidor/reiniciar' | Out-Null })
+$itSair.add_Click({ $icone.Text = (Txt 'Teldra (a sair...)' 'Teldra (quitting...)'); Api '/_api/servidor/sair' | Out-Null })
 $menu.add_Opening({
   $e = Api '/_api/janela/estado' 'GET'
   $itFechar.Enabled = [bool]($e -and $e.abertas -gt 0)
@@ -120,7 +126,7 @@ $vigia.add_Tick({
     $ficaAqui = (-not $e.aSair) -and ($e.ficaNaBandeja -ne $false)
     if ($script:tinhaJanela -and -not $aberta -and -not $script:avisado -and $ficaAqui) {
       $script:avisado = $true
-      $icone.ShowBalloonTip(4000, 'Teldra', ('O Teldra continua a funcionar aqui. Clique com o bot' + $a + 'o direito para sair ou voltar a abrir o painel.'), [System.Windows.Forms.ToolTipIcon]::Info)
+      $icone.ShowBalloonTip(4000, 'Teldra', (Txt ('O Teldra continua a funcionar aqui. Clique com o bot' + $a + 'o direito para sair ou voltar a abrir o painel.') 'Teldra keeps running here. Right-click to quit or to open the panel again.'), [System.Windows.Forms.ToolTipIcon]::Info)
     }
     $script:tinhaJanela = $aberta
   }

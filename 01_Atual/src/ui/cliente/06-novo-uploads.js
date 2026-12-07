@@ -24,12 +24,35 @@ function pickUpload() { const fp = document.getElementById('filePicker'); fp.val
 function pickFolderUpload() { const fp = document.getElementById('folderPicker'); fp.value = ''; fp.click(); }
 function handlePickedFiles(files) { if (files && files.length) uploadQueue([...files]); }
 function handlePickedFolder(files) { if (files && files.length) uploadQueue([...files], true); }
+// Para onde vai um envio. Numa pasta normal é a própria pasta. Nas vistas de filtro (Vídeos,
+// Documentos…) e na pesquisa, que não são pastas, vai para a pasta de onde se veio (ou a raiz):
+// pede-se a listagem dessa pasta sem filtro para saber em que disco se escreve.
+async function destinoDoEnvio() {
+  const deTarget = (tgt, caminho) => ({
+    baseDir: tgt ? (tgt.basePath === '/' ? '' : tgt.basePath) : (caminho === '/' ? '' : caminho),
+    label: (tgt && tgt.label) || 'Drive',
+  });
+  if (state.writable && !state.isTrash) return deTarget(resolveWriteTarget(), state.path);
+  if (state.isTrash) return null;
+  const caminho = (!state.isSpecial && state.path && state.path.charAt(0) === '/' && state.path.indexOf('/_') !== 0) ? state.path : '/';
+  try {
+    const eff = effectiveSources();
+    const qs = new URLSearchParams({ path: caminho, type: 'all', sources: eff.join(',') || 'telegram,gdrive' });
+    const d = await api('/_api/list?' + qs.toString());
+    if (!d || !d.writable) return null;
+    const alvos = d.writeTargets || [];
+    const tgt = alvos.find(t => t.kind === state.uploadTarget) || alvos[0] || null;
+    return Object.assign(deTarget(tgt, d.path || caminho), { foraDaVista: true, nome: d.path || caminho });
+  } catch (e) { return null; }
+}
 // fileList: File[] ou, vindo de pastas arrastadas, [{ file, rel }]. pastasVazias: caminhos relativos a criar.
 async function uploadQueue(fileList, preserveRel = false, pastasVazias = []) {
-  if (!state.writable || !state.loggedIn) { toast('Inicie sessão e abra uma pasta para enviar.'); return; }
-  const tgt = resolveWriteTarget();
-  const baseDir = tgt ? (tgt.basePath === '/' ? '' : tgt.basePath) : (state.path === '/' ? '' : state.path);
-  const tgtLabel = tgt?.label || 'Drive';
+  if (!state.loggedIn) { toast('Inicie sessão e abra uma pasta para enviar.'); return; }
+  const destino = await destinoDoEnvio();
+  if (!destino) { toast('Esta vista não é uma pasta. Abra uma pasta para enviar.', 5000); return; }
+  const baseDir = destino.baseDir;
+  const tgtLabel = destino.label;
+  if (destino.foraDaVista) toast('As vistas de filtro e pesquisa não são pastas: a enviar para «' + (destino.nome || '/') + '».', 5000);
   const itens = fileList.map(x => {
     if (x && x.file) return { file: x.file, rel: String(x.rel || x.file.name).replace(/^\/+/, '') };
     return { file: x, rel: String(preserveRel && x.webkitRelativePath ? x.webkitRelativePath : x.name).replace(/^\/+/, '') };
@@ -210,7 +233,7 @@ function renderMoveTree() {
         const rel = rootPath === '/' ? f.path : f.path.slice(rootPath.length);
         const depth = Math.max(1, rel.split('/').filter(Boolean).length);
         htmlParts.push(
-          '<div class="move-opt ' + (state.moveDest === f.path ? 'picked' : '') + '" style="padding-left:' + (16 + depth * 14) + 'px" data-dest="' + esc(f.path) + '" onclick="pickMoveDest(this.dataset.dest)"><span>📁</span><span>' + esc(f.name) + '</span></div>'
+          '<div class="move-opt ' + (state.moveDest === f.path ? 'picked' : '') + '" style="padding-left:' + (16 + depth * 14) + 'px" data-dest="' + esc(f.path) + '" onclick="pickMoveDest(this.dataset.dest)"><span>📁</span><span translate="no">' + esc(f.name) + '</span></div>'
         );
       }
     }
@@ -294,7 +317,7 @@ function openDelete(idxs) {
   const canTrash = targets.every(t => !t.avulso);
   if (targets.length === 1) {
     const it = targets[0];
-    document.getElementById('delText').innerHTML = 'Tem a certeza que pretende apagar <b>' + esc(it.name) + '</b>'
+    document.getElementById('delText').innerHTML = 'Tem a certeza que pretende apagar <b translate="no">' + esc(it.name) + '</b>'
       + (it.type === 'file' ? (' (' + fmtBytes(it.size) + (it.partCount > 1 ? (', ' + it.partCount + ' partes no Telegram') : '') + ')') : (it.merged ? ' (pasta fundida nas 2 nuvens — Telegram e Google Drive)' : ' (pasta e todo o seu conteúdo)'))
       + '?' + (canTrash ? '<br><small style="color:var(--muted)">"Mover p/ Lixo" mantém recuperável durante 30 dias em <b>🗑️ Lixo</b>.</small>' : '');
   } else {

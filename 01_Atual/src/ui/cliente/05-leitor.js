@@ -115,7 +115,7 @@ function renderPlayerModal() {
       + '<button class="vid-ov-btn" onclick="playerPiP()" title="Picture-in-Picture (liberta o painel)">⧉ PiP</button>'
       + '<button class="vid-ov-btn" onclick="playerFullscreen()" title="Ecrã inteiro (F / duplo clique)">⛶</button>'
       + '</div></div></div></div>'
-    : '<div class="player-stage"><div class="audio-art"><div class="audio-disc">🎵</div><div style="font-size:17px;font-weight:600" id="audName">' + esc(it.name) + '</div><div style="font-size:12px;color:var(--muted)" id="audMeta">' + fmtBytes(it.size) + ' · Faixa ' + (player.index + 1) + ' de ' + player.playlist.length + '</div></div></div>';
+    : '<div class="player-stage"><div class="audio-art"><div class="audio-cover" id="audCover"><div class="audio-disc">🎵</div></div><div style="font-size:17px;font-weight:600" id="audName" translate="no">' + esc(it.name) + '</div><div class="aud-artist" id="audArtist" translate="no"></div><div style="font-size:12px;color:var(--muted)" id="audMeta">' + fmtBytes(it.size) + ' · Faixa ' + (player.index + 1) + ' de ' + player.playlist.length + '</div></div></div>';
 
   const controlsHtml = '<div class="p-controls">'
     + '<div class="p-seek"><span id="pCur">0:00</span><input type="range" id="pSeek" min="0" max="1000" value="0" oninput="playerSeekInput(this.value)"><span id="pDur">0:00</span></div>'
@@ -137,7 +137,7 @@ function renderPlayerModal() {
     + '</div></div></div>';
 
   const plHtml = '<div class="playlist-box" id="plBox">'
-    + player.playlist.map((x, i) => '<div class="pl-item ' + (i === player.index ? 'now' : '') + '" onclick="playerJump(' + i + ')"><span>' + (i + 1) + '. ' + esc(x.name) + '</span><span style="color:var(--muted)">' + fmtBytes(x.size) + '</span></div>').join('')
+    + player.playlist.map((x, i) => '<div class="pl-item ' + (i === player.index ? 'now' : '') + '" onclick="playerJump(' + i + ')"><span translate="no">' + (i + 1) + '. ' + esc(x.name) + '</span><span style="color:var(--muted)">' + fmtBytes(x.size) + '</span></div>').join('')
     + '</div>';
 
   document.getElementById('pvBody').innerHTML = stageHtml + controlsHtml + plHtml;
@@ -147,6 +147,46 @@ function renderPlayerModal() {
   if (player.kind === 'video') pingVideoOverlay();
   document.getElementById('previewModal').classList.add('show');
   updateRepeatShuffleBtns();
+  if (player.kind === 'audio') pintarCapaAudio(it, player.audInfoPath === it.path ? player.audInfo : null);
+}
+
+// ---- Capa e etiquetas da música (servidor: /_api/audio-info e /_api/audio-capa) ----
+async function carregarCapaAudio(it) {
+  if (player.audInfoPath !== it.path) { player.audInfo = null; player.audInfoPath = it.path; }
+  pintarCapaAudio(it, player.audInfo);
+  let info = null;
+  try { info = await api('/_api/audio-info?path=' + encodeURIComponent(it.path)); } catch {}
+  if (player.kind !== 'audio' || player.playlist[player.index] !== it) return;
+  player.audInfo = info; player.audInfoPath = it.path;
+  pintarCapaAudio(it, info);
+}
+function urlCapaAudio(it, info) {
+  if (!info) return '';
+  if (info.capa === 'embutida') return '/_api/audio-capa?path=' + encodeURIComponent(it.path) + '&v=' + (it.size || 0) + '-' + (it.mtime || '');
+  if (info.capa === 'pasta' && info.capaNome) return encPath(it.path.replace(/\/[^/]*$/, '') + '/' + info.capaNome);
+  return '';
+}
+function htmlCapaAudio(url) {
+  // Sem capa (ou se a imagem falhar): o disco genérico
+  return url ? '<img src="' + esc(url) + '" alt="Capa do álbum" onerror="this.outerHTML=\'<div class=&quot;audio-disc&quot;>🎵</div>\'">' : '<div class="audio-disc">🎵</div>';
+}
+function pintarCapaAudio(it, info) {
+  const url = urlCapaAudio(it, info);
+  const titulo = (info && info.titulo) || it.name;
+  const sub = info ? [info.artista, info.album].filter(Boolean).join(' — ') : '';
+  const cap = document.getElementById('audCover');
+  if (cap && cap.dataset.url !== url) { cap.dataset.url = url; cap.innerHTML = htmlCapaAudio(url); }
+  const nome = document.getElementById('audName'); if (nome) nome.textContent = titulo;
+  const art = document.getElementById('audArtist'); if (art) art.textContent = sub;
+  const mc = document.getElementById('mpCover');
+  if (mc) { mc.style.display = ''; if (mc.dataset.url !== url) { mc.dataset.url = url; mc.innerHTML = htmlCapaAudio(url); } }
+  const mt = document.getElementById('mpTitle');
+  if (mt) { mt.textContent = titulo + (info && info.artista ? ' — ' + info.artista : ''); mt.title = [titulo, sub].filter(Boolean).join('\n'); }
+  try {
+    if ('mediaSession' in navigator && window.MediaMetadata) {
+      navigator.mediaSession.metadata = new MediaMetadata({ title: titulo, artist: (info && info.artista) || '', album: (info && info.album) || '', artwork: url ? [{ src: new URL(url, location.href).href }] : [] });
+    }
+  } catch {}
 }
 
 async function loadCurrentMedia() {
@@ -168,6 +208,8 @@ async function loadCurrentMedia() {
   el.playbackRate = player.speed;
   bindMediaEvents(el);
   el.play().catch(() => {});
+  if (player.kind === 'audio') carregarCapaAudio(it);
+  else { const mc = document.getElementById('mpCover'); if (mc) mc.style.display = 'none'; }
   if (player.kind === 'video') videoCompatMedir(el, it); // direto: vê se a imagem acompanha o som
   if (player.kind === 'video') videoCompatIniciar(it, el);
   if (player.kind === 'video') await discoverSubtitles(it.path);
@@ -495,7 +537,7 @@ async function discoverSubtitles(videoPath) {
     }
     if (player.subtitles.length) {
       html += '<optgroup label="📄 Ficheiros externos">'
-        + player.subtitles.map(s => '<option value="' + esc(s.path) + '">' + (s.match ? '★ ' : '') + esc(s.name) + '</option>').join('')
+        + player.subtitles.map(s => '<option translate="no" value="' + esc(s.path) + '">' + (s.match ? '★ ' : '') + esc(s.name) + '</option>').join('')
         + '</optgroup>';
     }
     sel.innerHTML = html;

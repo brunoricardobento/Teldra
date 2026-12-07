@@ -421,8 +421,8 @@ function tituloDiscoAtivo() {
 /** Nome da raiz: "Meu Drive" na vista fundida; o nome e a letra do disco quando só se vê o Telegram. */
 function nomeRaizDrive() {
   const eff = new Set(state.activeSources && state.activeSources.length ? state.activeSources : effectiveSources());
-  if (eff.has('telegram') && !eff.has('gdrive')) return tituloDiscoAtivo() || 'Meu Drive';
-  return 'Meu Drive';
+  if (eff.has('telegram') && !eff.has('gdrive')) return tituloDiscoAtivo() || i18n('Meu Drive');
+  return i18n('Meu Drive');
 }
 function telegramNoPainel() {
   return !!(state.status && state.status.telegramLoggedIn) && effectiveSources().indexOf('telegram') >= 0;
@@ -692,6 +692,8 @@ async function refreshSettings() {
 
     document.getElementById('chkAutoStart').checked = !!s.autoStart;
     document.getElementById(s.aoFecharJanela === 'sair' ? 'radFecharSair' : 'radFecharBandeja').checked = true;
+    const cmv = document.getElementById('chkMiniVideo');
+    if (cmv) { cmv.checked = s.miniaturasVideo !== false; cmv.disabled = !(s.componentes && s.componentes.ffmpeg); }
     document.getElementById('aoFecharHint').textContent = s.bandejaAtiva
       ? 'Na bandeja, clique no ícone para voltar a abrir o painel; o clique direito tem Abrir, Fechar painel, Reiniciar e Sair.'
       : 'Neste sistema não há ícone na bandeja: com «Minimizar», a ' + document.title + ' continua a funcionar e volta a abrir pelo atalho Iniciar-Teldra.';
@@ -998,6 +1000,15 @@ async function saveAutoMount(target, val) {
     await api('/_api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     toast((target === 'gdrive' ? 'Google Drive: ' : 'Telegram: ') + (val ? 'monta no próximo arranque.' : 'fica desligado no próximo arranque.'));
   } catch (e) { toast('Erro: ' + e.message); }
+}
+
+async function guardarMiniVideo(val) {
+  try {
+    await api('/_api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ miniaturasVideo: !!val }) });
+    toast(val ? 'Os vídeos passam a mostrar um fotograma nas Miniaturas.' : 'Os vídeos voltam a mostrar só o ícone.');
+    try { await loadStatus(); } catch {}
+    try { renderItems(); } catch {}
+  } catch (e) { toast('Erro: ' + e.message, 5000); await refreshSettings(); }
 }
 
 async function guardarAoFechar(val) {

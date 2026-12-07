@@ -37,29 +37,81 @@ UninstallDisplayIcon={app}\node\node.exe
 CloseApplications=no
 ; Os atalhos e os dados são do utilizador que instala; sem isto o ISCC avisa sobre privilégios
 UsedUserAreasWarning=no
+; Mostra a escolha de idioma no início, já com o do Windows marcado
+ShowLanguageDialog=auto
 
 [Languages]
+; O instalador escolhe sozinho pelo idioma do Windows (português ou inglês) e deixa mudar no início
 Name: "pt"; MessagesFile: "compiler:Languages\Portuguese.isl"
+Name: "en"; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+pt.TipoCompleta=Completa (recomendada)
+en.TipoCompleta=Full (recommended)
+pt.TipoMinima=Mínima (só o Teldra)
+en.TipoMinima=Minimal (Teldra only)
+pt.TipoEscolher=Escolher os componentes
+en.TipoEscolher=Choose the components
+pt.CompPrincipal=Teldra (obrigatório)
+en.CompPrincipal=Teldra (required)
+pt.CompWinFsp=WinFsp (necessário para os discos no Explorador; sem ele só há o painel). Se foi o Teldra a instalá-lo, sai com a desinstalação do Teldra.
+en.CompWinFsp=WinFsp (needed for the disks in File Explorer; without it there is only the panel). If Teldra installed it, it is removed when Teldra is uninstalled.
+pt.CompWinFspJa=WinFsp: já instalado neste PC (fica como está)
+en.CompWinFspJa=WinFsp: already installed on this PC (left as it is)
+pt.CompFfmpeg=FFmpeg (legendas embutidas, troca de áudio e vídeos que o navegador não lê). Sem ele, essas funções ficam desligadas.
+en.CompFfmpeg=FFmpeg (embedded subtitles, audio track switching and videos the browser cannot read). Without it, those features are off.
+pt.CompSoTeldra=Modo só Teldra (opcional). Útil para PCs dedicados só ao Teldra, em que o resto do sistema não deve ter internet: atalhos no menu Iniciar cortam a internet a tudo (incluindo o Windows Update) menos ao Teldra. Fica desligado até o ligares.
+en.CompSoTeldra=Teldra-only mode (optional). Useful for PCs dedicated to Teldra, where the rest of the system should not have internet: Start menu shortcuts cut the internet to everything (including Windows Update) except Teldra. It stays off until you turn it on.
+pt.TarefaAtalho=Criar atalho no Ambiente de Trabalho
+en.TarefaAtalho=Create a desktop shortcut
+pt.GrupoAtalhos=Atalhos:
+en.GrupoAtalhos=Shortcuts:
+pt.IconeParar=Parar o Teldra
+en.IconeParar=Stop Teldra
+pt.IconeLigarSo=Ligar modo só Teldra
+en.IconeLigarSo=Turn on Teldra-only mode
+pt.IconeLigarSoNota=Corta a internet a todos os programas menos ao Teldra
+en.IconeLigarSoNota=Cuts the internet to every program except Teldra
+pt.IconeDesligarSo=Desligar modo só Teldra
+en.IconeDesligarSo=Turn off Teldra-only mode
+pt.IconeDesligarSoNota=Repõe a internet para todos os programas
+en.IconeDesligarSoNota=Restores the internet for every program
+pt.EstadoWinFsp=A instalar o WinFsp (necessário para o disco)...
+en.EstadoWinFsp=Installing WinFsp (needed for the disk)...
+pt.EstadoPreparar=A preparar o primeiro arranque do Teldra (pode demorar um minuto)...
+en.EstadoPreparar=Preparing Teldra's first start (may take a minute)...
+pt.AbrirAgora=Abrir o Teldra agora
+en.AbrirAgora=Open Teldra now
+pt.PerguntaWinFsp=Remover também o WinFsp?
+en.PerguntaWinFsp=Also remove WinFsp?
+pt.PerguntaWinFspNota=O WinFsp já estava neste PC antes do Teldra e outros programas podem precisar dele.
+en.PerguntaWinFspNota=WinFsp was already on this PC before Teldra and other programs may need it.
+pt.PerguntaDados=Apagar também os dados do Teldra neste PC?
+en.PerguntaDados=Also delete Teldra's data on this PC?
+pt.PerguntaDadosNota=São as sessões do Telegram, a ligação ao Google Drive, as definições e a cache, em:
+en.PerguntaDadosNota=These are the Telegram sessions, the Google Drive connection, the settings and the cache, in:
+pt.PerguntaDadosFim=Os ficheiros guardados na nuvem não são apagados. Se escolher Não, voltam a ser usados se reinstalar.
+en.PerguntaDadosFim=Files stored in the cloud are not deleted. If you choose No, they are used again if you reinstall.
 
 [Types]
-Name: "completa"; Description: "Completa (recomendada)"
-Name: "minima"; Description: "Mínima (só o Teldra)"
-Name: "escolher"; Description: "Escolher os componentes"; Flags: iscustom
+Name: "completa"; Description: "{cm:TipoCompleta}"
+Name: "minima"; Description: "{cm:TipoMinima}"
+Name: "escolher"; Description: "{cm:TipoEscolher}"; Flags: iscustom
 
 [Components]
-Name: "principal"; Description: "Teldra (obrigatório)"; Types: completa minima escolher; Flags: fixed
+Name: "principal"; Description: "{cm:CompPrincipal}"; Types: completa minima escolher; Flags: fixed
 ; WinFsp: marcado por omissão. Se já existir neste PC aparece como "já instalado" e fica como está
-Name: "winfsp"; Description: "WinFsp (necessário para os discos no Explorador; sem ele só há o painel). Se foi o Teldra a instalá-lo, sai com a desinstalação do Teldra."; Types: completa; Check: not WinFspInstalado
-Name: "winfspja"; Description: "WinFsp: já instalado neste PC (fica como está)"; Types: completa minima escolher; Flags: fixed; Check: WinFspInstalado
+Name: "winfsp"; Description: "{cm:CompWinFsp}"; Types: completa; Check: not WinFspInstalado
+Name: "winfspja"; Description: "{cm:CompWinFspJa}"; Types: completa minima escolher; Flags: fixed; Check: WinFspInstalado
 ; Instalador leve (/DSemDeps=1): sem ffmpeg; uma reinstalação mantém o que já lá estiver
 #ifndef SemDeps
-Name: "ffmpeg"; Description: "FFmpeg (legendas embutidas, troca de áudio e vídeos que o navegador não lê). Sem ele, essas funções ficam desligadas."; Types: completa
+Name: "ffmpeg"; Description: "{cm:CompFfmpeg}"; Types: completa
 #endif
 ; Desmarcado por omissão (não está em nenhum tipo): só entra se o escolheres
-Name: "sotelra"; Description: "Modo só Teldra (opcional). Útil para PCs dedicados só ao Teldra, em que o resto do sistema não deve ter internet: atalhos no menu Iniciar cortam a internet a tudo (incluindo o Windows Update) menos ao Teldra. Fica desligado até o ligares."
+Name: "sotelra"; Description: "{cm:CompSoTeldra}"
 
 [Tasks]
-Name: "atalho"; Description: "Criar atalho no Ambiente de Trabalho"; GroupDescription: "Atalhos:"
+Name: "atalho"; Description: "{cm:TarefaAtalho}"; GroupDescription: "{cm:GrupoAtalhos}"
 
 [InstallDelete]
 ; A janela própria (Electron) saiu a 05/12: tira-a das instalações antigas
@@ -78,10 +130,10 @@ Source: "{#Stage}\ffmpeg\*"; DestDir: "{app}\vendor\ffmpeg"; Flags: recursesubdi
 
 [Icons]
 Name: "{group}\Teldra"; Filename: "{app}\Iniciar-Teldra-Windows.bat"; WorkingDir: "{app}"
-Name: "{group}\Parar o Teldra"; Filename: "{app}\Parar-Teldra-Windows.bat"; WorkingDir: "{app}"
+Name: "{group}\{cm:IconeParar}"; Filename: "{app}\Parar-Teldra-Windows.bat"; WorkingDir: "{app}"
 Name: "{autodesktop}\Teldra"; Filename: "{app}\Iniciar-Teldra-Windows.bat"; WorkingDir: "{app}"; Tasks: atalho
-Name: "{group}\Ligar modo só Teldra"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\modo-so-teldra.ps1"" -Ligar"; WorkingDir: "{app}"; Comment: "Corta a internet a todos os programas menos ao Teldra"; Components: sotelra
-Name: "{group}\Desligar modo só Teldra"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\modo-so-teldra.ps1"" -Desligar"; WorkingDir: "{app}"; Comment: "Repõe a internet para todos os programas"; Components: sotelra
+Name: "{group}\{cm:IconeLigarSo}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\modo-so-teldra.ps1"" -Ligar"; WorkingDir: "{app}"; Comment: "{cm:IconeLigarSoNota}"; Components: sotelra
+Name: "{group}\{cm:IconeDesligarSo}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\modo-so-teldra.ps1"" -Desligar"; WorkingDir: "{app}"; Comment: "{cm:IconeDesligarSoNota}"; Components: sotelra
 
 [Registry]
 ; Tipos de documentos da Google (.gsheet, .gdoc...) que o Teldra regista quando a app oficial não está: saem ao desinstalar.
@@ -101,14 +153,14 @@ Root: HKLM; Subkey: "Software\Teldra"; ValueType: dword; ValueName: "WinFspPeloT
 
 [Run]
 ; O WinFsp só se instala se ainda não existir (outros programas podem já o ter posto)
-Filename: "msiexec.exe"; Parameters: "/i ""{app}\vendor\winfsp.msi"" /qn /norestart"; StatusMsg: "A instalar o WinFsp (necessário para o disco)..."; Components: winfsp; Flags: runhidden waituntilterminated
+Filename: "msiexec.exe"; Parameters: "/i ""{app}\vendor\winfsp.msi"" /qn /norestart"; StatusMsg: "{cm:EstadoWinFsp}"; Components: winfsp; Flags: runhidden waituntilterminated
 ; Primeira execução feita aqui, escondida: o antivírus do Windows verifica o node.exe, o rclone.exe e os
 ; ficheiros de node_modules com a barra do instalador, e não com a consola preta do primeiro arranque
-Filename: "{app}\node\node.exe"; Parameters: """{app}\scripts\preparar-arranque.js"""; WorkingDir: "{app}"; StatusMsg: "A preparar o primeiro arranque do Teldra (pode demorar um minuto)..."; Flags: runhidden waituntilterminated
-Filename: "{app}\vendor\rclone.exe"; Parameters: "version"; WorkingDir: "{app}"; StatusMsg: "A preparar o primeiro arranque do Teldra (pode demorar um minuto)..."; Flags: runhidden waituntilterminated
+Filename: "{app}\node\node.exe"; Parameters: """{app}\scripts\preparar-arranque.js"""; WorkingDir: "{app}"; StatusMsg: "{cm:EstadoPreparar}"; Flags: runhidden waituntilterminated
+Filename: "{app}\vendor\rclone.exe"; Parameters: "version"; WorkingDir: "{app}"; StatusMsg: "{cm:EstadoPreparar}"; Flags: runhidden waituntilterminated
 ; runasoriginaluser: arranca como o utilizador que abriu o instalador, nunca como administrador
 ; (dados em %LOCALAPPDATA% certo e discos visíveis no Explorador)
-Filename: "{app}\Iniciar-Teldra-Windows.bat"; WorkingDir: "{app}"; Description: "Abrir o Teldra agora"; Flags: postinstall nowait skipifsilent shellexec runasoriginaluser
+Filename: "{app}\Iniciar-Teldra-Windows.bat"; WorkingDir: "{app}"; Description: "{cm:AbrirAgora}"; Flags: postinstall nowait skipifsilent shellexec runasoriginaluser
 
 [UninstallRun]
 ; Se o modo só Teldra estiver ligado, repõe a Firewall antes de tirar os ficheiros
@@ -189,16 +241,16 @@ begin
     begin
       if WinFspPeloTeldra then
         RemoverWinFsp
-      else if SuppressibleMsgBox('Remover também o WinFsp?' + #13#10#13#10 +
-                'O WinFsp já estava neste PC antes do Teldra e outros programas podem precisar dele.',
+      else if SuppressibleMsgBox(CustomMessage('PerguntaWinFsp') + #13#10#13#10 +
+                CustomMessage('PerguntaWinFspNota'),
                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
         RemoverWinFsp;
     end;
     Dados := ExpandConstant('{localappdata}\Teldra');
     if DirExists(Dados) then
-      if MsgBox('Apagar também os dados do Teldra neste PC?' + #13#10#13#10 +
-                'São as sessões do Telegram, a ligação ao Google Drive, as definições e a cache, em:' + #13#10 + Dados + #13#10#13#10 +
-                'Os ficheiros guardados na nuvem não são apagados. Se escolher Não, voltam a ser usados se reinstalar.',
+      if MsgBox(CustomMessage('PerguntaDados') + #13#10#13#10 +
+                CustomMessage('PerguntaDadosNota') + #13#10 + Dados + #13#10#13#10 +
+                CustomMessage('PerguntaDadosFim'),
                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
         DelTree(Dados, True, True, True);
   end;

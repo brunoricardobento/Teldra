@@ -69,13 +69,22 @@ def abrir(*_):
     api('/_api/janela/abrir')
 
 
+# Idioma: o servidor passa TELDRA_IDIOMA (pt ou en); sem ele segue o LANG do sistema.
+_idi = os.environ.get('TELDRA_IDIOMA') or ('pt' if (os.environ.get('LC_ALL') or os.environ.get('LC_MESSAGES') or os.environ.get('LANG') or '').lower().startswith('pt') else 'en')
+EN = _idi == 'en'
+
+
+def txt(pt, en):
+    return en if EN else pt
+
+
 menu = Gtk.Menu()
 for texto, fn in [
-    ('Abrir painel', abrir),
-    ('Fechar painel', lambda *_: api('/_api/janela/fechar')),
+    (txt('Abrir painel', 'Open panel'), abrir),
+    (txt('Fechar painel', 'Close panel'), lambda *_: api('/_api/janela/fechar')),
     (None, None),
-    ('Reiniciar o Teldra', lambda *_: api('/_api/servidor/reiniciar')),
-    ('Sair do Teldra', lambda *_: api('/_api/servidor/sair')),
+    (txt('Reiniciar o Teldra', 'Restart Teldra'), lambda *_: api('/_api/servidor/reiniciar')),
+    (txt('Sair do Teldra', 'Quit Teldra'), lambda *_: api('/_api/servidor/sair')),
 ]:
     if texto is None:
         menu.append(Gtk.SeparatorMenuItem())

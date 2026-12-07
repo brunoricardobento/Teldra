@@ -84,6 +84,40 @@ async function run() {
       assert.ok(rRead2.html.includes('Editado!') && rRead2.html.includes('Guardado em tempo real.'));
 
       // Pause / Resume sync
+      // Música: etiquetas e capa embutida pelo servidor; sem capa embutida, cover.jpg da pasta
+      {
+        const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(80, 9)]);
+        const fr = (id, d) => { const h = Buffer.alloc(10); h.write(id); h.writeUInt32BE(d.length, 4); return Buffer.concat([h, d]); };
+        const corpo = Buffer.concat([fr('TIT2', Buffer.from('\u0003Canção', 'utf8')), fr('TPE1', Buffer.from('\u0000Banda')), fr('APIC', Buffer.concat([Buffer.from('\u0000image/jpeg\u0000\u0003\u0000'), jpg]))]);
+        const n = corpo.length, ss = Buffer.from([(n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127]);
+        const mp3 = Buffer.concat([Buffer.from('ID3'), Buffer.from([3, 0, 0]), ss, corpo, Buffer.alloc(2000, 1)]);
+        const put = (p, b) => fetch(base + p, { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: b });
+        await fetch(base + '/Musica/', { method: 'MKCOL', headers: { Authorization: `Bearer ${token}` } });
+        assert.ok((await put('/Musica/a.mp3', mp3)).ok);
+        assert.ok((await put('/Musica/b.mp3', Buffer.alloc(3000, 2))).ok);
+        assert.ok((await put('/Musica/cover.jpg', jpg)).ok);
+        const ai = await (await fetch(`${base}/_api/audio-info?path=${encodeURIComponent('/Musica/a.mp3')}`, { headers: { Authorization: `Bearer ${token}` } })).json();
+        assert.deepStrictEqual([ai.titulo, ai.artista, ai.capa], ['Canção', 'Banda', 'embutida']);
+        const rc = await fetch(`${base}/_api/audio-capa?path=${encodeURIComponent('/Musica/a.mp3')}`, { headers: { Authorization: `Bearer ${token}` } });
+        assert.strictEqual(rc.headers.get('content-type'), 'image/jpeg');
+        assert.ok(Buffer.from(await rc.arrayBuffer()).equals(jpg));
+        const bi = await (await fetch(`${base}/_api/audio-info?path=${encodeURIComponent('/Musica/b.mp3')}`, { headers: { Authorization: `Bearer ${token}` } })).json();
+        assert.deepStrictEqual([bi.capa, bi.capaNome], ['pasta', 'cover.jpg']);
+        console.log('  [PASS] Música: etiquetas e capa embutida pelo servidor; cover.jpg da pasta');
+        // Miniaturas pelo servidor: capa da música, texto em SVG, imagem pequena inteira; 404 sem capa
+        const mini = (p) => fetch(`${base}/_api/miniatura?path=${encodeURIComponent(p)}`, { headers: { Authorization: `Bearer ${token}` } });
+        const m1 = await mini('/Musica/a.mp3');
+        assert.ok(m1.ok && Buffer.from(await m1.arrayBuffer()).equals(jpg), 'miniatura da música = capa');
+        assert.strictEqual((await mini('/Musica/b.mp3')).status, 404);
+        assert.ok((await put('/Musica/letra.txt', Buffer.from('Primeira linha\nSegunda'))).ok);
+        const m2 = await mini('/Musica/letra.txt');
+        assert.strictEqual(m2.headers.get('content-type'), 'image/svg+xml');
+        assert.ok((await m2.text()).includes('Primeira linha'));
+        const m3 = await mini('/Musica/cover.jpg');
+        assert.ok(m3.ok && Buffer.from(await m3.arrayBuffer()).equals(jpg), 'imagem pequena vai inteira');
+        console.log('  [PASS] Miniaturas pelo servidor: capa, texto e imagem');
+      }
+
       const rPause = await (await fetch(`${base}/_api/sync/pause`, { method: 'POST', headers: hdr, body: JSON.stringify({ paused: true }) })).json();
       assert.strictEqual(rPause.syncPaused, true);
       const st1 = await (await fetch(`${base}/_api/status`, { headers: { Authorization: `Bearer ${token}` } })).json();

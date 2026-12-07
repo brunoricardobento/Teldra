@@ -4,7 +4,7 @@
 
 It is compatible with the TeleDrive app format (Android and Windows): files you upload on your phone show up on your PC and the other way round, including encrypted ones.
 
-*Versão em português: [README.md](README.md)* (the app's interface is in Portuguese)
+*Versão em português: [README.md](README.md)*
 
 > Teldra is an independent project. It is not affiliated with Telegram, Google or the authors of TeleDrive.
 
@@ -14,8 +14,20 @@ It is compatible with the TeleDrive app format (Android and Windows): files you 
 - **Telegram (TeleDrive format):** subfolders, files over 2 GB split into parts, Favourites, 30-day Recycle Bin, several drives (one per channel) and protection against Telegram rate limits (FloodWait).
 - **TeleDrive-compatible encryption:** the same recovery phrase opens your files on your phone and on your PC. Optional per-drive key.
 - **Real-time Google Drive:** changes made in the browser or on your phone show up within seconds; Google documents appear as shortcuts.
-- **Panel:** Details, Thumbnails and Icons views, drag and drop (also between Telegram and Drive), video and music player with subtitles, document editor, open in VLC.
+- **Panel:** Details, Thumbnails and Icons views, with photo thumbnails, video frames, album covers and document previews. Drag and drop (also between Telegram and Drive), area selection, video and music player with subtitles, document editor, open in VLC.
+- **English and Portuguese:** switch the interface language in Settings.
 - **Folder sync** between your PC and a Teldra drive (Mirror or Update), with a preview before uploading.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Photo thumbnails](docs/screenshots/01-miniaturas-imagens.png)<br><sub>Photos as thumbnails, straight from Telegram</sub> | ![Videos](docs/screenshots/02-videos.png)<br><sub>Videos with frame thumbnails</sub> |
+| ![Video player](docs/screenshots/03-leitor-video-legendas.png)<br><sub>Video player with .srt subtitles and style menu</sub> | ![Music player](docs/screenshots/05-leitor-musica.png)<br><sub>Music player with cover, artist and playlist</sub> |
+| ![Documents](docs/screenshots/06-documentos.png)<br><sub>Documents with text preview</sub> | ![Encryption](docs/screenshots/08-encriptacao-duas-chaves.png)<br><sub>Shared TeleDrive key and per-disk Teldra key</sub> |
+| ![Music](docs/screenshots/04-musica.png)<br><sub>Music with album covers</sub> | ![Right-click menu](docs/screenshots/09-menu-contexto.png)<br><sub>Right-click menu</sub> |
+
+<sub>Sample media: Blender Foundation open movies (CC BY 3.0), music by Kevin MacLeod (incompetech.com, CC BY 3.0) and Musopen (public domain), photos CC0 from Wikimedia Commons.</sub>
 
 ## Install
 
@@ -28,6 +40,8 @@ Download the latest version from **[Releases](../../releases)**.
   ```
   The second package is optional (embedded subtitles, video thumbnails and conversion).
 
+> **Windows warning (SmartScreen):** the installer is not digitally signed yet (signing costs money), so Windows may show "Windows protected your PC". Click **More info**, then **Run anyway**. All the code is here, and each release says how it was built.
+
 To run from source: install Node.js 18 or newer, go to `01_Atual`, run `npm install`, then `Iniciar-Teldra-Windows.bat` or `./Instalar-Linux.sh`.
 
 ## First run: your own credentials
@@ -38,6 +52,22 @@ Teldra **ships with nobody's credentials**. Everyone uses their own:
 - **Google Drive:** the "Entrar com a conta Google" button works straight away, but it uses rclone's shared access, which Google will limit from 1 April 2027. We recommend creating your own OAuth credential: the **Definições → Google Drive** tab has step-by-step instructions.
 
 Your data (session, tokens, encryption keys, settings) is kept in `%LOCALAPPDATA%\Teldra` on Windows and `~/.local/share/teldra` on Linux. Nothing is sent anywhere other than Telegram and Google.
+
+## Teldra and Xerife TeleDisco
+
+Teldra grew out of Xerife TeleDisco (see [Origin and credits](#origin-and-credits)). What changed:
+
+| | Xerife TeleDisco 0.9.2 | Teldra |
+|---|---|---|
+| Systems | Windows | Windows and Linux |
+| Folders | Each folder is a Telegram chat | Real subfolders, in the TeleDrive format (they open on the phone) |
+| Drive cache | Up to 10 GB, kept for 7 days | 1 GB and 5 minutes by default, with automatic cleanup and a clear button |
+| Deleting | Through the drive, very slow | Goes to Teldra's Recycle Bin (30 days), from the drive or the panel |
+| Google Drive | No | Yes, in real time, also as a drive |
+| Encryption | No | Compatible with TeleDrive's, with an optional per-drive key |
+| Player and panel | Thumbnails only in Windows Explorer; no player | Own panel with thumbnails, video player with subtitles, music player with covers |
+| Folder sync | No | Yes (Mirror or Update), with a preview first |
+| Language | Brazilian Portuguese | European Portuguese and English |
 
 ## Support the project
 

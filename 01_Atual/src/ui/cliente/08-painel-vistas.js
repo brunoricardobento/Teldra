@@ -140,17 +140,17 @@ function atualizarBotoesVista() {
   });
 }
 function tipoLegivel(it) {
-  if (it.type === 'dir') return it.merged ? 'Pasta fundida' : 'Pasta de ficheiros';
+  if (it.type === 'dir') return i18n(it.merged ? 'Pasta fundida' : 'Pasta de ficheiros');
   const n = String(it.name || '');
   const i = n.lastIndexOf('.');
   const ext = i > 0 && i < n.length - 1 ? n.slice(i + 1).toUpperCase() : '';
-  const base = { video: 'Vídeo', audio: 'Áudio', image: 'Imagem', doc: 'Documento' }[it.category] || 'Ficheiro';
+  const base = i18n({ video: 'Vídeo', audio: 'Áudio', image: 'Imagem', doc: 'Documento' }[it.category] || 'Ficheiro');
   return ext ? base + ' ' + ext : base;
 }
 function fmtDataCompleta(ms) {
   if (!ms) return '';
   try {
-    return new Date(ms).toLocaleString('pt-PT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(',', '');
+    return new Date(ms).toLocaleString(LOCALE, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(',', '');
   } catch { return ''; }
 }
 function ordenarItens(items, pastasPrimeiro) {
@@ -236,10 +236,10 @@ function renderDetalhes(el, mostrarPasta) {
       + '<td onclick="event.stopPropagation()"><input type="checkbox" class="chk" ' + (sel ? 'checked' : '') + ' onclick="toggleSelect(' + idx + ',event)"></td>'
       + '<td class="c-nome" title="' + esc(it.name) + '"><div class="row-name">'
       + '<button class="star-btn ' + (it.fav ? 'on' : '') + '" onclick="event.stopPropagation();toggleStar(' + idx + ')" title="Estrela">' + (it.fav ? '★' : '☆') + '</button>'
-      + '<span>' + fileEmoji(it.category) + '</span><span class="nome-txt">' + esc(it.name) + '</span>'
+      + '<span>' + fileEmoji(it.category) + '</span><span class="nome-txt" translate="no">' + esc(it.name) + '</span>'
       + cloudBadgeHtml(it) + (it.partCount > 1 ? '<span class="badge td">' + it.partCount + 'p</span>' : '')
       + '</div></td>'
-      + (mostrarPasta ? '<td onclick="event.stopPropagation()" title="' + esc(locPath) + '"><span class="crumb" data-path="' + esc(locPath) + '" onclick="go(this.dataset.path)">📁 ' + esc(locPath === '/' ? 'Meu Drive' : locPath) + '</span></td>' : '')
+      + (mostrarPasta ? '<td onclick="event.stopPropagation()" title="' + esc(locPath) + '"><span class="crumb" data-path="' + esc(locPath) + '" onclick="go(this.dataset.path)">📁 ' + esc(locPath === '/' ? i18n('Meu Drive') : locPath) + '</span></td>' : '')
       + '<td>' + fmtDataCompleta(it.mtime) + '</td>'
       + '<td>' + esc(tipoLegivel(it)) + '</td>'
       + '<td class="num">' + (it.type === 'dir' ? '' : fmtBytes(it.size)) + '</td>'
@@ -255,8 +255,12 @@ function renderIcones(el) {
       + ' draggable="true" onclick="onItemClick(event,' + idx + ')" ondblclick="openItem(' + idx + ')" oncontextmenu="openCtx(event,' + idx + ')" title="' + esc(dica) + '">'
       + '<input type="checkbox" class="chk" ' + (sel ? 'checked' : '') + ' onclick="event.stopPropagation();toggleSelect(' + idx + ',event)">'
       + (it.fav ? '<span class="icone-estrela">★</span>' : '')
-      + '<div class="icone-img">' + fileEmoji(it.category) + '</div>'
-      + '<div class="icone-nome">' + esc(it.name) + '</div></div>';
+      + '<div class="icone-img">' + (temMiniatura(it) && it.category === 'video'
+        ? '<span>' + fileEmoji('video') + '</span><img class="icone-mini video sobre" loading="lazy" alt="" src="' + esc(urlMiniatura(it)) + '" onload="this.classList.add(\'ok\')" onerror="this.remove()">'
+        : temMiniatura(it)
+        ? '<img class="icone-mini ' + it.category + '" loading="lazy" alt="" src="' + esc(urlMiniatura(it)) + '" onerror="this.outerHTML=\'' + fileEmoji(it.category) + '\'">'
+        : fileEmoji(it.category)) + '</div>'
+      + '<div class="icone-nome" translate="no">' + esc(it.name) + '</div></div>';
   }).join('') + '</div>';
 }
 

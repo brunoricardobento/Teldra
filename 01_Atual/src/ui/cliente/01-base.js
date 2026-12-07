@@ -206,7 +206,7 @@ const fmtTime = (sec) => {
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
   return h > 0 ? (h + ':' + String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0')) : (m + ':' + String(s).padStart(2,'0'));
 };
-const fmtDate = (ms) => ms ? new Date(ms).toLocaleString('pt-PT', { dateStyle:'short', timeStyle:'short' }) : '—';
+const fmtDate = (ms) => ms ? new Date(ms).toLocaleString(LOCALE, { dateStyle:'short', timeStyle:'short' }) : '—';
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const encPath = (p) => String(p).split('/').map(encodeURIComponent).join('/');
 const parentPath = (p) => {

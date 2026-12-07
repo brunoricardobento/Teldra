@@ -39,7 +39,7 @@
         : t.aPausar ? (t.aInterromper ? '⏹ A interromper o envio em curso…' : '⏳ A pausar… a terminar o ficheiro em curso. A pausa começa quando ele acabar de subir.')
         : t.pausada ? '⏸ Em pausa.'
         : (fmtBytes(t.velocidade) + '/s · faltam ' + tempoTxt(t.segundosRestantes)))
-      : ('Terminou: ' + e(t.fase) + (t.fim ? ' às ' + new Date(t.fim).toLocaleTimeString('pt-PT') : '') + '.');
+      : ('Terminou: ' + e(t.fase) + (t.fim ? ' às ' + new Date(t.fim).toLocaleTimeString(LOCALE) : '') + '.');
     var h = '<div class="set-card sync-tarefa">'
       + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>' + (t.ativa ? '🔄 A sincronizar' : '✅ Sincronização') + ': ' + e(t.nome) + '</b>'
       + '<span class="sync-pct">' + pct.toFixed(pct < 10 ? 1 : 0) + '%</span></div>'

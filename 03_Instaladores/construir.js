@@ -264,7 +264,7 @@ async function construirDeb({ deps = true, reutilizar = false } = {}) {
   base.push([O + 'instalado.txt', `Teldra ${VER} instalado pelo pacote .deb. Dados em ~/.local/share/teldra.\n`]);
   base.push(['./usr/bin/teldra', '#!/bin/sh\nexec /opt/teldra/Iniciar-Teldra-Linux.sh "$@"\n', 0o755]);
   base.push(['./usr/share/applications/teldra.desktop', [
-    '[Desktop Entry]', 'Type=Application', 'Name=Teldra', 'Comment=Telegram e Google Drive como disco',
+    '[Desktop Entry]', 'Type=Application', 'Name=Teldra', 'Comment=Telegram and Google Drive as a disk', 'Comment[pt]=Telegram e Google Drive como disco',
     'Exec=/opt/teldra/Iniciar-Teldra-Linux.sh', 'Path=/opt/teldra', 'Icon=folder-remote', 'Terminal=false',
     'Categories=Utility;Network;FileTools;', ''].join('\n')]);
   const feitos = [];
@@ -273,15 +273,16 @@ async function construirDeb({ deps = true, reutilizar = false } = {}) {
     'Depends: fuse3, libc6 (>= 2.28)', 'Recommends: teldra-ffmpeg, python3-gi, xdg-utils, xclip',
     // A janela própria (pacote teldra-navegador) saiu: instalar este pacote tira a antiga
     'Conflicts: teldra-navegador', 'Replaces: teldra-navegador',
-    'Description: Telegram (formato TeleDrive) e Google Drive como disco',
-    ' O Teldra monta o Telegram e o Google Drive como discos locais com o rclone',
-    ' e o FUSE. Traz o Node e o rclone embutidos. O ffmpeg vem no pacote',
-    ' teldra-ffmpeg (opcional). O painel abre no navegador do sistema.',
-    ' Os dados de cada utilizador ficam em ~/.local/share/teldra e nunca sao',
-    ' apagados pela desinstalacao.'], {
+    // A descrição dos pacotes .deb vai em inglês, como é costume no Debian (o painel escolhe o idioma sozinho)
+    'Description: Telegram (TeleDrive format) and Google Drive as a disk',
+    ' Teldra mounts Telegram and Google Drive as local disks with rclone',
+    ' and FUSE. It ships with Node and rclone built in. ffmpeg comes in the',
+    ' teldra-ffmpeg package (optional). The panel opens in the system browser',
+    ' (Portuguese or English). Each user\'s data stays in ~/.local/share/teldra',
+    ' and is never deleted by uninstalling.'], {
     postinst: '#!/bin/sh\nset -e\ncommand -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true\nexit 0\n',
     prerm: '#!/bin/sh\nset -e\nif pgrep -f "/opt/teldra/server.js" >/dev/null 2>&1; then\n  pkill -TERM -f "/opt/teldra/server.js" || true\n  sleep 3\nfi\nexit 0\n',
-    postrm: '#!/bin/sh\nset -e\nif [ "$1" = "remove" ] || [ "$1" = "purge" ]; then\n  echo "Teldra removido. Os dados de cada utilizador ficaram em ~/.local/share/teldra."\n  echo "Para os apagar: rm -rf ~/.local/share/teldra"\nfi\nexit 0\n',
+    postrm: '#!/bin/sh\nset -e\nif [ "$1" = "remove" ] || [ "$1" = "purge" ]; then\n  case "${LANG:-}" in\n    pt*) echo "Teldra removido. Os dados de cada utilizador ficaram em ~/.local/share/teldra."\n         echo "Para os apagar: rm -rf ~/.local/share/teldra" ;;\n    *) echo "Teldra removed. Each user\'s data was kept in ~/.local/share/teldra."\n       echo "To delete it: rm -rf ~/.local/share/teldra" ;;\n  esac\nfi\nexit 0\n',
   })]);
   if (!deps) return feitos;
   if (reutilizar) {
@@ -296,8 +297,8 @@ async function construirDeb({ deps = true, reutilizar = false } = {}) {
   if (fs.existsSync(ff.licenca)) ffE.push([O + 'vendor/ffmpeg/LICENSE-ffmpeg.txt', fs.readFileSync(ff.licenca)]);
   feitos.push(['Linux (.deb)', escreverDeb(path.join(DIST, `teldra-ffmpeg_${VER}_amd64.deb`), ffE, [
     'Package: teldra-ffmpeg', 'Section: video', 'Priority: optional', `Depends: teldra (= ${VER})`,
-    'Description: FFmpeg para o Teldra (legendas embutidas, audio e conversao)',
-    ' ffmpeg e ffprobe (GPL v3, builds do BtbN) so para o Teldra, em /opt/teldra/vendor/ffmpeg.'])]);
+    'Description: FFmpeg for Teldra (embedded subtitles, audio and conversion)',
+    ' ffmpeg and ffprobe (GPL v3, BtbN builds) only for Teldra, in /opt/teldra/vendor/ffmpeg.'])]);
 
   return feitos;
 }

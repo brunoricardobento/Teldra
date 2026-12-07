@@ -14,6 +14,8 @@ const { norm, parentOf, baseOf } = require('./index-store');
 const { ehProtegido, mimePorNome, construirMapaPastas } = require('./teledrive');
 const { ehLegenda, converterParaVtt } = require('./subtitles');
 const { encontrarFerramentaMedia, listarFaixasEmbutidas, extrairFaixaEmbutidaVtt, criarStreamAudioFfmpeg, sondarFormato, criarStreamCompat } = require('./media-subs');
+const { lerEtiquetasAudio, capaDaPasta } = require('./capas-audio');
+const { gerarMiniatura, videoLigado, miniaturaVideo } = require('./miniaturas');
 const { tipoDocumento, lerDocumento, gerarDocumento, criarDocumentoVazio } = require('./office-editor');
 const { renderUi } = require('./ui');
 const { decifrarIntervalo, idChave } = require('./cifra');
@@ -449,22 +451,25 @@ class DriveServer {
     const err = u.searchParams.get('error');
     const code = u.searchParams.get('code');
     const state = u.searchParams.get('state');
+    // Esta página abre no navegador: fala inglês se o navegador não pedir português.
+    const en = !/^pt/i.test(String(req.headers['accept-language'] || 'pt'));
+    const T = (pt, ing) => (en ? ing : pt);
     const page = (ok, msg) => {
       res.writeHead(ok ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(`<!doctype html><html lang="pt"><meta charset="utf-8"><title>Google Drive — Teldra</title>
+      res.end(`<!doctype html><html lang="${en ? 'en' : 'pt'}"><meta charset="utf-8"><title>Google Drive — Teldra</title>
 <body style="background:#0d1117;color:#e6edf6;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;text-align:center;padding:24px">
 <div style="background:#141b24;border:1px solid #263244;border-radius:14px;padding:26px;max-width:440px">
 <div style="font-size:40px;margin-bottom:8px">${ok ? '✅' : '❌'}</div>
-<h2 style="margin:0 0 8px">${ok ? 'Google Drive ligado!' : 'Falha na ligação'}</h2>
+<h2 style="margin:0 0 8px">${ok ? T('Google Drive ligado!', 'Google Drive connected!') : T('Falha na ligação', 'Connection failed')}</h2>
 <p style="color:#8b9bb4;line-height:1.5">${esc(msg)}</p>
-<p style="color:#8b9bb4;font-size:12px">Pode fechar este separador e voltar à janela do Teldra.</p>
+<p style="color:#8b9bb4;font-size:12px">${T('Pode fechar este separador e voltar à janela do Teldra.', 'You can close this tab and go back to the Teldra window.')}</p>
 </div></body></html>`);
     };
-    if (err) return page(false, 'Autorização recusada: ' + err);
-    if (!code || !this.ctrl) return page(false, 'Código de autorização ausente.');
+    if (err) return page(false, T('Autorização recusada: ', 'Authorisation refused: ') + err);
+    if (!code || !this.ctrl) return page(false, T('Código de autorização ausente.', 'Authorisation code missing.'));
     try {
       const r = await this.ctrl.gdriveCallback(code, state);
-      return page(true, 'Conta ligada: ' + (r.email || 'Google Drive') + '. Os seus ficheiros já estão a sincronizar!');
+      return page(true, T('Conta ligada: ', 'Account connected: ') + (r.email || 'Google Drive') + T('. Os seus ficheiros já estão a sincronizar!', '. Your files are already syncing!'));
     } catch (e) {
       return page(false, e.message || String(e));
     }
@@ -508,6 +513,49 @@ class DriveServer {
     }
   }
 
+
+  /** Lê as etiquetas e a capa de um ficheiro de música pelo próprio servidor (com Range); guarda as últimas 40. */
+  async _etiquetasAudio(node) {
+    const chave = `${node.path}:${node.size || 0}:${node.mtime || 0}`;
+    if (!this._capasCache) this._capasCache = new Map();
+    const c = this._capasCache.get(chave);
+    if (c) { this._capasCache.delete(chave); this._capasCache.set(chave, c); return c; }
+    const tamanho = node.size || 0;
+    const ler = this._lerParcial(node);
+    const info = tamanho ? await lerEtiquetasAudio(ler, tamanho) : { titulo: '', artista: '', album: '', capa: null };
+    this._capasCache.set(chave, info);
+    while (this._capasCache.size > 40) this._capasCache.delete(this._capasCache.keys().next().value);
+    return info;
+  }
+
+  /** Vez para gerar uma miniatura: no máximo 3 ao mesmo tempo. */
+  _vezMiniatura() {
+    if (!this._miniFila) { this._miniFila = []; this._miniAtivas = 0; }
+    if (this._miniAtivas < 3) { this._miniAtivas++; return Promise.resolve(); }
+    return new Promise((ok) => this._miniFila.push(ok));
+  }
+  _fimMiniatura() {
+    const prox = this._miniFila && this._miniFila.shift();
+    if (prox) prox(); else this._miniAtivas = Math.max(0, (this._miniAtivas || 1) - 1);
+  }
+
+  /** Leitor de pedaços de um ficheiro pelo próprio servidor (Range), já decifrado: ler(inicio, fim) → Buffer. */
+  _lerParcial(node) {
+    const tamanho = node.size || 0;
+    return (ini, fim) => new Promise((resolve, reject) => {
+      fim = Math.min(fim, tamanho);
+      if (fim <= ini) return resolve(Buffer.alloc(0));
+      const req = http.get({ host: '127.0.0.1', port: this.port, path: hrefOf(node.path, false), headers: Object.assign({ Range: `bytes=${ini}-${fim - 1}` }, this.token ? { Authorization: `Bearer ${this.token}` } : {}) }, (r) => {
+        if (r.statusCode !== 206 && r.statusCode !== 200) { r.resume(); return reject(new Error('HTTP ' + r.statusCode)); }
+        const partes = []; let n = 0; const quer = fim - ini;
+        r.on('data', (d) => { partes.push(d); n += d.length; if (r.statusCode === 200 && n >= ini + quer) r.destroy(); });
+        r.on('close', () => { const b = Buffer.concat(partes); resolve(r.statusCode === 200 ? b.slice(ini, ini + quer) : b.slice(0, quer)); });
+        r.on('error', reject);
+      });
+      req.on('error', reject);
+      req.setTimeout(60000, () => req.destroy(new Error('Tempo esgotado')));
+    });
+  }
   _json(res, code, data) {
     res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(data));
@@ -958,6 +1006,7 @@ class DriveServer {
         lixoGdrive: gd?.lixo || 0,
         syncPaused: !!this.metaInfo.syncPaused,
         ffmpegAvailable: !!encontrarFerramentaMedia('ffmpeg'),
+        miniVideo: videoLigado(),
         folders,
         discos: this.ctrl && this.ctrl.discosResumo ? this.ctrl.discosResumo() : [],
         active: this._activeList(),
@@ -1454,6 +1503,67 @@ class DriveServer {
         } catch {}
       }
       return this._json(res, 200, { video: videoPath, size: vidNode?.size || 0, subtitles: subs, embedded, audioTracks, ffmpegAvailable });
+    }
+
+    // ---- Miniaturas (vistas Miniaturas e Ícones): imagem, Office/ODF, texto, capa da música ou ícone por tipo ----
+    if (p === '/_api/miniatura' && req.method === 'GET') {
+      const node = this.index.get(norm(u.searchParams.get('path') || ''));
+      if (!node || node.type !== 'file') return this._json(res, 404, { error: 'Ficheiro não encontrado' });
+      const enviar = (mime, dados) => {
+        res.writeHead(200, { 'Content-Type': mime, 'Content-Length': dados.length, 'Cache-Control': 'private, max-age=604800' });
+        res.end(dados);
+      };
+      if (categoriaItem(node) === 'video') {
+        // Fotograma (ffmpeg): fila própria, dois de cada vez, e cache permanente
+        const b = await miniaturaVideo(`${node.path}:${node.size || 0}:${node.mtime || 0}`, `http://127.0.0.1:${this.port}${hrefOf(node.path, false)}`, this.token ? `Bearer ${this.token}` : '');
+        if (b) return enviar('image/jpeg', b);
+        res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end();
+      }
+      // Poucas de cada vez: numa pasta grande, o painel pede muitas e o Telegram/dm1 não aguentam todas juntas
+      await this._vezMiniatura();
+      try {
+        if (categoriaItem(node) === 'audio') {
+          const info = await this._etiquetasAudio(node);
+          if (info.capa) return enviar(info.capa.mime, info.capa.dados);
+          res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end();
+        }
+        const chave = `${node.path}:${node.size || 0}:${node.mtime || 0}`;
+        if (!this._miniCache) this._miniCache = new Map();
+        let r = this._miniCache.get(chave);
+        if (!r) {
+          r = await gerarMiniatura(baseOf(node.path), node.size || 0, this._lerParcial(node));
+          if (!r.inteira) { this._miniCache.set(chave, r); while (this._miniCache.size > 300) this._miniCache.delete(this._miniCache.keys().next().value); }
+        }
+        if (!r.inteira) return enviar(r.mime, r.dados);
+        // Imagem sem miniatura própria: vai inteira (o navegador guarda-a em cache uma semana)
+        await new Promise((resolve) => {
+          const rq = http.get({ host: '127.0.0.1', port: this.port, path: hrefOf(node.path, false), headers: this.token ? { Authorization: `Bearer ${this.token}` } : {} }, (rr) => {
+            if (rr.statusCode !== 200) { rr.resume(); res.writeHead(404); res.end(); return resolve(); }
+            res.writeHead(200, Object.assign({ 'Content-Type': r.mime, 'Cache-Control': 'private, max-age=604800' }, rr.headers['content-length'] ? { 'Content-Length': rr.headers['content-length'] } : {}));
+            rr.pipe(res);
+            rr.on('end', resolve); rr.on('error', resolve); res.on('close', () => { rr.destroy(); resolve(); });
+          });
+          rq.on('error', () => { try { res.writeHead(404); res.end(); } catch {} resolve(); });
+        });
+        return;
+      } finally { this._fimMiniatura(); }
+    }
+
+    // ---- Música: etiquetas (título, artista, álbum) e capa — embutida no ficheiro ou cover.jpg/folder.jpg da pasta ----
+    if ((p === '/_api/audio-info' || p === '/_api/audio-capa') && req.method === 'GET') {
+      const node = this.index.get(norm(u.searchParams.get('path') || ''));
+      if (!node || node.type !== 'file') return this._json(res, 404, { error: 'Ficheiro não encontrado' });
+      const info = await this._etiquetasAudio(node);
+      if (p === '/_api/audio-capa') {
+        if (!info.capa) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end(); }
+        res.writeHead(200, { 'Content-Type': info.capa.mime, 'Content-Length': info.capa.dados.length, 'Cache-Control': 'private, max-age=86400' });
+        return res.end(info.capa.dados);
+      }
+      let pasta = null;
+      if (!info.capa) {
+        try { pasta = capaDaPasta(this.index.list(parentOf(node.path)).filter((n) => n && n.type === 'file').map((n) => baseOf(n.path))); } catch {}
+      }
+      return this._json(res, 200, { titulo: info.titulo, artista: info.artista, album: info.album, capa: info.capa ? 'embutida' : (pasta ? 'pasta' : ''), capaNome: pasta || '' });
     }
 
     if (p === '/_api/media-info' && req.method === 'GET') {

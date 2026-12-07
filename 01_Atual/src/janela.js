@@ -129,7 +129,17 @@ async function fecharJanelaPainel(dadosDir, { forcar = false } = {}) {
 }
 
 /** Arranca o ícone da bandeja. Devolve o processo, ou null se o sistema não o suportar. */
-function iniciarBandeja(raizApp, log, dadosDir = path.join(raizApp, 'dados')) {
+/** Idioma da bandeja: «pt» ou «en». Com «auto» segue o idioma do sistema (Intl ou LANG). */
+function idiomaBandeja(pref) {
+  if (pref === 'pt' || pref === 'en') return pref;
+  let l = '';
+  try { l = Intl.DateTimeFormat().resolvedOptions().locale || ''; } catch {}
+  if (!l || l === 'en-US-u-va-posix') l = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || l;
+  return /^pt/i.test(l) ? 'pt' : 'en';
+}
+
+function iniciarBandeja(raizApp, log, dadosDir = path.join(raizApp, 'dados'), idioma = 'auto') {
+  const env = Object.assign({}, process.env, { TELDRA_IDIOMA: idiomaBandeja(idioma) });
   const registar = (p) => {
     const linhas = (b) => String(b).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).forEach((l) => { if (log) log('[Bandeja] ' + l); });
     if (p.stdout) p.stdout.on('data', linhas);
@@ -142,17 +152,17 @@ function iniciarBandeja(raizApp, log, dadosDir = path.join(raizApp, 'dados')) {
     if (process.platform === 'win32') {
       const script = path.join(raizApp, 'scripts', 'bandeja-windows.ps1');
       if (!fs.existsSync(script)) return null;
-      const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', script, '-Raiz', raizApp, '-PidServidor', String(process.pid), '-Dados', dadosDir], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', script, '-Raiz', raizApp, '-PidServidor', String(process.pid), '-Dados', dadosDir], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env });
       return registar(p);
     }
     if (process.platform === 'linux' && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) {
       const script = path.join(raizApp, 'scripts', 'bandeja-linux.py');
       if (!fs.existsSync(script)) return null;
-      const p = spawn('python3', [script, raizApp, String(process.pid), dadosDir], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const p = spawn('python3', [script, raizApp, String(process.pid), dadosDir], { stdio: ['ignore', 'pipe', 'pipe'], env });
       return registar(p);
     }
   } catch {}
   return null;
 }
 
-module.exports = { abrirJanelaPainel, fecharJanelaPainel, iniciarBandeja, argumentosJanela, argumentosPkill, encontrarNavegador };
+module.exports = { abrirJanelaPainel, fecharJanelaPainel, iniciarBandeja, idiomaBandeja, argumentosJanela, argumentosPkill, encontrarNavegador };

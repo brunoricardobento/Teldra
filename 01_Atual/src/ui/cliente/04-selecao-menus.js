@@ -11,8 +11,97 @@ function onItemClick(ev, idx) {
   openItem(idx);
 }
 function onContentBgClick(ev) {
+  if (selArea.ignorarClique) { selArea.ignorarClique = false; return; }
   if (ev.target.id === 'content' && state.selected.size) clearSelection();
 }
+
+// ==================== SELEÇÃO POR ÁREA (arrastar com o botão esquerdo) ====================
+// Começa só num espaço vazio da lista (nunca em cima de um ficheiro, para não chocar com o
+// arrastar para pastas). Marca os itens que o retângulo toca; Ctrl/Shift junta à seleção que já havia.
+const selArea = { ativo: false, x0: 0, y0: 0, base: null, caixa: null, ignorarClique: false, rolar: 0, ultimo: null };
+function selAreaPonto(content, ev) {
+  const r = content.getBoundingClientRect();
+  return { x: ev.clientX - r.left + content.scrollLeft, y: ev.clientY - r.top + content.scrollTop };
+}
+function selAreaPodeComecar(ev) {
+  if (ev.button !== 0 || state.isTrash) return false;
+  const t = ev.target;
+  if (!t || !t.closest || !t.closest('#content')) return false;
+  if (t.closest('[data-idx], button, input, select, textarea, a, label, th, .col-ajuste, .empty')) return false;
+  if (document.querySelector('.modal-bg.show')) return false;
+  return true;
+}
+function selAreaAtualizar(ev) {
+  const content = document.getElementById('content');
+  if (!content || !selArea.ativo) return;
+  const p = selAreaPonto(content, ev);
+  const x = Math.min(selArea.x0, p.x), y = Math.min(selArea.y0, p.y);
+  const w = Math.abs(p.x - selArea.x0), h = Math.abs(p.y - selArea.y0);
+  if (!selArea.caixa) {
+    if (w < 4 && h < 4) return; // ainda é um clique
+    selArea.caixa = document.createElement('div');
+    selArea.caixa.className = 'sel-area';
+    content.appendChild(selArea.caixa);
+    document.body.classList.add('a-selecionar');
+  }
+  Object.assign(selArea.caixa.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
+  const cr = content.getBoundingClientRect();
+  const ax = cr.left - content.scrollLeft + x, ay = cr.top - content.scrollTop + y;
+  const novo = new Set(selArea.base);
+  content.querySelectorAll('[data-idx]').forEach(el => {
+    const r = el.getBoundingClientRect();
+    const toca = r.right > ax && r.left < ax + w && r.bottom > ay && r.top < ay + h;
+    const it = state.items[+el.dataset.idx];
+    if (!it) return;
+    if (toca) novo.add(it.path);
+    const sel = novo.has(it.path);
+    el.classList.toggle('selected', sel);
+    const chk = el.querySelector('input.chk');
+    if (chk) chk.checked = sel;
+  });
+  state.selected = novo;
+  // Rolar sozinho quando o rato chega perto da borda de cima ou de baixo.
+  const margem = 36;
+  selArea.rolar = ev.clientY < cr.top + margem ? -14 : (ev.clientY > cr.bottom - margem ? 14 : 0);
+}
+function selAreaRolar() {
+  if (!selArea.ativo) return;
+  const content = document.getElementById('content');
+  if (selArea.rolar && content && selArea.ultimo) {
+    const antes = content.scrollTop;
+    content.scrollTop += selArea.rolar;
+    if (content.scrollTop !== antes) selAreaAtualizar(selArea.ultimo);
+  }
+  requestAnimationFrame(selAreaRolar);
+}
+document.addEventListener('mousedown', function (ev) {
+  if (!selAreaPodeComecar(ev)) return;
+  const content = document.getElementById('content');
+  const p = selAreaPonto(content, ev);
+  // Não começar por cima da barra de rolagem.
+  if (ev.clientX >= content.getBoundingClientRect().left + content.clientWidth) return;
+  Object.assign(selArea, { ativo: true, x0: p.x, y0: p.y, caixa: null, rolar: 0, ultimo: ev,
+    base: (ev.ctrlKey || ev.metaKey || ev.shiftKey) ? new Set(state.selected) : new Set() });
+  ev.preventDefault();
+  requestAnimationFrame(selAreaRolar);
+});
+document.addEventListener('mousemove', function (ev) {
+  if (!selArea.ativo) return;
+  selArea.ultimo = ev;
+  selAreaAtualizar(ev);
+});
+document.addEventListener('mouseup', function () {
+  if (!selArea.ativo) return;
+  selArea.ativo = false;
+  const houveCaixa = !!selArea.caixa;
+  if (selArea.caixa) { selArea.caixa.remove(); selArea.caixa = null; }
+  document.body.classList.remove('a-selecionar');
+  if (!houveCaixa) return; // foi só um clique: o clique normal trata disso
+  selArea.ignorarClique = true;
+  setTimeout(() => { selArea.ignorarClique = false; }, 0);
+  updateBulkBar();
+  renderItems();
+});
 function toggleSelect(idx, ev) {
   const it = state.items[idx];
   if (!it) return;
@@ -359,13 +448,13 @@ function openInternalModalFallback(it) {
   } else if (ext === 'pdf' || ext === 'html' || ext === 'htm') {
     body.innerHTML = '<iframe class="preview-iframe" src="' + url + '"></iframe>';
   } else if (it.isGoogleDoc) {
-    body.innerHTML = '<div class="empty"><div style="font-size:44px">📝</div><h3>' + esc(it.name) + '</h3>'
+    body.innerHTML = '<div class="empty"><div style="font-size:44px">📝</div><h3 translate="no">' + esc(it.name) + '</h3>'
       + '<p>Documento nativo do Google Drive.</p>'
       + '<div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">'
       + (it.webViewLink ? '<a class="btn primary" href="' + esc(it.webViewLink) + '" target="_blank" rel="noopener">🌐 Abrir no Google Docs</a>' : '')
       + '<a class="btn" href="' + url + '?download=1" download>↓ Exportar para o PC</a></div></div>';
   } else {
-    body.innerHTML = '<div class="empty"><div style="font-size:44px">' + fileEmoji(it.category) + '</div><h3>' + esc(it.name) + '</h3>'
+    body.innerHTML = '<div class="empty"><div style="font-size:44px">' + fileEmoji(it.category) + '</div><h3 translate="no">' + esc(it.name) + '</h3>'
       + '<p>Tamanho: ' + fmtBytes(it.size) + (it.partCount > 1 ? (' · ' + it.partCount + ' partes de 512 MiB remontadas') : '') + '</p>'
       + '<a class="btn primary" href="' + url + '?download=1" download>↓ Descarregar para o PC</a></div>';
   }
@@ -388,10 +477,10 @@ async function loadDetails(p) {
       ? '☁️ Google Drive (API v3 · Tempo real)'
       : '✈️ Telegram (compatível com o formato TeleDrive)';
     document.getElementById('detailsBody').innerHTML = ''
-      + '<div style="display:flex;align-items:center;gap:10px"><div class="ico ' + info.category + '">' + fileEmoji(info.category) + '</div><b style="word-break:break-word">' + esc(info.name) + '</b></div>'
+      + '<div style="display:flex;align-items:center;gap:10px"><div class="ico ' + info.category + '">' + fileEmoji(info.category) + '</div><b translate="no" style="word-break:break-word">' + esc(info.name) + '</b></div>'
       + '<div class="kv"><label>Nuvem</label><div class="val">' + cloudLbl + '</div></div>'
       + '<div class="kv"><label>Tamanho</label><div class="val">' + (info.type === 'dir' ? 'Pasta' : fmtBytes(info.size) + (info.partCount > 1 ? (' (' + info.partCount + ' partes de 512 MiB)') : '')) + '</div></div>'
-      + '<div class="kv"><label>Caminho no Drive</label><div class="val">' + esc(info.path) + '</div></div>'
+      + '<div class="kv"><label>Caminho no Drive</label><div class="val" translate="no">' + esc(info.path) + '</div></div>'
       + (info.mountPath ? '<div class="kv"><label>Caminho no Disco Virtual (VLC / Explorador)</label><div class="val">' + esc(info.mountPath) + '</div><button class="btn sm" data-cp="' + esc(info.mountPath) + '" onclick="copyText(this.dataset.cp)">📋 Copiar caminho</button></div>' : '')
       + '<div class="kv"><label>Modificado</label><div class="val">' + fmtDate(info.mtime) + '</div></div>'
       + '<div class="kv"><label>MIME</label><div class="val">' + esc(info.mime) + '</div></div>';

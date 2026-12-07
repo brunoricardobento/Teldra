@@ -87,7 +87,7 @@ function linhaOperacao(op) {
   const pct = temPct ? Math.min(100, Math.round((op.feitos / op.total) * 100)) : 0;
   const det = (op.aCancelar ? 'A cancelar… ' : '') + (temPct ? op.feitos + ' de ' + op.total + ' ficheiro' + (op.total === 1 ? '' : 's') + ' · ' : 'À espera do Telegram · ') + seg + ' s';
   const b = '<button class="tray-cancel" data-op="' + esc(op.id) + '" onclick="event.stopPropagation();cancelarOperacao(this.dataset.op)" title="Cancelar pedido">✕</button>';
-  return '<div class="tray-item"><div class="tray-row-hd"><span class="tray-nome" title="' + esc(op.rotulo) + '">' + esc(op.rotulo) + '</span>'
+  return '<div class="tray-item"><div class="tray-row-hd"><span class="tray-nome" translate="no" title="' + esc(op.rotulo) + '">' + esc(op.rotulo) + '</span>'
     + '<span style="display:flex;align-items:center;gap:6px">' + (temPct ? '<span>' + pct + '%</span>' : '') + b + '</span></div>'
     + '<div class="tray-det">' + esc(det) + '</div>'
     + '<div class="bar' + (temPct ? '' : ' bar-indef') + '"><div style="width:' + (temPct ? pct : 35) + '%"></div></div></div>';
@@ -112,7 +112,7 @@ function escolher(titulo, texto, botoes) {
 }
 
 function linhaTransferencia(nome, pct, detalhe, botao) {
-  return '<div class="tray-item"><div class="tray-row-hd"><span class="tray-nome" title="' + esc(nome) + '">' + esc(nome) + '</span>'
+  return '<div class="tray-item"><div class="tray-row-hd"><span class="tray-nome" translate="no" title="' + esc(nome) + '">' + esc(nome) + '</span>'
     + '<span style="display:flex;align-items:center;gap:6px"><span>' + pct + '%</span>' + (botao || '') + '</span></div>'
     + (detalhe ? '<div class="tray-det">' + esc(detalhe) + '</div>' : '')
     + '<div class="bar"><div style="width:' + pct + '%"></div></div></div>';

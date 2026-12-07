@@ -207,7 +207,7 @@ function renderSheetEditor() {
     }
     return Math.max(115, Math.min(340, maxLen * 8 + 24));
   });
-  const tabsHtml = docEd.sheets.map((s, i) => '<button class="btn sm ' + (i === docEd.activeSheet ? 'primary' : '') + '" onclick="docEd.activeSheet=' + i + ';renderSheetEditor()">' + esc(s.name) + '</button>').join('');
+  const tabsHtml = docEd.sheets.map((s, i) => '<button class="btn sm ' + (i === docEd.activeSheet ? 'primary' : '') + '" onclick="docEd.activeSheet=' + i + ';renderSheetEditor()" translate="no">' + esc(s.name) + '</button>').join('');
   let tbl = '<table class="sheet-tbl"><thead><tr><th style="width:42px;min-width:42px">#</th>';
   for (let c = 0; c < cols; c++) tbl += '<th style="width:' + colWidths[c] + 'px;min-width:' + colWidths[c] + 'px">' + colLetter(c) + '</th>';
   tbl += '</tr></thead><tbody>';
@@ -506,13 +506,13 @@ async function openStandalonePopup(mode, popPath) {
     ? '<img src="' + url + '" alt="' + esc(fname) + '">'
     : (isFrame
       ? '<iframe src="' + url + '"></iframe>'
-      : '<div class="empty"><div style="font-size:52px">📄</div><h3>' + esc(fname) + '</h3>'
+      : '<div class="empty"><div style="font-size:52px">📄</div><h3 translate="no">' + esc(fname) + '</h3>'
         + '<p>Este tipo de ficheiro não tem pré-visualização embutida direta.</p>'
         + '<div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">'
         + '<a class="btn primary" href="' + url + '" target="_blank" rel="noopener">🌐 Abrir direto</a>'
         + '<a class="btn ok" href="' + url + '?download=1" download="' + esc(fname) + '">↓ Descarregar</a>'
         + '</div></div>');
-  sv.innerHTML = '<div class="sv-hd"><b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📄 ' + esc(fname) + '</b>'
+  sv.innerHTML = '<div class="sv-hd"><b translate="no" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📄 ' + esc(fname) + '</b>'
     + '<div style="display:flex;gap:8px;align-items:center">'
     + '<a class="btn primary sm" href="' + url + '?download=1" download="' + esc(fname) + '">↓ Descarregar</a>'
     + '<button class="btn sm" onclick="window.close()">✕</button>'

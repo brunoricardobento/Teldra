@@ -117,6 +117,7 @@ const { normalizarRate } = require('./src/telegram');
 const { montarComRclone, abrirJanelaApp, encontrarRclone, rotuloVolume, pastaLivreLinux } = require('./src/rclone-mount');
 const { abrirJanelaPainel, fecharJanelaPainel, iniciarBandeja } = require('./src/janela');
 const { encontrarFerramentaMedia, encontrarVlc } = require('./src/media-subs');
+const miniaturas = require('./src/miniaturas');
 const EXT_MEDIA_SISTEMA = /\.(mp4|m4v|mkv|webm|avi|mov|wmv|flv|mpg|mpeg|ts|m2ts|3gp|ogv|vob|rmvb|rm|mp3|m4a|aac|flac|ogg|oga|opus|wav|wma|mka)$/i;
 const { listarLetrasWindows, estadoArranqueAutomatico, definirArranqueAutomatico } = require('./src/system-settings');
 const { migrarArranqueAntigo, traduzirPontoAntigo } = require('./src/migracao-nome');
@@ -208,6 +209,8 @@ async function fazerLoginCli(cfg, usarQr) {
 
 // ==================== SERVIDOR MULTI-NUVEM ====================
 async function iniciarServidor(cfg, opts) {
+  // Fotogramas dos vídeos nas Miniaturas: só com ffmpeg; guardados para sempre em dados/miniaturas
+  miniaturas.configurarVideo({ ligado: cfg.miniaturasVideo !== false, dir: path.join(DIR, 'miniaturas'), ffmpeg: () => encontrarFerramentaMedia('ffmpeg') });
   // Reinício pedido pelo painel: espera que a instância anterior largue a porta e os discos.
   const pidAnterior = Number(process.env.TELDRA_ESPERAR_PID || 0);
   delete process.env.TELDRA_ESPERAR_PID;
@@ -2000,6 +2003,8 @@ async function iniciarServidor(cfg, opts) {
         autoStart: estadoArranqueAutomatico(),
         syncPaused: !!cfg.syncPaused,
         aoFecharJanela: cfg.aoFecharJanela === 'sair' ? 'sair' : 'bandeja',
+        miniaturasVideo: cfg.miniaturasVideo !== false,
+        idioma: ['pt', 'en'].includes(cfg.idioma) ? cfg.idioma : 'auto',
         bandejaAtiva: !!bandeja,
         componentes: {
           ffmpeg: !!encontrarFerramentaMedia('ffmpeg'), vlc: encontrarVlc() ? encontrarVlc().nome : '',
@@ -2017,6 +2022,22 @@ async function iniciarServidor(cfg, opts) {
       if (body.aoFecharJanela === 'sair' || body.aoFecharJanela === 'bandeja') {
         cfg.aoFecharJanela = body.aoFecharJanela;
         gravarConfig(cfg);
+      }
+      if (typeof body.miniaturasVideo === 'boolean') {
+        cfg.miniaturasVideo = body.miniaturasVideo;
+        gravarConfig(cfg);
+        miniaturas.configurarVideo({ ligado: body.miniaturasVideo });
+      }
+      // Idioma escolhido no painel: o ícone da bandeja recomeça já no idioma novo.
+      if (['auto', 'pt', 'en'].includes(body.idioma) && body.idioma !== (cfg.idioma || 'auto')) {
+        cfg.idioma = body.idioma;
+        gravarConfig(cfg);
+        if (bandeja) {
+          const antiga = bandeja;
+          bandeja = null;
+          antiga.once('exit', () => { if (!aSair && !reiniciando) bandeja = iniciarBandeja(__dirname, log, DIR, cfg.idioma); });
+          try { antiga.kill(); } catch {}
+        }
       }
       if (typeof body.syncPaused === 'boolean') {
         cfg.syncPaused = body.syncPaused;
@@ -2371,7 +2392,7 @@ async function iniciarServidor(cfg, opts) {
   // Documentos da Google (.gsheet, .gdoc, .gform…): o sistema passa a mostrá-los como «Google Sheets» e a
   // abri-los no navegador (no Windows só se a app oficial da Google não tratar deles). Em segundo plano.
   setTimeout(() => { require('./src/tipos-google').registarNoSistema({ appDir: __dirname, log }); }, 4000).unref();
-  bandeja = iniciarBandeja(__dirname, log, DIR);
+  bandeja = iniciarBandeja(__dirname, log, DIR, cfg.idioma);
   if (bandeja) log('A pôr o ícone do Teldra na bandeja de notificações...');
   else log('Sem ícone na bandeja neste sistema.');
   log('Ao fechar o painel: ' + (cfg.aoFecharJanela === 'sair' ? 'sair do Teldra (escolhido nas Definições).' : 'fica na bandeja.'));

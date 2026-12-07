@@ -225,7 +225,7 @@ function renderFolderTree(folders) {
     const dropAttr = f.origem === 'both'
       ? (' data-drop-vpath="' + esc(f.vpath) + '"')
       : (' data-drop-path="' + esc(f.path) + '"');
-    return '<div class="tree-item ' + (active ? 'active' : '') + '" style="padding-left:' + (6 + depth * 12) + 'px" data-path="' + esc(f.vpath) + '"' + dropAttr + ' onclick="go(this.dataset.path)">' + expBtn + '<span>📁</span><span style="overflow:hidden;text-overflow:ellipsis">' + esc(f.name) + '</span>' + tag + '</div>';
+    return '<div class="tree-item ' + (active ? 'active' : '') + '" style="padding-left:' + (6 + depth * 12) + 'px" data-path="' + esc(f.vpath) + '"' + dropAttr + ' onclick="go(this.dataset.path)">' + expBtn + '<span>📁</span><span translate="no" style="overflow:hidden;text-overflow:ellipsis">' + esc(f.name) + '</span>' + tag + '</div>';
   }).join('');
   bindDropTargets(el);
 }
@@ -367,7 +367,7 @@ function updateChrome() {
     segs.forEach((s, i) => {
       acc += '/' + s;
       const isLast = i === segs.length - 1;
-      html += '<span class="sep">/</span><span class="crumb ' + (isLast ? 'current' : '') + '" data-path="' + esc(acc) + '" data-drop-vpath="' + esc(acc) + '" onclick="go(this.dataset.path)">' + esc(s) + '</span>';
+      html += '<span class="sep">/</span><span class="crumb ' + (isLast ? 'current' : '') + '" data-path="' + esc(acc) + '" data-drop-vpath="' + esc(acc) + '" onclick="go(this.dataset.path)" translate="no">' + esc(s) + '</span>';
     });
     crumbsEl.innerHTML = html;
     bindDropTargets(crumbsEl);
@@ -409,16 +409,24 @@ function dataChaveCurta(ms) {
   const d = new Date(ms), z = (n) => (n < 10 ? '0' : '') + n;
   return z(d.getDate()) + '-' + z(d.getMonth() + 1) + '-' + d.getFullYear() + ' ' + z(d.getHours()) + ':' + z(d.getMinutes());
 }
-function seloChaveAntigaHtml(it) {
+function seloChaveAntigaHtml(it, curto) {
   const t = it && it.chaveTipo;
+  // Nas Miniaturas o cartão é estreito: só o ícone e o nome curto; a data fica na dica (tooltip)
+  if (curto && t) {
+    const d = it.chaveData ? dataChaveCurta(it.chaveData) : '';
+    const dica = (x) => esc(i18n(d ? x + ' (' + d + ')' : x));
+    if (t === 'teledrive') return '<span class="badge chave-td" title="' + dica('Cifrado com a Chave TeleDrive: abre no Teldra e no telemóvel') + '">🔑 TeleDrive</span>';
+    if (t === 'teldra') return '<span class="badge propria" title="' + dica('Cifrado com a Chave Teldra deste disco: só abre no Teldra') + '">🔐 Teldra</span>';
+    if (t === 'retirada') return '<span class="badge antiga" title="' + dica('Cifrado com uma chave retirada: só abre neste PC. Clique direito → Atualizar cifra') + '">⚠ Chave retirada</span>';
+  }
   const dt = it && it.chaveData ? ' de ' + dataChaveCurta(it.chaveData) : '';
   if (t === 'teledrive') return '<span class="badge chave-td" title="Cifrado com a Chave TeleDrive: abre no Teldra e no telemóvel">🔑 Chave TeleDrive' + dt + '</span>';
   if (t === 'teldra') return '<span class="badge propria" title="Cifrado com a Chave Teldra deste disco: só abre no Teldra">🔐 Chave Teldra' + dt + '</span>';
   if (t === 'retirada') return '<span class="badge antiga" title="Cifrado com uma chave retirada: só abre neste PC. Clique direito → Atualizar cifra">⚠ Chave retirada' + dt + '</span>';
   return '';
 }
-function cloudBadgeHtml(it) {
-  return seloChaveAntigaHtml(it) + origemBadgeHtml(it);
+function cloudBadgeHtml(it, curto) {
+  return seloChaveAntigaHtml(it, curto) + origemBadgeHtml(it);
 }
 function origemBadgeHtml(it) {
   if (state.multiDisco && it.disco) return '<span class="badge tg" title="Disco Telegram de onde vem">✈️ ' + esc(it.disco) + '</span>';
@@ -427,6 +435,20 @@ function origemBadgeHtml(it) {
   if (it.origem === 'gdrive' || it.backend === 'gdrive') return '<span class="badge gd" title="Google Drive">☁️ Google Drive</span>';
   return '<span class="badge tg" title="Telegram">✈️ Telegram</span>';
 }
+
+/** Miniaturas (servidor: /_api/miniatura). Imagens, documentos e capas de música; o navegador só as pede quando aparecem. */
+function temMiniatura(it) {
+  if (!it || it.type !== 'file' || !(it.size > 0)) return false;
+  if (it.category === 'video') return !!(state.status && state.status.miniVideo) && !/\.(rmvb|rm)$/i.test(it.name || ''); // só com ffmpeg e a opção ligada
+  return it.category === 'image' || it.category === 'doc' || it.category === 'audio';
+}
+/** Pré-visualização do cartão. Vídeo: o ícone fica até o fotograma chegar (pode demorar, é feito em segundo plano). */
+function htmlPreviaCartao(it) {
+  if (!temMiniatura(it)) return '';
+  if (it.category === 'video') return '<div class="card-prev video"><span class="prev-ico">' + fileEmoji('video') + '</span><img class="sobre" loading="lazy" alt="" src="' + esc(urlMiniatura(it)) + '" onload="this.classList.add(\'ok\')" onerror="this.remove()"></div>';
+  return '<div class="card-prev ' + it.category + '"><img loading="lazy" alt="" src="' + esc(urlMiniatura(it)) + '" onerror="this.parentNode.remove()"></div>';
+}
+function urlMiniatura(it) { return '/_api/miniatura?path=' + encodeURIComponent(it.path) + '&v=' + (it.size || 0) + '-' + (it.mtime || ''); }
 
 function renderItems() {
   const el = document.getElementById('content');
@@ -455,7 +477,7 @@ function renderItems() {
   if (state.view === 'miniaturas') {
     el.innerHTML = '<div class="grid">' + state.items.map((it, idx) => {
       const sel = state.selected.has(it.path);
-      const cBadge = cloudBadgeHtml(it);
+      const cBadge = cloudBadgeHtml(it, true);
       const badge = it.partCount > 1 ? '<span class="badge td">' + it.partCount + ' partes</span>' : '';
       const dropAttr = it.type === 'dir'
         ? (it.merged ? (' data-drop-vpath="' + esc(it.vpath || it.path) + '"') : (' data-drop-path="' + esc(it.path) + '"'))
@@ -468,13 +490,14 @@ function renderItems() {
         + '<input type="checkbox" class="chk" ' + (sel ? 'checked' : '') + ' onclick="event.stopPropagation();toggleSelect(' + idx + ',event)">'
         + '<div class="ico ' + it.category + '">' + fileEmoji(it.category) + '</div>'
         + '</div>'
-        + '<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end">'
+        + '<div class="card-selos">'
         + cBadge + badge
         + '<button class="star-btn ' + (it.fav ? 'on' : '') + '" onclick="event.stopPropagation();toggleStar(' + idx + ')" title="Estrela">' + (it.fav ? '★' : '☆') + '</button>'
         + '</div></div>'
-        + '<div class="card-name" title="' + esc(it.path) + '">' + esc(it.name) + '</div>'
+        + htmlPreviaCartao(it)
+        + '<div class="card-name" translate="no" title="' + esc(it.path) + '">' + esc(it.name) + '</div>'
         + (showFolderLoc ? '<div class="card-sub" data-path="' + esc(locPath) + '" onclick="event.stopPropagation();go(this.dataset.path)" title="Abrir pasta">📁 ' + esc(locPath === '/' ? 'Meu Drive' : locPath) + '</div>' : '')
-        + '<div class="card-meta"><span>' + (it.type === 'dir' ? (it.merged ? 'Pasta fundida' : 'Pasta') : fmtBytes(it.size)) + '</span><span>' + (it.mtime ? new Date(it.mtime).toLocaleDateString('pt-PT') : '') + '</span></div>'
+        + '<div class="card-meta"><span>' + (it.type === 'dir' ? (it.merged ? 'Pasta fundida' : 'Pasta') : fmtBytes(it.size)) + '</span><span>' + (it.mtime ? new Date(it.mtime).toLocaleDateString(LOCALE) : '') + '</span></div>'
         + '<div class="card-acts" onclick="event.stopPropagation()">'
         + (it.type === 'file' ? '<button class="btn sm" onclick="openItem(' + idx + ')">▶ Abrir</button><a class="btn sm" href="' + encPath(it.path) + '?download=1" download>↓</a>' : '<button class="btn sm" onclick="openItem(' + idx + ')">Abrir</button>')
         + (!it.merged ? '<button class="btn sm" onclick="openMoveModal([state.items[' + idx + '].path])" title="Mover para...">📦</button>' : '')
@@ -565,7 +588,7 @@ function renderTrash(el) {
         + '<div class="ico ' + (it.tipo === 'dir' ? 'dir' : 'doc') + '">' + (it.tipo === 'dir' ? '📁' : '📄') + '</div>'
         + '</div>'
         + '<div style="display:flex;align-items:center;gap:4px">' + cloudBadgeHtml(it) + '</div></div>'
-        + '<div class="card-name" title="' + esc(it.originalPath || it.name) + '">' + esc(it.name) + '</div>'
+        + '<div class="card-name" translate="no" title="' + esc(it.originalPath || it.name) + '">' + esc(it.name) + '</div>'
         + '<div class="card-sub">' + esc(it.originalPath || '') + '</div>'
         + '<div class="card-meta"><span>' + (it.tipo === 'dir' ? 'Pasta' : fmtBytes(it.size)) + '</span><span>' + it.daysLeft + ' dia(s)</span></div>'
         + '<div class="card-acts" onclick="event.stopPropagation()">'
@@ -584,7 +607,7 @@ function renderTrash(el) {
       const sel = state.trashSelected.has(k);
       return '<tr class="' + (sel ? 'selected' : '') + '" data-tkey="' + esc(k) + '" onclick="toggleTrashSelect(this.dataset.tkey)">'
         + '<td onclick="event.stopPropagation()"><input type="checkbox" class="chk" ' + (sel ? 'checked' : '') + ' data-tkey="' + esc(k) + '" onclick="toggleTrashSelect(this.dataset.tkey)"></td>'
-        + '<td><div class="row-name"><span>' + (it.tipo === 'dir' ? '📁' : '📄') + '</span><span>' + esc(it.name) + '</span>' + cloudBadgeHtml(it) + '</div><div style="font-size:11px;color:var(--muted)">' + esc(it.originalPath || '') + '</div></td>'
+        + '<td><div class="row-name"><span>' + (it.tipo === 'dir' ? '📁' : '📄') + '</span><span translate="no">' + esc(it.name) + '</span>' + cloudBadgeHtml(it) + '</div><div style="font-size:11px;color:var(--muted)">' + esc(it.originalPath || '') + '</div></td>'
         + '<td><span class="badge trash">' + (it.tipo === 'dir' ? 'Pasta' : (it.partCount > 1 ? it.partCount + ' partes' : 'Ficheiro')) + '</span></td>'
         + '<td style="color:var(--muted)">' + (it.tipo === 'dir' ? '—' : fmtBytes(it.size)) + '</td>'
         + '<td style="color:var(--muted)">' + it.daysLeft + ' dia(s)</td>'
