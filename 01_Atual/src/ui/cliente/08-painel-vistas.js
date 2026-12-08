@@ -185,6 +185,7 @@ function iniciarAjusteColuna(ev, id) {
     const w = Math.max(60, Math.round(w0 + e.clientX - x0));
     col.style.width = w + 'px';
     colunas()[id] = w;
+    ajustarLarguraTabela();
   }, function () {
     guardarColunas();
     marcarAjusteRecente();
@@ -212,13 +213,28 @@ function colunasDetalhes(mostrarPasta) {
     { id: 'tamanho', titulo: 'Tamanho', ord: 'size', num: true },
   ].filter(Boolean);
 }
+// A tabela só ocupa a largura das colunas (até Tamanho). O que sobra à direita é o fundo da
+// pasta, como no Explorador: clique direito dá o menu do espaço vazio e arrastar faz seleção
+// por retângulo (ambos tratam o #content como espaço vazio).
+const LARGURA_CAIXA_DETALHES = 34;
+function larguraTabelaDetalhes(cols) {
+  const lc = colunas();
+  return cols.reduce(function (soma, c) { return soma + (lc[c.id] || COLUNAS_PADRAO[c.id] || 120); }, LARGURA_CAIXA_DETALHES);
+}
+function ajustarLarguraTabela() {
+  const tab = document.querySelector('#content table.list.detalhes');
+  if (!tab) return;
+  let soma = LARGURA_CAIXA_DETALHES;
+  tab.querySelectorAll('col[data-col]').forEach(function (c) { soma += parseInt(c.style.width, 10) || 0; });
+  tab.style.width = soma + 'px';
+}
 function renderDetalhes(el, mostrarPasta) {
   const cols = colunasDetalhes(mostrarPasta);
   const lc = colunas();
   const todos = state.items.length > 0 && state.items.every(function (it) { return state.selected.has(it.path); });
-  let h = '<table class="list detalhes"><colgroup><col style="width:34px">'
+  let h = '<table class="list detalhes" style="width:' + larguraTabelaDetalhes(cols) + 'px"><colgroup><col style="width:' + LARGURA_CAIXA_DETALHES + 'px">'
     + cols.map(function (c) { return '<col data-col="' + c.id + '" style="width:' + (lc[c.id] || COLUNAS_PADRAO[c.id]) + 'px">'; }).join('')
-    + '<col></colgroup><thead><tr>'
+    + '</colgroup><thead><tr>'
     + '<th><input type="checkbox" class="chk" ' + (todos ? 'checked' : '') + ' onclick="toggleSelectAllChk(this.checked)"></th>'
     + cols.map(function (c) {
       const ativa = c.ord && state.sort === c.ord;
@@ -227,7 +243,7 @@ function renderDetalhes(el, mostrarPasta) {
         + esc(c.titulo) + (ativa ? '<span class="seta-ord">' + (state.sortDir === 'asc' ? '▲' : '▼') + '</span>' : '')
         + '<span class="col-ajuste" onclick="event.stopPropagation()" onmousedown="iniciarAjusteColuna(event,\'' + c.id + '\')" ondblclick="reporColuna(event,\'' + c.id + '\')" title="Arraste para mudar a largura · duplo clique repõe"></span></th>';
     }).join('')
-    + '<th></th></tr></thead><tbody>';
+    + '</tr></thead><tbody>';
   h += state.items.map(function (it, idx) {
     const sel = state.selected.has(it.path);
     const locPath = it.vParentDir || it.parentDir || '/';
@@ -242,8 +258,7 @@ function renderDetalhes(el, mostrarPasta) {
       + (mostrarPasta ? '<td onclick="event.stopPropagation()" title="' + esc(locPath) + '"><span class="crumb" data-path="' + esc(locPath) + '" onclick="go(this.dataset.path)">📁 ' + esc(locPath === '/' ? i18n('Meu Drive') : locPath) + '</span></td>' : '')
       + '<td>' + fmtDataCompleta(it.mtime) + '</td>'
       + '<td>' + esc(tipoLegivel(it)) + '</td>'
-      + '<td class="num">' + (it.type === 'dir' ? '' : fmtBytes(it.size)) + '</td>'
-      + '<td></td></tr>';
+      + '<td class="num">' + (it.type === 'dir' ? '' : fmtBytes(it.size)) + '</td></tr>';
   }).join('');
   el.innerHTML = h + '</tbody></table>';
 }
@@ -256,9 +271,9 @@ function renderIcones(el) {
       + '<input type="checkbox" class="chk" ' + (sel ? 'checked' : '') + ' onclick="event.stopPropagation();toggleSelect(' + idx + ',event)">'
       + (it.fav ? '<span class="icone-estrela">★</span>' : '')
       + '<div class="icone-img">' + (temMiniatura(it) && it.category === 'video'
-        ? '<span>' + fileEmoji('video') + '</span><img class="icone-mini video sobre" loading="lazy" alt="" src="' + esc(urlMiniatura(it)) + '" onload="this.classList.add(\'ok\')" onerror="this.remove()">'
+        ? '<span>' + fileEmoji('video') + '</span><img class="icone-mini video sobre" alt="" data-mini="' + esc(urlMiniatura(it)) + '" onload="this.classList.add(\'ok\')" onerror="this.remove()">'
         : temMiniatura(it)
-        ? '<img class="icone-mini ' + it.category + '" loading="lazy" alt="" src="' + esc(urlMiniatura(it)) + '" onerror="this.outerHTML=\'' + fileEmoji(it.category) + '\'">'
+        ? '<img class="icone-mini ' + it.category + '" alt="" data-mini="' + esc(urlMiniatura(it)) + '" onerror="this.outerHTML=\'' + fileEmoji(it.category) + '\'">'
         : fileEmoji(it.category)) + '</div>'
       + '<div class="icone-nome" translate="no">' + esc(it.name) + '</div></div>';
   }).join('') + '</div>';

@@ -122,8 +122,7 @@ async function recolherEntradas(entradas) {
 async function enviarArrastados(dt) {
   const entradas = entradasArrastadas(dt);
   if (!entradas.some(en => en.isDirectory)) return uploadQueue([...dt.files]);
-  toast('A ler as pastas arrastadas...', 3000);
-  const r = await recolherEntradas(entradas);
+  const r = await emCurso('A ler as pastas arrastadas…', function () { return recolherEntradas(entradas); });
   if (!r.ficheiros.length && !r.pastasVazias.length) { toast('As pastas arrastadas estão vazias.'); return; }
   return uploadQueue(r.ficheiros, true, r.pastasVazias);
 }
@@ -359,8 +358,9 @@ async function confirmEmptyTrash() {
 
 async function syncNow() {
   const eff = effectiveSources();
-  toast('A sincronizar...');
-  try { await api('/_api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sources: eff }) }); toast('Sincronização concluída.'); await loadList(); }
-  catch (e) { toast('Falha: ' + e.message); }
+  return emCurso('A sincronizar…', async function () {
+    try { await api('/_api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sources: eff }) }); await loadList(); toast('Sincronização concluída.'); }
+    catch (e) { toast('Falha: ' + e.message, 6000); }
+  }, 'sincronizar');
 }
 

@@ -21,7 +21,10 @@ const API_BASE = 'https://www.googleapis.com/drive/v3';
 const UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
 const OAUTH_AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
 const OAUTH_TOKEN = 'https://oauth2.googleapis.com/token';
-const FILE_FIELDS = 'id,name,mimeType,size,parents,modifiedTime,createdTime,starred,trashed,webViewLink';
+const FILE_FIELDS = 'id,name,mimeType,size,parents,modifiedTime,createdTime,starred,trashed,ownedByMe,webViewLink,shortcutDetails(targetId,targetMimeType)';
+const SHORTCUT_MIME = 'application/vnd.google-apps.shortcut';
+/** Sobe quando a cache precisa de uma varredura total nova (2: atalhos do Drive e ficheiros de outros autores). */
+const VERSAO_CACHE = 2;
 const UPLOAD_CHUNK = 8 * 1024 * 1024; // 8 MiB (múltiplo obrigatório de 256 KiB no Google Drive Resumable Upload)
 
 /** Chave fixa pública do rclone (MIT) usada para ofuscar tokens nos ficheiros de config dele. */
@@ -86,6 +89,7 @@ class PonteGoogleDrive {
       rootId: 'root',
       startPageToken: '',
       syncedAt: 0,
+      versao: VERSAO_CACHE,
       items: {}, // id -> { id, name, mimeType, size, parents, mtime, ctime, starred, trashed, webViewLink }
     };
     this.subRaiz = '/';
@@ -95,6 +99,7 @@ class PonteGoogleDrive {
     /** Função injetável para renovar tokens emitidos pelo cliente rclone (sem client_secret local). */
     this.tokenRefresher = null;
     this._pathToId = new Map(); // normalized internal path (lowercase) -> gdId
+    this._atalhoPorCaminho = new Map(); // caminho de um atalho de pasta (lowercase) -> id do atalho
     this._idToPath = new Map(); // gdId -> normalized internal path
     this._carregar();
   }
@@ -108,6 +113,8 @@ class PonteGoogleDrive {
       const c = JSON.parse(fs.readFileSync(this.arqCache, 'utf8'));
       if (c && typeof c === 'object' && c.items && typeof c.items === 'object') {
         Object.assign(this.cache, c);
+        // Cache de uma versão antiga: mostra-a já, mas a próxima sincronização é total (campos novos).
+        if (c.versao !== VERSAO_CACHE) { this.cache.startPageToken = ''; this.cache.versao = VERSAO_CACHE; }
       }
     } catch {}
   }
@@ -364,6 +371,7 @@ class PonteGoogleDrive {
     this._guardarAuth();
     this.cache = { rootId: 'root', startPageToken: '', syncedAt: 0, items: {} };
     this._pathToId.clear();
+    this._atalhoPorCaminho.clear();
     this._idToPath.clear();
     try { fs.rmSync(this.arqCache, { force: true }); } catch {}
   }
@@ -395,7 +403,9 @@ class PonteGoogleDrive {
       ctime: f.createdTime ? Date.parse(f.createdTime) : Date.now(),
       starred: !!f.starred,
       trashed: !!f.trashed,
+      ...(f.ownedByMe === false ? { deOutro: true } : {}),
       webViewLink: f.webViewLink || '',
+      ...(f.shortcutDetails?.targetId ? { alvoId: String(f.shortcutDetails.targetId), alvoMime: String(f.shortcutDetails.targetMimeType || '') } : {}),
     };
   }
 
@@ -412,13 +422,13 @@ class PonteGoogleDrive {
     } catch {}
     await this._carregarSobre();
 
-    // 3. Lista ficheiros e pastas do Meu Drive (ativos + lixo)
+    // 3. Lista tudo o que a conta vê (ativos + lixo). Sem filtrar por dono: numa pasta partilhada há ficheiros
+    //    de outros autores, e o site mostra-os. O que não está pendurado no Meu Drive cai fora na árvore.
     const novos = {};
     let pageToken = '';
     for (let page = 0; page < 50; page++) {
       if (page > 0 && this.auth.clientSource === 'rclone') await this._sleep(300);
       const qs = new URLSearchParams({
-        q: "'me' in owners",
         spaces: 'drive',
         pageSize: '1000',
         fields: `nextPageToken,files(${FILE_FIELDS})`,
@@ -491,6 +501,25 @@ class PonteGoogleDrive {
     const pastas = [];
     const ficheiros = [];
 
+    /** Nome no disco (com a extensão de exportação dos Docs) e sem colidir com outro item da mesma pasta. */
+    const caminhoUnico = (base, item, idReal) => {
+      let nome = sanitizarNome(item.name);
+      if (ehGoogleDoc(item.mimeType)) {
+        const exp = GDOC_EXPORT[item.mimeType];
+        if (exp && !nome.toLowerCase().endsWith(exp.ext)) nome += exp.ext;
+      }
+      let candidate = base + '/' + nome;
+      // Desambigua nomes duplicados na mesma pasta do Google Drive
+      if (pathToId.has(candidate.toLowerCase()) && pathToId.get(candidate.toLowerCase()) !== idReal) {
+        const ext = path.extname(nome);
+        const stem = ext ? nome.slice(0, -ext.length) : nome;
+        let n = 2;
+        while (pathToId.has((base + '/' + stem + ` (${n})` + ext).toLowerCase())) n++;
+        candidate = base + '/' + stem + ` (${n})` + ext;
+      }
+      return candidate;
+    };
+
     const resolverCaminho = (item, seen = new Set()) => {
       if (!item || item.trashed) return null;
       if (idToPath.has(item.id)) return idToPath.get(item.id);
@@ -499,32 +528,23 @@ class PonteGoogleDrive {
       const pid = item.parents?.[0];
       let base = '';
       if (!pid || pid === rootId || pid === 'root') {
+        // Sem pai visível e de outra pessoa = está só em «Partilhados comigo», não no Meu Drive.
+        if (!pid && item.deOutro) return null;
         base = '';
       } else {
         const pai = items[pid];
-        if (!pai || pai.trashed) return null; // órfão ou pai no lixo
+        if (!pai || pai.trashed) return null; // órfão, pai no lixo ou fora do Meu Drive
         const pPath = resolverCaminho(pai, seen);
         if (pPath === null) return null;
         base = pPath;
       }
-      let nome = sanitizarNome(item.name);
-      if (ehGoogleDoc(item.mimeType)) {
-        const exp = GDOC_EXPORT[item.mimeType];
-        if (exp && !nome.toLowerCase().endsWith(exp.ext)) nome += exp.ext;
-      }
-      let candidate = base + '/' + nome;
-      // Desambigua nomes duplicados na mesma pasta do Google Drive
-      if (pathToId.has(candidate.toLowerCase()) && pathToId.get(candidate.toLowerCase()) !== item.id) {
-        const ext = path.extname(nome);
-        const stem = ext ? nome.slice(0, -ext.length) : nome;
-        let n = 2;
-        while (pathToId.has((base + '/' + stem + ` (${n})` + ext).toLowerCase())) n++;
-        candidate = base + '/' + stem + ` (${n})` + ext;
-      }
+      const candidate = caminhoUnico(base, item, item.id);
       idToPath.set(item.id, candidate);
       pathToId.set(candidate.toLowerCase(), item.id);
       return candidate;
     };
+
+    const ehAtalhoPasta = (it) => it.mimeType === SHORTCUT_MIME && it.alvoMime === FOLDER_MIME && !!it.alvoId;
 
     // Pastas primeiro (ordem estável por id)
     const all = Object.values(items).sort((a, b) => a.name.localeCompare(b.name, 'pt') || a.id.localeCompare(b.id));
@@ -534,11 +554,55 @@ class PonteGoogleDrive {
       if (p) pastas.push({ ...it, path: p });
     }
     for (const it of all) {
-      if (it.trashed || it.mimeType === FOLDER_MIME) continue;
+      if (it.trashed || it.mimeType === FOLDER_MIME || ehAtalhoPasta(it)) continue;
       const p = resolverCaminho(it);
       if (p) ficheiros.push({ ...it, path: p });
     }
+
+    // Atalhos do Drive para pastas (ex.: uma pasta partilhada posta dentro de outra): no disco são a própria
+    // pasta, com o conteúdo do alvo, como na app oficial. Escrever lá dentro vai para a pasta alvo; apagar ou
+    // mover o atalho só mexe no atalho.
+    const atalhoPorCaminho = new Map();
+    const filhos = new Map();
+    for (const it of all) {
+      if (it.trashed) continue;
+      for (const pid of it.parents || []) {
+        if (!filhos.has(pid)) filhos.set(pid, []);
+        filhos.get(pid).push(it);
+      }
+    }
+    const espelhar = (alvoId, base, cadeia) => {
+      if (cadeia.size > 20) return;
+      for (const ch of filhos.get(alvoId) || []) {
+        const atalho = ehAtalhoPasta(ch);
+        const idReal = atalho ? ch.alvoId : ch.id;
+        if ((ch.mimeType === FOLDER_MIME || atalho) && cadeia.has(idReal)) continue; // ciclo
+        const p = caminhoUnico(base, ch, idReal);
+        pathToId.set(p.toLowerCase(), idReal);
+        if (atalho) atalhoPorCaminho.set(p.toLowerCase(), ch.id);
+        if (ch.mimeType === FOLDER_MIME || atalho) {
+          pastas.push({ ...ch, id: idReal, path: p });
+          espelhar(idReal, p, new Set([...cadeia, idReal]));
+        } else {
+          ficheiros.push({ ...ch, path: p });
+        }
+      }
+    };
+    // Primeiro os atalhos pendurados no Meu Drive (antes de espelhar, para não contar os de dentro dos alvos).
+    const atalhosTopo = [];
+    for (const it of all) {
+      if (it.trashed || !ehAtalhoPasta(it)) continue;
+      const p = resolverCaminho(it);
+      if (p) atalhosTopo.push([it, p]);
+    }
+    for (const [it, p] of atalhosTopo) {
+      pathToId.set(p.toLowerCase(), it.alvoId);
+      atalhoPorCaminho.set(p.toLowerCase(), it.id);
+      pastas.push({ ...it, id: it.alvoId, path: p });
+      espelhar(it.alvoId, p, new Set([it.alvoId]));
+    }
     pastas.sort((a, b) => a.path.length - b.path.length || a.path.localeCompare(b.path));
+    this._atalhoPorCaminho = atalhoPorCaminho;
     this._pathToId = pathToId;
     this._idToPath = idToPath;
     return { pastas, ficheiros };
@@ -591,8 +655,12 @@ class PonteGoogleDrive {
           nd.fav = !!f.starred;
           nd.mime = isGdoc ? exp.mime : (f.mimeType || mimePorNome(full));
           nd.isGoogleDoc = isGdoc;
-          nd.gMime = isGdoc ? f.mimeType : '';
-          nd.webViewLink = f.webViewLink || '';
+          // Atalho do Drive para um ficheiro: abre o alvo (com o tipo dele, ex. .gsheet), não a página do atalho.
+          const alvo = f.mimeType === SHORTCUT_MIME && f.alvoId ? f.alvoId : '';
+          nd.gMime = isGdoc ? (alvo && ehGoogleDoc(f.alvoMime) && f.alvoMime !== SHORTCUT_MIME ? f.alvoMime : f.mimeType) : '';
+          nd.webViewLink = alvo
+            ? (this.cache.items[alvo]?.webViewLink || `https://drive.google.com/open?id=${encodeURIComponent(alvo)}`)
+            : (f.webViewLink || '');
           nd.partCount = 1;
         }
       } catch {}
@@ -659,6 +727,36 @@ class PonteGoogleDrive {
     }
   }
 
+  /**
+   * Miniatura feita pela própria Google (imagens, vídeos, PDF, Office…): { mime, dados } ou null se não houver.
+   * Um pedido à API (thumbnailLink) e a imagem pequena, sem descarregar o ficheiro e sem novas tentativas:
+   * com limite de pedidos lança code EQUOTA (quem chama faz pausa). `signal` cancela.
+   */
+  async miniatura(gdId, { signal, tamanho = 320 } = {}) {
+    const { resp, text, json } = await this._fetchComRetry(
+      `${API_BASE}/files/${encodeURIComponent(gdId)}?fields=hasThumbnail,thumbnailLink&supportsAllDrives=true`,
+      { signal }, { maxRetries: 0, auth: true });
+    if (!resp.ok) {
+      const e = this._erroApi(resp.status, json, text);
+      if (this._ehErroQuotaOuTransitorio(resp.status, json, text) && (resp.status === 429 || resp.status === 403)) e.code = 'EQUOTA';
+      throw e;
+    }
+    const meta = await resp.json();
+    if (!meta || !meta.thumbnailLink) return null;
+    const link = /=s\d+$/.test(meta.thumbnailLink) ? meta.thumbnailLink.replace(/=s\d+$/, `=s${tamanho}`) : meta.thumbnailLink;
+    // Ficheiros privados: a imagem pede o token; se a Google a recusar com ele, tenta sem.
+    for (const auth of [true, false]) {
+      const r = await this._fetchComRetry(link, { signal }, { maxRetries: 0, auth });
+      if (r.resp.ok) {
+        const dados = Buffer.from(await r.resp.arrayBuffer());
+        if (dados.length < 64) return null;
+        return { mime: (r.resp.headers.get('content-type') || 'image/jpeg').split(';')[0], dados };
+      }
+      if (r.resp.status === 429) throw Object.assign(new Error('Google Drive: limite de pedidos nas miniaturas'), { code: 'EQUOTA' });
+    }
+    return null;
+  }
+
   /** Semáforo das leituras: espera por vez e devolve a função que a liberta. */
   _vezDeLer() {
     const LIMITE = 8;
@@ -677,6 +775,12 @@ class PonteGoogleDrive {
   }
 
   // ==================== OPERAÇÕES DE ESCRITA ====================
+  /** Item que se apaga/move/marca neste caminho: num atalho de pasta é o atalho, não a pasta alvo. */
+  _idDoItem(interno) {
+    const k = norm(interno || '/').toLowerCase();
+    return this._atalhoPorCaminho.get(k) || this._pathToId.get(k);
+  }
+
   async _garantirPastaInterna(caminhoInt) {
     const n = norm(caminhoInt || '/');
     if (n === '/') return this.cache.rootId || 'root';
@@ -795,7 +899,7 @@ class PonteGoogleDrive {
     const deInt = this.caminhoInterno(deDrive);
     const paraInt = this.caminhoInterno(paraDrive);
     if (deInt === '/' || paraInt === '/') throw Object.assign(new Error('Operação inválida na raiz'), { code: 'EPERM' });
-    const id = this._pathToId.get(deInt.toLowerCase());
+    const id = this._idDoItem(deInt);
     if (!id || !this.cache.items[id]) throw Object.assign(new Error('Item não encontrado no Google Drive'), { code: 'ENOENT' });
 
     const item = this.cache.items[id];
@@ -823,7 +927,7 @@ class PonteGoogleDrive {
   async apagar(caminhoDrive, { lixo = false, index = null } = {}) {
     const interno = this.caminhoInterno(caminhoDrive);
     if (interno === '/') throw Object.assign(new Error('Não é possível apagar a raiz'), { code: 'EPERM' });
-    const id = this._pathToId.get(interno.toLowerCase());
+    const id = this._idDoItem(interno);
     if (!id) throw Object.assign(new Error('Item não encontrado no Google Drive'), { code: 'ENOENT' });
     if (lixo) {
       const updated = await this._apiJson(`${API_BASE}/files/${encodeURIComponent(id)}?fields=${encodeURIComponent(FILE_FIELDS)}`, {
@@ -843,7 +947,7 @@ class PonteGoogleDrive {
 
   async alternarFavorito(caminhoDrive, fav, index) {
     const interno = this.caminhoInterno(caminhoDrive);
-    const id = this._pathToId.get(interno.toLowerCase());
+    const id = this._idDoItem(interno);
     if (!id) throw Object.assign(new Error('Item não encontrado no Google Drive'), { code: 'ENOENT' });
     const updated = await this._apiJson(`${API_BASE}/files/${encodeURIComponent(id)}?fields=${encodeURIComponent(FILE_FIELDS)}`, {
       method: 'PATCH',

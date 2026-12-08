@@ -1089,6 +1089,9 @@ class PonteTeleDrive {
           origem = tmpParte;
         }
         try {
+          // Ficheiro grande: se o Telegram pediu uma pausa (FloodWait) a meio, espera por ela em vez de
+          // recusar esta parte e deitar fora as que já subiram.
+          if (pi > 0 && typeof this.storage.esperarPausaFlood === 'function') await this.storage.esperarPausaFlood();
           const legenda = fCifra ? this._legenda(fCifra, params) : codificarManifesto(params);
           const r = await this.storage.uploadFile(
             origem, nomeParte, legenda,
@@ -1250,6 +1253,24 @@ class PonteTeleDrive {
     });
   }
 
+  /**
+   * Uma linha por envio no servidor.log (tamanho, tempo, velocidade e workers), para se perceber
+   * depois porque é que a velocidade mudou: Telegram mais lento, ritmo reduzido por FloodWait ou fila.
+   */
+  _registarEnvio(nome, tamanho, ms) {
+    try {
+      const mb = tamanho / 1048576;
+      const seg = Math.max(0.001, ms / 1000);
+      const vel = mb / seg;
+      const st = this.storage;
+      const w = st && typeof st.uploadWorkersEfetivos === 'function' ? st.uploadWorkersEfetivos() : null;
+      const max = st && st.uploadWorkers;
+      const rec = w != null && max && w < max ? ` · ${w} de ${max} workers (ritmo reduzido depois de um FloodWait)` : '';
+      const fmt = (n, d) => n.toFixed(d).replace('.', ',');
+      this.log(`[Envio] "${nome}" · ${fmt(mb, mb < 10 ? 2 : 1)} MB em ${fmt(seg, 1)} s (${vel >= 1 ? fmt(vel, 2) + ' MB/s' : Math.round(vel * 1024) + ' KB/s'})${rec}`);
+    } catch {}
+  }
+
   async uploadArquivo({ caminhoLocal, caminhoDrive, onProgress, index }) {
     return this._comLock(async () => {
       if (!this.ehCaminhoTeleDrive(caminhoDrive)) {
@@ -1279,12 +1300,14 @@ class PonteTeleDrive {
       fs.mkdirSync(this.tmpDir, { recursive: true });
       const cifrar = this.cifrarEnviosAtivo();
 
+      const tEnvio0 = Date.now();
       const r0 = await this._enviarPartes(caminhoLocal, {
         id: fileId, name: nome, folderPath: pastaInfo.relPath, folderId: pastaInfo.id,
         mime, size: tamanho, createdAt: now, modifiedAt: now,
       }, { cifrarCom: cifrar ? this.chaveDeEnvio() : null, onProgress, ref });
       Object.assign(partes, r0.partes);
       enviadosMsgIds.push(...r0.msgIds);
+      this._registarEnvio(nome, tamanho, Date.now() - tEnvio0);
 
       // Remove a versão anterior se era substituição (nunca toca em ficheiros internos!)
       for (const ant of existentesParaSubstituir) {

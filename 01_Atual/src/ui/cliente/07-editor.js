@@ -346,13 +346,14 @@ async function createNewDoc(kind) {
   const base = tgt ? (tgt.basePath === '/' ? '' : tgt.basePath) : (state.path === '/' ? '' : state.path);
   const fullPath = base + '/' + fname;
   try {
-    toast('A criar ' + fname + '...');
-    await api('/_api/doc/create', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: fullPath, kind, title: fname.replace(/.[^.]+$/, '') }),
+    await emCurso('A criar ' + fname + '…', async function () {
+      await api('/_api/doc/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: fullPath, kind, title: fname.replace(/.[^.]+$/, '') }),
+      });
+      await loadList();
     });
-    await loadList();
     if (!openStandaloneDocWindow({ path: fullPath, name: fname }, 'doc')) {
       await openDocEditor({ path: fullPath, name: fname });
     }

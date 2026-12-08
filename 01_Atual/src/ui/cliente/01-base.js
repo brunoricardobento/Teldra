@@ -223,6 +223,41 @@ function toast(msg, ms = 3400) {
   toast._t = setTimeout(() => el.classList.remove('show'), ms);
 }
 
+// ---------- Avisos de tarefas em curso ----------
+// Um pedido demorado (montar um disco num PC carregado pode levar mais de 1 min) fica no ecrã com
+// «Aguarde…» até acabar; só então aparece o aviso normal com o resultado (ou o erro). Nunca desaparece
+// sozinho ao fim de segundos, para não parecer que não funcionou.
+const tarefasUi = new Map();
+let tarefasSeq = 0;
+function desenharTarefas() {
+  const el = document.getElementById('toastTarefas');
+  if (!el) return;
+  const linhas = [...tarefasUi.values()];
+  el.innerHTML = linhas.map(t => '<div class="tarefa-linha"><span class="tarefa-roda" aria-hidden="true"></span><span>' + esc(t.msg) + '</span> <b>Aguarde…</b></div>').join('');
+  el.classList.toggle('show', linhas.length > 0);
+}
+/** Mostra uma tarefa em curso. Devolve { texto(nova), fim() }; fim() pode ser chamado várias vezes. */
+function avisoEspera(msg, chave) {
+  const id = ++tarefasSeq;
+  const t = { msg: String(msg), chave: chave || '' };
+  tarefasUi.set(id, t);
+  desenharTarefas();
+  return {
+    texto(m) { if (tarefasUi.has(id)) { t.msg = String(m); desenharTarefas(); } },
+    fim() { if (tarefasUi.delete(id)) desenharTarefas(); },
+  };
+}
+/** Corre fn() com o aviso «msg Aguarde…» visível até acabar (com êxito ou erro).
+ *  Com chave: um segundo clique na mesma tarefa, enquanto ela corre, não a repete e espera pela primeira. */
+const tarefasPorChave = new Map();
+function emCurso(msg, fn, chave) {
+  if (chave && tarefasPorChave.has(chave)) return tarefasPorChave.get(chave);
+  const a = avisoEspera(msg, chave);
+  const pr = (async () => { try { return await fn(a); } finally { a.fim(); if (chave) tarefasPorChave.delete(chave); } })();
+  if (chave) tarefasPorChave.set(chave, pr);
+  return pr;
+}
+
 function rotaDisco(url, opts) {
   if (!opts || typeof opts.body !== 'string' || String(url).indexOf('/_api/') !== 0 || opts.body.indexOf('/_disco/') < 0) return url;
   let corpo;
@@ -244,10 +279,19 @@ function rotaDisco(url, opts) {
   opts.body = JSON.stringify(corpo);
   return prefixoDisco(alvo) + url;
 }
+/** Pedidos do painel a decorrer (as miniaturas esperam por eles; ver 14-miniaturas.js). */
+const apiPendentes = new Map();
+let apiSeq = 0;
 async function api(url, opts = {}) {
   url = rotaDisco(url, opts);
-  const r = await fetch(url, opts);
-  const txt = await r.text();
+  const fundo = /\/_api\/(transferencias|status)\b/.test(url);
+  const id = ++apiSeq;
+  if (!fundo) apiPendentes.set(id, Date.now());
+  let r, txt;
+  try {
+    r = await fetch(url, opts);
+    txt = await r.text();
+  } finally { apiPendentes.delete(id); }
   let data = null;
   try { data = JSON.parse(txt); } catch { data = { error: txt }; }
   if (!r.ok) {

@@ -128,6 +128,38 @@ function linuxJaMontado(caminho) {
   }
 }
 
+/** Erros que o Linux dá ao tocar num ponto de montagem FUSE cujo processo (rclone) já morreu. */
+const ERROS_PONTO_MORTO = new Set(['ENOTCONN', 'EIO', 'ESTALE', 'ECONNABORTED']);
+
+/** true se `caminho` é uma montagem FUSE morta (ficou de uma sessão anterior do rclone que acabou mal). */
+function linuxPontoMorto(caminho, { stat = fs.statSync } = {}) {
+  try { stat(caminho); return false; } catch (e) { return ERROS_PONTO_MORTO.has(e && e.code); }
+}
+
+/** Desmonta à força (lazy) um ponto de montagem no Linux: fusermount3 -uz, fusermount -uz, umount -l. */
+function desmontarForcadoLinux(caminho, { executar = spawnSync, montado = linuxJaMontado } = {}) {
+  const tentativas = [['fusermount3', ['-uz', caminho]], ['fusermount', ['-uz', caminho]], ['umount', ['-l', caminho]]];
+  for (const [cmd, args] of tentativas) {
+    try { executar(cmd, args, { stdio: 'ignore' }); } catch {}
+    if (!montado(caminho)) return true;
+  }
+  return !montado(caminho);
+}
+
+/**
+ * Antes de montar no Linux: se a pasta é um ponto de montagem morto (stat/mkdir dão ENOTCONN),
+ * desmonta-o para a pasta voltar a ser utilizável. Devolve true se limpou alguma coisa.
+ */
+function limparPontoMortoLinux(caminho, { log, stat, executar, montado } = {}) {
+  if (!linuxPontoMorto(caminho, { stat })) return false;
+  if (log) log(`${caminho} ficou montado de uma sessão anterior que terminou mal; a desmontar…`);
+  const ok = desmontarForcadoLinux(caminho, { executar, montado });
+  if (!ok || linuxPontoMorto(caminho, { stat })) {
+    throw new Error(`${caminho} ficou preso de uma sessão anterior e não foi possível desmontá-lo. Corra no terminal: fusermount -uz "${caminho}"`);
+  }
+  return true;
+}
+
 /** Caminhos onde o instalador oficial do WinFsp deixa a DLL (64 e 32 bits). */
 function caminhosWinFsp(env = process.env) {
   const pf86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
@@ -187,8 +219,16 @@ async function montarComRclone({
 
   let criouPasta = false;
   if (process.platform !== 'win32') {
+    limparPontoMortoLinux(alvo, { log });
     criouPasta = !fs.existsSync(alvo);
-    fs.mkdirSync(alvo, { recursive: true });
+    try {
+      fs.mkdirSync(alvo, { recursive: true });
+    } catch (e) {
+      if (!ERROS_PONTO_MORTO.has(e && e.code)) throw e;
+      // Ponto morto que o stat não apanhou: desmontar à força e tentar outra vez.
+      desmontarForcadoLinux(alvo);
+      fs.mkdirSync(alvo, { recursive: true });
+    }
     if (linuxJaMontado(alvo)) throw new Error(`${alvo} já está montado.`);
   }
 
@@ -270,7 +310,8 @@ async function montarComRclone({
       if (ok) {
         const m = { proc, ponto: alvo, rclone, remoteName, volname, rc, desmontar: () => { envios.retirarMontagem(m); desmontarRclone(proc, alvo, { apagarPasta: criouPasta }); } };
         envios.registarMontagem(m);
-        proc.once('exit', () => envios.retirarMontagem(m));
+        registarPid(dadosDir, proc.pid, alvo);
+        proc.once('exit', () => { envios.retirarMontagem(m); retirarPid(dadosDir, proc.pid); });
         return m;
       }
     }
@@ -282,10 +323,58 @@ async function montarComRclone({
   return res;
 }
 
+// ---------- Montagens órfãs ----------
+// Cada rclone lançado fica em dados/montagens-rclone.json. Se o Teldra fechar sem desmontar (falha, fim do
+// processo à força), o próximo arranque encontra-os aí e desmonta-os, para não ficar uma letra pendurada.
+const ARQ_PIDS = 'montagens-rclone.json';
+function lerPids(dadosDir) {
+  try { const v = JSON.parse(fs.readFileSync(path.join(dadosDir, ARQ_PIDS), 'utf8')); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+function gravarPids(dadosDir, lista) {
+  try {
+    if (lista.length) fs.writeFileSync(path.join(dadosDir, ARQ_PIDS), JSON.stringify(lista));
+    else fs.rmSync(path.join(dadosDir, ARQ_PIDS), { force: true });
+  } catch {}
+}
+function registarPid(dadosDir, pid, ponto) {
+  if (!dadosDir || !pid) return;
+  gravarPids(dadosDir, lerPids(dadosDir).filter((x) => x.pid !== pid).concat([{ pid, ponto }]));
+}
+function retirarPid(dadosDir, pid) {
+  if (!dadosDir || !pid) return;
+  gravarPids(dadosDir, lerPids(dadosDir).filter((x) => x.pid !== pid));
+}
+/** O processo pid ainda é um rclone? (o número pode ter sido reaproveitado por outro programa) */
+function ehRcloneVivo(pid) {
+  try { process.kill(pid, 0); } catch { return false; }
+  if (process.platform === 'win32') {
+    const r = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/NH', '/FO', 'CSV'], { encoding: 'utf8', windowsHide: true });
+    return /rclone/i.test(String(r.stdout || ''));
+  }
+  try { return /rclone/i.test(fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8')); } catch { return false; }
+}
+/** No arranque: desmonta os rclone que uma sessão anterior do Teldra deixou montados. Devolve os pontos limpos. */
+function limparMontagensOrfas(dadosDir, log) {
+  const lista = lerPids(dadosDir);
+  const limpos = [];
+  for (const x of lista) {
+    if (!x || !x.pid || !ehRcloneVivo(x.pid)) continue;
+    try {
+      desmontarRclone({ pid: x.pid, killed: false, kill: (sig) => process.kill(x.pid, sig) }, x.ponto);
+      limpos.push(x.ponto || String(x.pid));
+    } catch {}
+  }
+  gravarPids(dadosDir, []);
+  if (limpos.length && log) log(`Montagem(ns) órfã(s) de uma sessão anterior desmontada(s): ${limpos.join(', ')}.`);
+  return limpos;
+}
+
 function desmontarRclone(proc, alvo, { apagarPasta = false } = {}) {
   if (process.platform !== 'win32' && alvo) {
     try { spawnSync('fusermount3', ['-u', alvo], { stdio: 'ignore' }); } catch {}
     try { spawnSync('fusermount', ['-u', alvo], { stdio: 'ignore' }); } catch {}
+    // Ocupado (um programa tem lá ficheiros abertos)? Desmontagem lazy, para não ficar um ponto morto.
+    if (linuxJaMontado(alvo)) desmontarForcadoLinux(alvo);
   }
   if (proc && !proc.killed) {
     try { proc.kill('SIGTERM'); } catch {}
@@ -340,4 +429,4 @@ function abrirJanelaApp(url) {
   }
 }
 
-module.exports = { rotuloVolume, nomePastaLinux, pastaLivreLinux, faltaWinFsp, encontrarRclone, resolverPontoMontagem, montarComRclone, desmontarRclone, abrirJanelaApp };
+module.exports = { limparMontagensOrfas, lerPids, linuxPontoMorto, limparPontoMortoLinux, desmontarForcadoLinux, rotuloVolume, nomePastaLinux, pastaLivreLinux, faltaWinFsp, encontrarRclone, resolverPontoMontagem, montarComRclone, desmontarRclone, abrirJanelaApp };

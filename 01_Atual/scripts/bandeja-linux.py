@@ -62,11 +62,19 @@ def api(caminho, metodo='POST'):
         return None
 
 
+# Um duplo clique no icone chega como 2 ou 3 «activate» seguidos. So o primeiro abre o painel: os outros,
+# dentro de 2 s (contados desde que o anterior acabou), sao ignorados. O servidor tambem recusa abrir uma
+# segunda janela enquanto a primeira ainda esta a arrancar, e traz para a frente a que ja estiver aberta.
+_ultimo_abrir = [0.0]
+
+
 def abrir(*_):
-    e = api('/_api/janela/estado', 'GET')
-    if e and e.get('abertas', 0) > 0 and os.system('command -v wmctrl >/dev/null 2>&1') == 0:
-        os.system('wmctrl -a Teldra >/dev/null 2>&1')
+    agora = time.monotonic()
+    if agora - _ultimo_abrir[0] < 2.0:
+        return
+    _ultimo_abrir[0] = agora
     api('/_api/janela/abrir')
+    _ultimo_abrir[0] = time.monotonic()
 
 
 # Idioma: o servidor passa TELDRA_IDIOMA (pt ou en); sem ele segue o LANG do sistema.

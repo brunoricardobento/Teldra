@@ -41,8 +41,14 @@ function tipoPorExt(ext) {
   return TIPOS.find((t) => t.ext === e) || (e === GENERICO.ext ? GENERICO : null);
 }
 
-function urlDoc(node) {
-  return node.webViewLink || (node.gdId ? `https://drive.google.com/open?id=${encodeURIComponent(node.gdId)}` : 'https://drive.google.com/');
+/**
+ * Endereço do documento. Com o e-mail da conta vai «authuser=», para a Google abrir na conta certa
+ * quando o navegador tem várias sessões abertas.
+ */
+function urlDoc(node, email = '') {
+  const base = node.webViewLink || (node.gdId ? `https://drive.google.com/open?id=${encodeURIComponent(node.gdId)}` : 'https://drive.google.com/');
+  if (!email || /[?&]authuser=/.test(base)) return base;
+  return base + (base.includes('?') ? '&' : '?') + 'authuser=' + encodeURIComponent(email);
 }
 /** «Folha.xlsx» (Google Sheets no índice) → «Folha.gsheet» no disco. */
 function nomeNoDisco(node) {
@@ -58,7 +64,7 @@ function conteudo(node, email = '') {
     doc_id: String(node.gdId || ''),
     resource_key: '',
     email: String(email || ''),
-    url: urlDoc(node),
+    url: urlDoc(node, email),
   }), 'utf8');
 }
 
@@ -71,6 +77,13 @@ function reg(args) {
 /** Valor por omissão de uma chave (ou '' se não existir). Funciona com o Windows em qualquer língua. */
 async function lerPadrao(chave) {
   const out = await reg(['query', chave, '/ve']);
+  if (!out) return '';
+  const m = /REG_(?:EXPAND_)?SZ\s+(.*)$/m.exec(out);
+  return m ? m[1].trim() : '';
+}
+/** Valor com nome de uma chave (ou ''). */
+async function lerValor(chave, nome) {
+  const out = await reg(['query', chave, '/v', nome]);
   if (!out) return '';
   const m = /REG_(?:EXPAND_)?SZ\s+(.*)$/m.exec(out);
   return m ? m[1].trim() : '';
@@ -114,12 +127,23 @@ async function registarWindows({ appDir, log = () => {} }) {
       resumo.oficial.push(t.ext);
       continue;
     }
+    // Escolha antiga do utilizador («Abrir sempre com…») que aponta para um programa que já não existe
+    // (ex. a app oficial desinstalada): o Windows mostraria «Selecione uma aplicação». Sai, e o Teldra fica.
+    for (const nomeChave of ['UserChoice', 'UserChoiceLatest']) {
+      const chaveEscolha = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\${t.ext}\\${nomeChave}`;
+      const escolha = await lerValor(chaveEscolha, 'ProgId');
+      if (escolha && escolha !== nosso && !/^AppX/i.test(escolha) && !(await abridorValido(escolha, [HKCU, HKLM]))) {
+        await reg(['delete', chaveEscolha, '/f']);
+        resumo.mudou = true;
+      }
+    }
     const icone = path.join(pasta, `${t.icone}.ico`);
     const atual = progCU === nosso ? await lerPadrao(`${HKCU}\\${nosso}\\shell\\open\\command`) : '';
     const iconeAtual = progCU === nosso ? await lerPadrao(`${HKCU}\\${nosso}\\DefaultIcon`) : '';
     if (atual === comando && iconeAtual === icone) { resumo.teldra.push(t.ext); continue; }
     await reg(['add', `${HKCU}\\${t.ext}`, '/ve', '/d', nosso, '/f']);
     await reg(['add', `${HKCU}\\${t.ext}`, '/v', 'Content Type', '/d', t.mime, '/f']);
+    await reg(['add', `${HKCU}\\${t.ext}\\OpenWithProgids`, '/v', nosso, '/t', 'REG_NONE', '/f']);
     await reg(['add', `${HKCU}\\${nosso}`, '/ve', '/d', t.nome, '/f']);
     await reg(['add', `${HKCU}\\${nosso}`, '/v', 'FriendlyTypeName', '/d', t.nome, '/f']);
     await reg(['add', `${HKCU}\\${nosso}`, '/v', 'NeverShowExt', '/d', '', '/f']);
@@ -175,7 +199,11 @@ async function registarLinux({ appDir, log = () => {}, casa = os.homedir() }) {
   return { mudou };
 }
 
-/** No arranque, sem atrasar nada: regista os tipos no sistema deste utilizador. */
+/**
+ * No arranque, sem atrasar nada: regista os tipos no sistema deste utilizador. No Windows volta a ver de
+ * 2 em 2 minutos, para o Teldra ficar com os atalhos logo que a app oficial da Google é desinstalada
+ * (e para sair do caminho se ela for instalada), sem esperar por reiniciar.
+ */
 function registarNoSistema({ appDir, log = () => {} }) {
   const fn = process.platform === 'win32' ? registarWindows : (process.platform === 'linux' ? registarLinux : null);
   if (!fn) return Promise.resolve(null);

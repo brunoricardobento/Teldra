@@ -74,6 +74,20 @@ if (Test-Path $srvFile) {
   } catch {}
 }
 
+# 3b. Ja ha um servidor a arrancar (ainda sem servidor.json): nao se lanca outro. O painel abre sozinho
+#     quando esse ficar pronto.
+$lockFile = Join-Path $dadosDir 'servidor.lock'
+if (Test-Path $lockFile) {
+  try {
+    $pl = [int]((Get-Content $lockFile -Raw).Trim())
+    $pp = Get-Process -Id $pl -ErrorAction SilentlyContinue
+    if ($pp -and $pp.ProcessName -eq 'node') {
+      Write-Host ('O Teldra ja esta a arrancar (processo ' + $pl + '). O painel abre sozinho quando estiver pronto.') -ForegroundColor Green
+      exit 0
+    }
+  } catch {}
+}
+
 # 4. Se a porta ainda estiver presa por uma instancia orfa do servidor sem servidor.json valido, liberta-a
 $conn = Get-NetTCPConnection -LocalPort $Porta -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($conn) {

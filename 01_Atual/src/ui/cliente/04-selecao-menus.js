@@ -213,14 +213,17 @@ async function colarDoSistema(destDir) {
       if (!conflito) return;
     }
   } catch (e) {}
-  toast('A colar do PC...', 6000);
-  try {
-    const r = await api('/_api/colar-sistema', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ destDir: destDir, conflito: conflito }) });
-    if (r.tipo === 'nada') toast('Não há nada para colar.');
-    else if (r.errors && r.errors.length) toast('Colado(s) ' + r.done + '; erro em ' + r.errors[0].path + ': ' + r.errors[0].error, 6000);
-    else toast(r.tipo === 'imagem' ? 'Imagem colada: ' + r.nome : 'Colado(s) ' + r.done + ' ficheiro(s).');
-  } catch (e) { toast('Erro ao colar: ' + e.message, 6000); }
-  await loadList();
+  await emCurso('A colar do PC…', async function () {
+    let msg = '', ms = 3400;
+    try {
+      const r = await api('/_api/colar-sistema', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ destDir: destDir, conflito: conflito }) });
+      if (r.tipo === 'nada') msg = 'Não há nada para colar.';
+      else if (r.errors && r.errors.length) { msg = 'Colado(s) ' + r.done + '; erro em ' + r.errors[0].path + ': ' + r.errors[0].error; ms = 6000; }
+      else msg = r.tipo === 'imagem' ? 'Imagem colada: ' + r.nome : 'Colado(s) ' + r.done + ' ficheiro(s).';
+    } catch (e) { msg = 'Erro ao colar: ' + e.message; ms = 6000; }
+    try { await loadList(); } catch (e) {}
+    toast(msg, ms);
+  }, 'colar-pc');
 }
 async function colar(dadosEvento, destinoForcado) {
   const destDir = destinoForcado || pastaDeDestinoAtual();

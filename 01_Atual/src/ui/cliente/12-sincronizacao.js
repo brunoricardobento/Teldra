@@ -233,9 +233,10 @@
     if (p === '/' || /^\/_disco\/-?[0-9]+\/?$/.test(p)) toast('Destino: a raiz do disco.', 3000);
   };
   window.syncEscolherPasta = async function () {
-    toast('Abre-se uma janela do sistema para escolheres a pasta…', 2500);
+    var aviso = avisoEspera('Abre-se uma janela do sistema para escolheres a pasta…');
     try { var d = await pedir(BASE + '/escolher-pasta', {}); if (d.caminho) document.getElementById('syncLocal').value = d.caminho; }
     catch (x) { toast('Não deu para abrir a janela de pastas: escreve o caminho à mão.'); }
+    finally { aviso.fim(); }
   };
   window.syncGuardar = async function () {
     var modo = (document.querySelector('input[name="syncModo"]:checked') || {}).value || 'espelho';

@@ -1,14 +1,76 @@
 # Teldra
 
-**Teldra mounts your Telegram channels and your Google Drive as drives on Windows and Linux.** Open Explorer (or your Linux file manager) and work with your files as if they were on your PC. It also has a browser panel to browse, watch videos with subtitles, play music and edit documents.
+**Your Google Drive and your Telegram channels as drives on Linux and Windows. One program, free and open source.**
 
-It is compatible with the TeleDrive app format (Android and Windows): files you upload on your phone show up on your PC and the other way round, including encrypted ones.
+Teldra is a Google Drive client that mounts Drive as a system drive, like the official Google Drive for desktop does, but also on **Linux**, where Google never released theirs. Changes made in the browser or on your phone show up on the drive within seconds. In the same program, your Telegram channels become drives with unlimited space, compatible with the TeleDrive app.
 
 *Versão em português: [README.md](README.md)*
 
 > Teldra is an independent project. It is not affiliated with Telegram, Google or the authors of TeleDrive.
 
-## Features
+## Why Teldra
+
+Google ships Google Drive for desktop on Windows and macOS, but **never made it for Linux**. Until now, Linux users who wanted Drive as a normal drive had to pick between:
+
+- **command-line tools** such as `rclone mount` or `google-drive-ocamlfuse`, powerful but hard to set up and to keep running day to day;
+- **GNOME or KDE online accounts**, which show Drive in the file manager but not as a drive every program can use, and get slow in large folders;
+- **closed-source apps**, some paid (such as Insync) and some free for personal use only (such as ExpanDrive).
+
+Teldra fills that gap: **a desktop program with a window and a `.deb` installer, free and open source**, that mounts Drive at `~/Google Drive` and keeps it up to date with Google's own change feed (`changes.list`). No config files or commands, its own index of your Drive tree so large folders open straight away, and the same program and interface on Windows.
+
+And it is not just Drive. Teldra brings together in one program things that used to take several apps:
+
+- **Google Drive** as a drive, in real time, with Google documents as shortcuts.
+- **Telegram** as a drive, with unlimited space, subfolders and files over 2 GB.
+- **Encryption** compatible with the TeleDrive app (Android and Windows).
+- **Video and music player** with subtitles, covers and thumbnails, straight from the cloud.
+- **Document editor** and **folder sync** between your PC and the cloud.
+- **Drag between Telegram and Drive**, in the same panel.
+
+## If you use rclone to sync Drive
+
+On Linux, the advice you find everywhere is to sync Drive with `rclone sync` or `rclone bisync`. It works, but rclone is a transfer tool, not a drive client, and anyone working on several computers ends up hitting these problems:
+
+- **Syncing is a command you have to remember.** Between runs your computers drift apart, and the longer it has been, the riskier the next run gets.
+- **`sync` deletes by design.** Run from a laptop that was off for weeks, it deletes from Drive everything that laptop does not have. "Update" and "delete" are one word apart in the command, with no warning.
+- **There is no referee.** With several places writing, the last command to run wins.
+- **Conflicts get postponed.** bisync creates `file.docx.conflict1`, then `.conflict2.conflict1`, and nothing tells you. They pile up for months.
+- **bisync's state breaks.** Closing the lid or losing the network mid-run forces a `--resync`, which is exactly where files get lost.
+- **Distro packages lag behind.** Installing a newer version by hand is not enough: the next system update puts the old one back.
+- **Required flags you only find after the damage**, such as `--drive-skip-gdocs`, `--disable ListR` and `--tpslimit`.
+- **A full copy on every computer**, even if you only open a handful of files a month.
+
+The result can be a whole day comparing versions and recovering files by hand, if you notice in time.
+
+### What changes with Teldra
+
+| With `rclone sync` / `bisync` | With Teldra |
+|---|---|
+| Syncing is a command you have to run | Saving the file sends it: it reaches Drive within seconds |
+| `sync` deletes whatever the source lacks | There is no destructive command to run. Folder sync, if you use it, shows everything that will change before touching anything |
+| Several places writing, no referee | Drive is always the reference. Changes made elsewhere show up on the drive within 15 seconds |
+| `.conflict1`, `.conflict2.conflict1` piling up | No `.conflict` copies. If you save over a file, Drive keeps the earlier versions, and when you copy over a file Teldra asks what to do |
+| bisync listings that get corrupted | No listings to corrupt. The local index rebuilds itself from Drive |
+| Old version that `apt` puts back | Teldra ships its own copy of rclone (only to mount the drive), which system updates leave alone |
+| Drive flags to discover by trial and error | Handled by the program: Google documents as shortcuts, large folders listed reliably, API limits respected |
+| A Google Cloud project for your own quota | Sign in with one button. For a quota of your own, the program walks you through it and imports the credential file |
+| No sign of what is still uploading | The upload queue shows in Teldra's panel |
+| A full copy on every computer | You see everything and only download what you open, with a small cache that cleans itself |
+
+## Teldra and the alternatives
+
+| | Google Drive for desktop | rclone mount / google-drive-ocamlfuse | GNOME/KDE online accounts | **Teldra** |
+|---|---|---|---|---|
+| Linux | No | Yes | Yes | **Yes** |
+| Windows | Yes | Yes | No | **Yes** |
+| Drive every program can use | Yes | Yes | Partly | **Yes** |
+| Desktop app, no command line | Yes | No | Yes | **Yes** |
+| Changes made elsewhere show up | Within seconds | About 1 minute | When you reopen the folder | **15 s** (own credential) |
+| Telegram as a drive | No | No | No | **Yes** |
+| Video and music player, thumbnails | No | No | No | **Yes** |
+| Free and open source | Free, closed | Yes | Yes | **Yes** |
+
+## Everything it does
 
 - **System drives:** each Telegram drive shows up with its own name (drive letter `T:` by default) and Google Drive at `G:\O meu disco`. On Linux they live in `~/<drive name>` and `~/Google Drive`.
 - **Telegram (TeleDrive format):** subfolders, files over 2 GB split into parts, Favourites, 30-day Recycle Bin, several drives (one per channel) and protection against Telegram rate limits (FloodWait).

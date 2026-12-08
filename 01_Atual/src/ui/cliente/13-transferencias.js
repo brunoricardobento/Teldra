@@ -118,6 +118,29 @@ function linhaTransferencia(nome, pct, detalhe, botao) {
     + '<div class="bar"><div style="width:' + pct + '%"></div></div></div>';
 }
 
+// ---------- Anti-FloodWait, de forma discreta ----------
+// Só aparece quando o Telegram pediu uma pausa (FloodWait): ⏳ com a contagem durante a pausa,
+// ⓘ cinzento enquanto o ritmo está reduzido e até 10 minutos depois. O detalhe (quando, quanto
+// tempo pediu, o que mudou nos workers) fica no title e na caixa expandida. Nunca toasts.
+function horaCurta(ms) { const d = new Date(ms), z = n => String(n).padStart(2, '0'); return z(d.getHours()) + ':' + z(d.getMinutes()); }
+function detalheFlood(u) {
+  if (!u) return '';
+  return u.recuperadoEm
+    ? 'O Telegram pediu ' + u.segundos + ' s às ' + horaCurta(u.em) + '. Envios em pausa ' + u.pausaSeg + ' s; ritmo normal reposto às ' + horaCurta(u.recuperadoEm) + '.'
+    : 'O Telegram pediu ' + u.segundos + ' s às ' + horaCurta(u.em) + '. Envios em pausa ' + u.pausaSeg + ' s; depois retomam com 1 worker e sobem até ' + (u.workersMax || 1) + '.';
+}
+function linhaFlood(f, aberto) {
+  if (!f) return '';
+  let txt, cls = 'tray-flood';
+  if (f.pausaSeg > 0) { txt = '⏳ Pausa pedida pelo Telegram (FloodWait): retoma em ' + tempoLegivel(f.pausaSeg); cls += ' ativo'; }
+  else if (f.recuperando) txt = 'ⓘ Ritmo reduzido depois de um FloodWait: ' + f.recuperando.workers + ' de ' + f.recuperando.max + ' workers';
+  else if (f.ultimo) txt = 'ⓘ Houve um FloodWait às ' + horaCurta(f.ultimo.em);
+  else return '';
+  const det = detalheFlood(f.ultimo);
+  return '<div class="' + cls + '" title="' + esc(det) + '">' + esc(txt) + '</div>'
+    + (aberto && det ? '<div class="tray-det tray-flood-det">' + esc(det) + '</div>' : '');
+}
+
 function renderTray(active) {
   const el = document.getElementById('tray');
   if (!el) return;
@@ -144,6 +167,9 @@ function renderTray(active) {
       + '<div class="bar bar-global"><div style="width:' + p.pct + '%"></div></div></div>');
 
     const emCurso = (p.emCurso || []);
+    const fl = state.flood;
+    if (fl) partes.push(linhaFlood(fl, aberto));
+    else if (!p.terminado && !emCurso.length && (p.fila || []).length && !state.pendingUpload) partes.push('<div class="tray-det">Entre ficheiros: a preparar o próximo envio…</div>');
     if (!aberto) {
       const atual = emCurso[0] || (p.fila && p.fila[0]);
       if (atual && !p.terminado) partes.push('<div class="tray-det">Agora: ' + esc(atual.nome || '…') + (emCurso.length > 1 ? ' e mais ' + (emCurso.length - 1) : '') + '</div>');
@@ -188,6 +214,9 @@ function renderTray(active) {
   // Sincronizar pastas: uma só linha (clicar reabre a janela). Ver cliente/12-sincronizacao.js.
   if (typeof linhaSincronizacaoTray === 'function') { const ls = linhaSincronizacaoTray(); if (ls) partes.unshift(ls); }
 
+  // Pausa do Telegram sem lote de envios à vista (ex.: só a sincronização): a linha aparece na mesma.
+  if (!p && state.flood && state.flood.pausaSeg > 0) partes.push(linhaFlood(state.flood, aberto));
+
   if (!partes.length) { el.classList.remove('show'); el.innerHTML = ''; return; }
   el.innerHTML = partes.join('');
   el.classList.add('show');
@@ -202,6 +231,7 @@ async function lerTransferencias() {
     const r = await api('/_api/transferencias');
     if (state.status) state.status.active = r.active || [];
     state.envios = r.envios || null;
+    state.flood = r.flood || null;
     for (const so of (r.operacoes || [])) {
       const op = (state.operacoes || []).find(x => x.id === so.id);
       if (op) { op.total = so.total || 0; op.feitos = so.feitos || 0; }

@@ -286,14 +286,15 @@ async function abrirNoSistema(caminho, opts = {}) {
         botoes: [{ id: null, texto: 'Cancelar' }, { id: 'montar', texto: 'Montar e abrir', principal: true }],
       });
       if (escolha !== 'montar') return false;
-      toast('A montar o disco…', 10000);
-      if (r.montar && r.montar.tipo === 'disco') {
-        await api('/_api/canais/montar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: r.montar.id }) });
-      } else {
-        await api('/_api/mount/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: r.montar && r.montar.tipo }) });
-      }
-      await new Promise((ok) => setTimeout(ok, 1500)); // dá tempo ao disco para aparecer no sistema
-      r = await pedir();
+      r = await emCurso('A montar o disco' + (r.nome ? ' «' + r.nome + '»' : '') + '…', async function () {
+        if (r.montar && r.montar.tipo === 'disco') {
+          await api('/_api/canais/montar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: r.montar.id }) });
+        } else {
+          await api('/_api/mount/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: r.montar && r.montar.tipo }) });
+        }
+        await new Promise((ok) => setTimeout(ok, 1500)); // dá tempo ao disco para aparecer no sistema
+        return pedir();
+      });
       // O disco foi montado aqui: os botões Montar/Ligar e a lista de discos passam a mostrá-lo
       try { await loadStatus(); } catch {}
       setTimeout(function () { try { loadStatus(); } catch {} }, 3000);

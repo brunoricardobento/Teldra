@@ -36,6 +36,17 @@ if [[ -f "$SRV" ]]; then
   fi
 fi
 
+# Já há um servidor a arrancar (ainda sem servidor.json): não se lança outro, que só iria desistir e
+# apagar os registos deste. O painel abre sozinho quando esse ficar pronto.
+LOCK="$DADOS/servidor.lock"
+if [[ -f "$LOCK" ]]; then
+  PL=$(tr -dc '0-9' < "$LOCK" 2>/dev/null || true)
+  if [[ -n "$PL" ]] && kill -0 "$PL" 2>/dev/null && grep -qa 'server.js' "/proc/$PL/cmdline" 2>/dev/null; then
+    echo "O Teldra já está a arrancar (processo $PL). O painel abre sozinho quando estiver pronto."
+    exit 0
+  fi
+fi
+
 # Arranca o servidor em segundo plano, desligado deste terminal, para a janela
 # poder fechar sozinha (os discos continuam montados).
 mkdir -p "$DADOS"

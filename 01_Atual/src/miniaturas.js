@@ -162,13 +162,13 @@ async function gerarMiniatura(nome, tamanho, ler) {
 }
 
 // ---------------------------------------------------------------- vídeo (só com ffmpeg)
-// Um fotograma reduzido (320 px), feito em segundo plano, dois de cada vez, e guardado para sempre em
+// Um fotograma reduzido (320 px), feito em segundo plano, um de cada vez, e guardado para sempre em
 // dados/miniaturas (sobrevive a reinícios). Sem ffmpeg, ou com a opção desligada nas Definições, não há.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
-const video = { ligado: true, dir: '', ffmpeg: () => '', ativos: 0, fila: [], falhas: new Set() };
+const video = { ligado: true, dir: '', ffmpeg: () => '', falhas: new Set() };
 function configurarVideo(o = {}) {
   if (typeof o.ligado === 'boolean') video.ligado = o.ligado;
   if (o.dir) video.dir = o.dir;
@@ -179,47 +179,48 @@ const ficheiroCache = (chave) => path.join(video.dir, crypto.createHash('sha1').
 function miniaturaVideoEmCache(chave) {
   try { const f = ficheiroCache(chave); return fs.statSync(f).size > 0 ? fs.readFileSync(f) : null; } catch { return null; }
 }
-function fotograma(ffmpeg, url, auth, seg) {
+function fotograma(ffmpeg, url, auth, seg, signal) {
   return new Promise((resolve) => {
+    if (signal && signal.aborted) return resolve(null);
     const args = ['-hide_banner', '-loglevel', 'error'];
-    if (auth) args.push('-headers', `Authorization: ${auth}\r\n`);
+    // X-Teldra-Interno: o servidor sabe que é uma miniatura (não trava as miniaturas nem aparece nas transferências)
+    if (/^https?:/i.test(url)) args.push('-headers', (auth ? `Authorization: ${auth}\r\n` : '') + 'X-Teldra-Interno: 1\r\n');
     args.push('-ss', String(seg), '-i', url, '-frames:v', '1', '-an', '-sn', '-vf', 'scale=320:-2', '-q:v', '5', '-c:v', 'mjpeg', '-f', 'image2', 'pipe:1');
     let p;
     try { p = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }); } catch { return resolve(null); }
     const partes = [];
-    const t = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} }, 60000);
+    const matar = () => { try { p.kill('SIGKILL'); } catch {} };
+    const t = setTimeout(matar, 30000);
+    if (signal) signal.addEventListener('abort', matar, { once: true });
+    const fim = (b) => { clearTimeout(t); if (signal) signal.removeEventListener('abort', matar); resolve(b); };
     p.stdout.on('data', (d) => partes.push(d));
-    p.on('error', () => { clearTimeout(t); resolve(null); });
-    p.on('close', () => { clearTimeout(t); const b = Buffer.concat(partes); resolve(b.length > 200 && b[0] === 0xff && b[1] === 0xd8 ? b : null); });
+    p.on('error', () => fim(null));
+    p.on('close', () => { const b = Buffer.concat(partes); fim(b.length > 200 && b[0] === 0xff && b[1] === 0xd8 ? b : null); });
   });
 }
-/** Fotograma de um vídeo (Buffer JPEG) ou null. `url` é o endereço local do ficheiro; `auth`, o cabeçalho Authorization. */
-async function miniaturaVideo(chave, url, auth) {
+/**
+ * Fotograma de um vídeo (Buffer JPEG) ou null. `url` é o endereço local do ficheiro; `auth`, o cabeçalho Authorization.
+ * Quem chama trata da vez (src/fila-miniaturas.js, origem «video»); `signal` mata o ffmpeg se o painel desistir.
+ */
+async function miniaturaVideo(chave, url, auth, signal) {
   if (!videoLigado()) return null;
   const guardada = miniaturaVideoEmCache(chave);
   if (guardada) return guardada;
   if (video.falhas.has(chave)) return null;
-  if (video.ativos >= 2) await new Promise((ok) => video.fila.push(ok));
-  else video.ativos++;
-  try {
-    const outra = miniaturaVideoEmCache(chave); // pode ter sido feita enquanto esperava
-    if (outra) return outra;
-    const ff = video.ffmpeg();
-    // Aos 30 s (passa as entradas negras), senão aos 8 s, senão o 1.º fotograma (vídeos curtos).
-    // Um JPEG muito pequeno é quase sempre um fotograma negro: tenta o seguinte e fica com o melhor.
-    let b = null;
-    for (const seg of [30, 8, 0]) {
-      const f = await fotograma(ff, url, auth, seg);
-      if (f && (!b || f.length > b.length)) b = f;
-      if (b && b.length >= 1500) break;
-    }
-    if (!b) { video.falhas.add(chave); return null; }
-    try { fs.mkdirSync(video.dir, { recursive: true }); fs.writeFileSync(ficheiroCache(chave), b); } catch {}
-    return b;
-  } finally {
-    const prox = video.fila.shift();
-    if (prox) prox(); else video.ativos = Math.max(0, video.ativos - 1);
+  const ff = video.ffmpeg();
+  // Aos 30 s (passa as entradas negras), senão aos 8 s, senão o 1.º fotograma (vídeos curtos).
+  // Um JPEG muito pequeno é quase sempre um fotograma negro: tenta o seguinte e fica com o melhor.
+  let b = null;
+  for (const seg of [30, 8, 0]) {
+    if (signal && signal.aborted) return null;
+    const f = await fotograma(ff, url, auth, seg, signal);
+    if (f && (!b || f.length > b.length)) b = f;
+    if (b && b.length >= 1500) break;
   }
+  if (signal && signal.aborted) return null; // desistiu: não conta como falha
+  if (!b) { video.falhas.add(chave); return null; }
+  try { fs.mkdirSync(video.dir, { recursive: true }); fs.writeFileSync(ficheiroCache(chave), b); } catch {}
+  return b;
 }
 
-module.exports = { gerarMiniatura, miniaturaExif, lerEntradaZip, svgIcone, svgTexto, configurarVideo, videoLigado, miniaturaVideo };
+module.exports = { miniaturaVideoEmCache, gerarMiniatura, miniaturaExif, lerEntradaZip, svgIcone, svgTexto, configurarVideo, videoLigado, miniaturaVideo };

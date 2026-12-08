@@ -74,12 +74,19 @@ $icone.Icon = $ic
 $icone.Text = 'Teldra'
 $icone.Visible = $true
 
+# Um duplo clique chega como mais de um clique: so o primeiro abre o painel, os outros (dentro de 2 s,
+# contados desde que o anterior acabou) sao ignorados. O servidor tambem recusa uma segunda janela
+# enquanto a primeira ainda esta a arrancar.
+$script:UltimoAbrir = [DateTime]::MinValue
 function Abrir-Painel {
+  if (([DateTime]::UtcNow - $script:UltimoAbrir).TotalSeconds -lt 2) { return }
+  $script:UltimoAbrir = [DateTime]::UtcNow
   $e = Api '/_api/janela/estado' 'GET'
   if ($e -and $e.abertas -gt 0) {
     try { (New-Object -ComObject WScript.Shell).AppActivate('Teldra') | Out-Null } catch {}
   }
   Api '/_api/janela/abrir' | Out-Null
+  $script:UltimoAbrir = [DateTime]::UtcNow
 }
 
 # Idioma: o servidor passa TELDRA_IDIOMA (pt ou en); sem ele segue o idioma do Windows.

@@ -24,6 +24,8 @@ if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; 
 fi
 # Colar ficheiros copiados no Nemo precisa do xclip para ler a area de transferencia
 command -v xclip >/dev/null 2>&1 || FALTA+=("xclip")
+# Trazer para a frente o painel já aberto (clique no ícone da bandeja)
+command -v wmctrl >/dev/null 2>&1 || FALTA+=("wmctrl")
 
 if [[ ${#FALTA[@]} -gt 0 ]]; then
   echo ""

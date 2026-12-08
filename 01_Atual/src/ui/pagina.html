@@ -264,69 +264,8 @@
 
       <!-- ABA 1: 2 DISCOS VIRTUAIS INDEPENDENTES & ARRANQUE -->
       <div id="tabDrive" style="display:flex;flex-direction:column;gap:12px">
-        <!-- Unidade Virtual 1: Telegram -->
-        <div class="set-card">
-          <div class="set-row">
-            <div>
-              <b id="setMountStatusTg">✈️ Disco Virtual Telegram</b>
-              <div style="font-size:12px;color:var(--muted)" id="setMountSubTg">—</div>
-            </div>
-            <div style="display:flex;gap:6px">
-              <button class="btn ok sm" id="btnMountOnTg" onclick="mountAction('telegram', true)">▶ Ligar</button>
-              <button class="btn danger sm" id="btnMountOffTg" onclick="mountAction('telegram', false)">■ Desligar</button>
-            </div>
-          </div>
-          <div class="field" id="winLetterWrapTg">
-            <label>Letra da unidade no Windows (Telegram)</label>
-            <div style="display:flex;gap:8px">
-              <select id="winLetterSelTg" style="flex:1"></select>
-              <button class="btn primary sm" onclick="applyMountPoint('telegram')">Aplicar</button>
-            </div>
-          </div>
-          <div class="field" id="linuxMountWrapTg" style="display:none">
-            <label>Pasta de montagem no Linux (Telegram)</label>
-            <div style="display:flex;gap:8px">
-              <input id="linuxMountInpTg" placeholder="auto (pasta com o nome do disco)">
-              <button class="btn primary sm" onclick="applyMountPoint('telegram')">Aplicar</button>
-            </div>
-          </div>
-          <label class="switch">
-            <input type="checkbox" id="chkAutoMountTg" onchange="saveAutoMount('telegram', this.checked)">
-            <span>Montar disco Telegram automaticamente no arranque</span>
-          </label>
-        </div>
-
-        <!-- Unidade Virtual 2: Google Drive -->
-        <div class="set-card">
-          <div class="set-row">
-            <div>
-              <b id="setMountStatusGd">🟢 Disco Virtual Google Drive</b>
-              <div style="font-size:12px;color:var(--muted)" id="setMountSubGd">—</div>
-            </div>
-            <div style="display:flex;gap:6px">
-              <button class="btn ok sm" id="btnMountOnGd" onclick="mountAction('gdrive', true)">▶ Ligar</button>
-              <button class="btn danger sm" id="btnMountOffGd" onclick="mountAction('gdrive', false)">■ Desligar</button>
-            </div>
-          </div>
-          <div class="field" id="winLetterWrapGd">
-            <label>Letra da unidade no Windows (Google Drive)</label>
-            <div style="display:flex;gap:8px">
-              <select id="winLetterSelGd" style="flex:1"></select>
-              <button class="btn primary sm" onclick="applyMountPoint('gdrive')">Aplicar</button>
-            </div>
-          </div>
-          <div class="field" id="linuxMountWrapGd" style="display:none">
-            <label>Pasta de montagem no Linux (Google Drive)</label>
-            <div style="display:flex;gap:8px">
-              <input id="linuxMountInpGd" placeholder="~/Google Drive">
-              <button class="btn primary sm" onclick="applyMountPoint('gdrive')">Aplicar</button>
-            </div>
-          </div>
-          <label class="switch">
-            <input type="checkbox" id="chkAutoMountGd" onchange="saveAutoMount('gdrive', this.checked)">
-            <span>Montar disco Google Drive automaticamente no arranque</span>
-          </label>
-        </div>
+        <!-- Um cartão por disco (Telegram ativo, outros discos do Telegram, Google Drive): cliente/03-definicoes.js, desenharCartoesDiscos -->
+        <div id="cartoesDiscos" style="display:flex;flex-direction:column;gap:12px"></div>
 
         <div class="set-card">
           <label class="switch">
@@ -404,7 +343,7 @@
             </div>
             <button class="btn danger sm" onclick="clearCacheNow()">🧹 Limpar Cache Agora</button>
           </div>
-          <div style="font-size:11.5px;color:var(--muted)">Ficheiros temporários órfãos em <code>dados/temp</code> são também limpos automaticamente em cada arranque.</div>
+          <div style="font-size:11.5px;color:var(--muted)">Ficheiros temporários órfãos em <code>dados/temp</code> são também limpos automaticamente em cada arranque. Este botão não apaga as miniaturas.</div>
         </div>
         <div class="set-card">
           <b>Limites de Cache</b>
@@ -431,7 +370,7 @@
             </select>
           </div>
           <div class="field">
-            <label>Limite da cache de prévias (miniaturas / cabeçalhos)</label>
+            <label>Limite da cache de prévias (início dos ficheiros que o Explorador lê; não são as miniaturas do painel)</label>
             <select id="selPrevMb">
               <option value="128">128 MB</option>
               <option value="256">256 MB</option>
@@ -441,8 +380,29 @@
               <option value="4096">4 GB</option>
             </select>
           </div>
-          <label class="switch"><input type="checkbox" id="chkMiniVideo" onchange="guardarMiniVideo(this.checked)"><span>Mostrar fotogramas dos vídeos nas Miniaturas (precisa do ffmpeg; feitos em segundo plano e guardados)</span></label>
           <div><button class="btn primary sm" onclick="saveCacheLimits()">Guardar Limites de Cache</button></div>
+        </div>
+        <div class="set-card" id="cartaoMiniaturas">
+          <div class="set-row">
+            <div>
+              <b id="miniTotalLbl">🖼️ Miniaturas guardadas: —</b>
+              <div style="font-size:12px;color:var(--muted)">Ficam guardadas até as apagares: não se apagam ao fechar nem no arranque, e o «Limpar Cache Agora» não lhes toca.</div>
+            </div>
+            <button class="btn danger sm" onclick="apagarMiniaturas()">🗑️ Apagar miniaturas</button>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted)">⚠️ Depois de apagadas, o Teldra tem de voltar a ler o Telegram para refazer cada miniatura, o que é lento.</div>
+          <div class="field">
+            <label>Limite das miniaturas</label>
+            <select id="selMiniMb" onchange="guardarLimiteMiniaturas()">
+              <option value="0">Sem limite (Recomendado)</option>
+              <option value="512">512 MB (apaga as mais antigas)</option>
+              <option value="1024">1 GB (apaga as mais antigas)</option>
+              <option value="2048">2 GB (apaga as mais antigas)</option>
+              <option value="5120">5 GB (apaga as mais antigas)</option>
+              <option value="10240">10 GB (apaga as mais antigas)</option>
+            </select>
+          </div>
+          <label class="switch"><input type="checkbox" id="chkMiniVideo" onchange="guardarMiniVideo(this.checked)"><span>Mostrar fotogramas dos vídeos nas Miniaturas (precisa do ffmpeg; feitos em segundo plano e guardados)</span></label>
         </div>
       </div>
 
@@ -596,6 +556,7 @@
         <div class="set-card">
           <b>Limites de Taxa (proteção anti-FloodWait)</b>
           <div style="font-size:12px;color:var(--muted)" id="tgRateStatus">—</div>
+          <div style="font-size:11px;color:var(--muted);display:none" id="tgRateHistorico"></div>
           <div style="display:flex;flex-direction:column;gap:9px">
             <label class="switch" style="gap:8px;align-items:flex-start;cursor:pointer">
               <input type="radio" name="ratePreset" id="presetPadrao" style="margin-top:2px;accent-color:var(--accent)" onchange="applyRatePreset('padrao')">
@@ -621,7 +582,7 @@
             </div>
           </div>
           <div><button class="btn primary sm" onclick="saveTelegramRate()">Guardar Limites de Taxa</button></div>
-          <div style="font-size:11.5px;color:var(--muted)">Podes escolher uma bolinha (preenche as caixas) ou escrever valores personalizados nas caixas — ao editar à mão, as bolinhas desselezionam. Ambos os padrões ficam a ≈ 20 pedidos/s (o Telegram trava a ~5/s sustentado, rajadas de ~10). Em FloodWait o programa reduz automaticamente para 1 worker, espera o tempo indicado e recupera sozinho — nunca força retry imediato.</div>
+          <div style="font-size:11.5px;color:var(--muted)">Podes escolher uma bolinha (preenche as caixas) ou escrever valores personalizados nas caixas — ao editar à mão, as bolinhas desselezionam. Ambos os padrões ficam a ≈ 20 pedidos/s (o Telegram trava a ~5/s sustentado, rajadas de ~10). Em FloodWait o Teldra espera o tempo pedido pelo Telegram, retoma com 1 worker e o dobro do intervalo e volta sozinho ao ritmo normal (os workers dobram a cada 2 minutos sem novo FloodWait). A caixa de transferências mostra-o de forma discreta.</div>
         </div>
 
         <div class="set-card" id="loginCard">
@@ -940,5 +901,5 @@
     </div>
   </div>
 </div>
-<div class="toast" id="toast"></div>
+<div class="avisos"><div class="toast-tarefas" id="toastTarefas" role="status" aria-live="polite"></div><div class="toast" id="toast"></div></div>
 

@@ -698,8 +698,11 @@ async function loadEmbeddedProgressive(idx, label, startAt) {
 
   const isSmall = player.videoSizeBytes > 0 && player.videoSizeBytes < 140 * 1024 * 1024;
   if (isSmall) {
-    toast('A carregar legenda embutida "' + label + '"...', 3500);
-    const vtt = await fetchEmbeddedWindow(idx, 0, 0, ctrl.signal);
+    const aviso = avisoEspera('A carregar legenda embutida "' + label + '"…');
+    let vtt;
+    try { vtt = await fetchEmbeddedWindow(idx, 0, 0, ctrl.signal); }
+    catch (e) { aviso.fim(); if (!ctrl.signal.aborted) toast('Erro ao carregar a legenda: ' + (e.message || e), 6000); return; }
+    aviso.fim();
     if (ctrl.signal.aborted) return;
     player.subWindows.push({ start: 0, end: Infinity });
     addEmbeddedCuesToTrack(trackObj, parseVttCuesClient(vtt), player.subOffset);
@@ -709,8 +712,11 @@ async function loadEmbeddedProgressive(idx, label, startAt) {
 
   let curStart = Math.max(0, Math.floor((startAt || 0) - 2));
   let firstDur = 75;
-  toast('A extrair legenda "' + label + '" (janela inicial ' + fmtTime(curStart) + ')...', 4500);
-  const firstVtt = await fetchEmbeddedWindow(idx, curStart, firstDur, ctrl.signal);
+  const avisoEx = avisoEspera('A extrair legenda "' + label + '" (janela inicial ' + fmtTime(curStart) + ')…');
+  let firstVtt;
+  try { firstVtt = await fetchEmbeddedWindow(idx, curStart, firstDur, ctrl.signal); }
+  catch (e) { avisoEx.fim(); if (!ctrl.signal.aborted) toast('Erro ao carregar a legenda: ' + (e.message || e), 6000); return; }
+  avisoEx.fim();
   if (ctrl.signal.aborted) return;
   player.subWindows.push({ start: curStart, end: curStart + firstDur });
   addEmbeddedCuesToTrack(trackObj, parseVttCuesClient(firstVtt), player.subOffset);
@@ -745,14 +751,15 @@ async function ensureEmbeddedSubForTime(sec) {
   if (player.subAbort) { try { player.subAbort.abort(); } catch {} }
   const ctrl = new AbortController();
   player.subAbort = ctrl;
+  const aviso = avisoEspera('A sincronizar legenda para ' + fmtTime(startSec) + '…');
   try {
-    toast('A sincronizar legenda para ' + fmtTime(startSec) + '...', 3000);
     const vtt = await fetchEmbeddedWindow(idx, startSec, durSec, ctrl.signal);
+    aviso.fim();
     if (ctrl.signal.aborted) return;
     player.subWindows.push({ start: startSec, end: startSec + durSec });
     addEmbeddedCuesToTrack(player.subTrackObj, parseVttCuesClient(vtt), player.subOffset);
     toast('Legenda sincronizada em ' + fmtTime(startSec));
-  } catch {}
+  } catch { aviso.fim(); }
 }
 
 function subChoicePref() {

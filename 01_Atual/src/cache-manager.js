@@ -3,6 +3,9 @@
  * Gestor de cache e espaço local em disco (`dados/cache`, `dados/previas`, `dados/temp`).
  * - Limpa ficheiros temporários órfãos no arranque (evita acumulação após falhas/reinícios).
  * - Mede espaço real ocupado em cada pasta e permite limpeza com 1 clique.
+ * As miniaturas (`dados/miniaturas`) têm regras próprias: por omissão nunca se apagam sozinhas
+ * (miniaturasMaxMb 0 = sem limite) e o «Limpar Cache Agora» não lhes toca. Só apagarMiniaturas()
+ * (botão «Apagar miniaturas») as remove, porque refazê-las obriga a ler outra vez o Telegram.
  */
 const fs = require('fs');
 const path = require('path');
@@ -11,7 +14,9 @@ const DEFAULTS = {
   vfsMaxSize: '1G',
   vfsMaxAge: '5m',
   previasMaxMb: 512,
+  miniaturasMaxMb: 0, // 0 = sem limite: só o utilizador as apaga
 };
+const MINIATURAS_LIMITES = new Set([0, 512, 1024, 2048, 5120, 10240]);
 
 function normalizarConfigCache(cfg) {
   const c = cfg && typeof cfg === 'object' ? cfg : {};
@@ -21,7 +26,9 @@ function normalizarConfigCache(cfg) {
   const vfsMaxAge = validAges.has(String(c.vfsMaxAge || '').toLowerCase()) ? String(c.vfsMaxAge).toLowerCase() : DEFAULTS.vfsMaxAge;
   const pm = Number(c.previasMaxMb);
   const previasMaxMb = Number.isFinite(pm) && pm >= 64 && pm <= 4096 ? Math.round(pm) : DEFAULTS.previasMaxMb;
-  return { vfsMaxSize, vfsMaxAge, previasMaxMb };
+  const mm = Number(c.miniaturasMaxMb);
+  const miniaturasMaxMb = MINIATURAS_LIMITES.has(mm) ? mm : DEFAULTS.miniaturasMaxMb;
+  return { vfsMaxSize, vfsMaxAge, previasMaxMb, miniaturasMaxMb };
 }
 
 function medirPasta(dir) {
@@ -104,7 +111,10 @@ function estatisticasCache(dadosDir, cacheCfg) {
   const vfs = medirPasta(path.join(dadosDir, 'cache'));
   const previas = medirPasta(path.join(dadosDir, 'previas'));
   const temp = medirPasta(path.join(dadosDir, 'temp'));
+  const mini = medirPasta(path.join(dadosDir, 'miniaturas'));
   return {
+    miniaturasBytes: mini.bytes, // à parte: não conta no total da cache nem se limpa com ela
+    miniaturasFiles: mini.files,
     vfsBytes: vfs.bytes,
     vfsFiles: vfs.files,
     previasBytes: previas.bytes,
@@ -133,7 +143,14 @@ async function limparTudoCache(dadosDir, previasInst, cacheCfg) {
   };
 }
 
+/** Apaga as miniaturas guardadas (`dados/miniaturas`). Só a pedido do utilizador. */
+function apagarMiniaturas(dadosDir) {
+  return limparTempOrfaos(path.join(dadosDir, 'miniaturas'), 0);
+}
+
 module.exports = {
+  apagarMiniaturas,
+  MINIATURAS_LIMITES,
   DEFAULTS,
   normalizarConfigCache,
   medirPasta,

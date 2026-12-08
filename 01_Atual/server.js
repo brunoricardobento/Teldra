@@ -114,14 +114,14 @@ const cifra = require('./src/cifra');
 const { MotorCifra } = require('./src/motor-cifra');
 const { lerChaveEmbutida, chaveDoAmbiente } = require('./src/chave-api');
 const { normalizarRate } = require('./src/telegram');
-const { montarComRclone, abrirJanelaApp, encontrarRclone, rotuloVolume, pastaLivreLinux } = require('./src/rclone-mount');
-const { abrirJanelaPainel, fecharJanelaPainel, iniciarBandeja } = require('./src/janela');
+const { montarComRclone, abrirJanelaApp, encontrarRclone, rotuloVolume, pastaLivreLinux, limparMontagensOrfas } = require('./src/rclone-mount');
+const { abrirJanelaPainel, fecharJanelaPainel, focarJanelaPainel, iniciarBandeja } = require('./src/janela');
 const { encontrarFerramentaMedia, encontrarVlc } = require('./src/media-subs');
 const miniaturas = require('./src/miniaturas');
 const EXT_MEDIA_SISTEMA = /\.(mp4|m4v|mkv|webm|avi|mov|wmv|flv|mpg|mpeg|ts|m2ts|3gp|ogv|vob|rmvb|rm|mp3|m4a|aac|flac|ogg|oga|opus|wav|wma|mka)$/i;
 const { listarLetrasWindows, estadoArranqueAutomatico, definirArranqueAutomatico } = require('./src/system-settings');
 const { migrarArranqueAntigo, traduzirPontoAntigo } = require('./src/migracao-nome');
-const { normalizarConfigCache, limparTempOrfaos, estatisticasCache, limparTudoCache } = require('./src/cache-manager');
+const { normalizarConfigCache, limparTempOrfaos, estatisticasCache, limparTudoCache, apagarMiniaturas } = require('./src/cache-manager');
 const { obscureToken, revealToken } = require('./src/gdrive');
 
 // A chave da API do Telegram (api_id/api_hash) vive na pasta de dados (config.json), para sobreviver a
@@ -211,6 +211,8 @@ async function fazerLoginCli(cfg, usarQr) {
 async function iniciarServidor(cfg, opts) {
   // Fotogramas dos vídeos nas Miniaturas: só com ffmpeg; guardados para sempre em dados/miniaturas
   miniaturas.configurarVideo({ ligado: cfg.miniaturasVideo !== false, dir: path.join(DIR, 'miniaturas'), ffmpeg: () => encontrarFerramentaMedia('ffmpeg') });
+  // Miniaturas: sem limite por omissão (só o botão «Apagar miniaturas» as remove).
+  require('./src/fila-miniaturas').configurar({ dir: path.join(DIR, 'miniaturas'), maxBytes: normalizarConfigCache(cfg.cache).miniaturasMaxMb * 1024 * 1024 });
   // Reinício pedido pelo painel: espera que a instância anterior largue a porta e os discos.
   const pidAnterior = Number(process.env.TELDRA_ESPERAR_PID || 0);
   delete process.env.TELDRA_ESPERAR_PID;
@@ -219,6 +221,12 @@ async function iniciarServidor(cfg, opts) {
       try { process.kill(pidAnterior, 0); } catch { break; }
       await new Promise((r) => setTimeout(r, 250));
     }
+  }
+  // Um só servidor por pasta de dados: um segundo arranque (atalho clicado duas vezes, arranque automático
+  // mais o atalho) desiste aqui, antes de ligar a sessão do Telegram, e o painel abre no que já corre.
+  const trinco = require('./src/instancia-unica').obterTrinco(path.join(DIR, 'servidor.lock'));
+  if (!trinco.ok) {
+    throw new Error(`O ${TELDRA_NOME} já está a correr (processo ${trinco.pid}). Não arranco um segundo servidor; use o ícone na bandeja ou o atalho Iniciar-Teldra.`);
   }
   const tokenReinicio = process.env.TELDRA_TOKEN_REINICIO || '';
   delete process.env.TELDRA_TOKEN_REINICIO;
@@ -232,6 +240,11 @@ async function iniciarServidor(cfg, opts) {
 
   const index = new IndexStore(path.join(DIR, 'indice.json'));
   const metaInfo = { account: '', mount: '', mounts: { telegram: '', gdrive: '' }, syncPaused: !!cfg.syncPaused };
+  // «Montar no arranque» de cada nuvem, lido pelo painel em /_api/status (menu do clique direito dos discos).
+  Object.defineProperty(metaInfo, 'autoMount', {
+    enumerable: true,
+    get() { return { telegram: ponte ? arranqueDisco(idAtivo()) : autoMountAtivo('telegram'), gdrive: autoMountAtivo('gdrive') }; },
+  });
   let tg = null;
   let motorCifra = null; // definido mais abaixo, junto da encriptação
   let ponte = null;
@@ -319,6 +332,24 @@ async function iniciarServidor(cfg, opts) {
       return cfg.autoMountGdrive !== undefined ? !!cfg.autoMountGdrive : (cfg.autoMount !== false);
     }
     return cfg.autoMountTelegram !== undefined ? !!cfg.autoMountTelegram : (cfg.autoMount !== false);
+  }
+
+  /**
+   * «Montar no arranque» de cada disco do Telegram (cfg.discosArranque[id]). Sem escolha guardada:
+   * o disco ativo segue a caixa antiga (autoMountTelegram) e os outros montam se estavam montados ao sair.
+   */
+  function arranqueDisco(id) {
+    id = String(id || '');
+    const esc = cfg.discosArranque || {};
+    if (Object.prototype.hasOwnProperty.call(esc, id)) return !!esc[id];
+    if (id && id === String(idAtivo() || '')) return autoMountAtivo('telegram');
+    return !!(cfg.canaisMontados && cfg.canaisMontados[id]);
+  }
+  function definirArranqueDisco(id, ligar) {
+    id = String(id || '');
+    cfg.discosArranque = Object.assign({}, cfg.discosArranque || {}, { [id]: !!ligar });
+    if (id && id === String(idAtivo() || '')) cfg.autoMountTelegram = !!ligar;
+    gravarConfig(cfg);
   }
 
   function atualizarServidorJson() {
@@ -411,8 +442,31 @@ async function iniciarServidor(cfg, opts) {
       excludeLetters: [outroPonto, win ? pontoConfigurado(outroTipo) : '', ...pontosExtras()].filter(Boolean),
     });
     montagens[alvoTipo] = m;
+    // O painel segue o sistema: se o rclone terminar (disco ejetado no Explorador/Nemo, falha), a unidade
+    // deixa de constar como montada e a lateral passa a OFF sozinha.
+    aoTerminarMontagem(m, () => {
+      if (montagens[alvoTipo] !== m) return;
+      montagens[alvoTipo] = null;
+      sincronizarMetaMounts();
+      log(`Unidade virtual (${isGd ? 'Google Drive' : 'Telegram'}) em ${m.ponto} deixou de estar montada no sistema.`);
+    });
     sincronizarMetaMounts();
     return { mounted: true, target: alvoTipo, point: m.ponto };
+  }
+
+  /** Chama fn quando o processo do rclone desta montagem terminar. */
+  function aoTerminarMontagem(m, fn) {
+    try { if (m && m.proc && typeof m.proc.once === 'function') m.proc.once('exit', () => { try { fn(); } catch {} }); } catch {}
+  }
+
+  // Operações de discos (abrir, montar, desmontar, painel, apagar) uma de cada vez. Dois cliques seguidos
+  // enquanto um disco demorava a montar corriam em paralelo e deixavam o mesmo disco montado em duas letras
+  // (N: como disco extra e T: como disco ativo), com a lateral a mostrar OFF.
+  let filaDiscos = Promise.resolve();
+  function naFilaDiscos(fn) {
+    const r = filaDiscos.then(fn, fn);
+    filaDiscos = r.catch(() => {});
+    return r;
   }
 
   async function desmontarDisco(target) {
@@ -615,6 +669,12 @@ async function iniciarServidor(cfg, opts) {
       throw e;
     }
     extras.set(d.id, x);
+    aoTerminarMontagem(x.mount, () => {
+      if (x.aDesmontar || extras.get(d.id) !== x) return;
+      extras.delete(d.id);
+      x.server.close().catch(() => {});
+      log(`[Telegram] Disco "${d.title}" em ${x.mount.ponto} deixou de estar montado no sistema.`);
+    });
     cfg.canaisMontados = Object.assign({}, cfg.canaisMontados || {}, { [d.id]: x.mount.ponto });
     gravarConfig(cfg);
     log(`[Telegram] Disco "${d.title}" montado em ${x.mount.ponto}.`);
@@ -630,6 +690,7 @@ async function iniciarServidor(cfg, opts) {
   async function desmontarCanalExtra(id, { esquecer = true } = {}) {
     const x = extras.get(String(id));
     if (x) {
+      x.aDesmontar = true;
       try { x.mount && x.mount.desmontar(); } catch {}
       await x.server.close().catch(() => {});
       extras.delete(String(id));
@@ -701,10 +762,13 @@ async function iniciarServidor(cfg, opts) {
     if (d.id === idAtivo()) return { ok: true, id: d.id };
     const anteriorId = idAtivo();
     const anteriorPonte = ponte;
-    if (extras.has(d.id)) await desmontarCanalExtra(d.id);
+    // Já montado como disco extra: passa para a unidade principal e aproveita o índice já lido.
+    const ext = extras.get(d.id);
+    if (ext) await desmontarCanalExtra(d.id);
     const q = painel.get(d.id);
-    const p = q ? q.ponte : new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: (m) => log('[Telegram]', m), canal: d });
-    if (!q && !(await p.preparar({ criarSeAusente: false }))) throw erroCanal(`O canal "${d.title}" já não existe no Telegram.`, 'ENOENT');
+    const pronta = q ? q.ponte : (ext ? ext.ponte : null);
+    const p = pronta || new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: (m) => log('[Telegram]', m), canal: d });
+    if (!pronta && !(await p.preparar({ criarSeAusente: false }))) throw erroCanal(`O canal "${d.title}" já não existe no Telegram.`, 'ENOENT');
     await sincronizarPonte(p);
     const pontoPrincipal = montagens.telegram ? montagens.telegram.ponto : '';
     if (pontoPrincipal) await desmontarDisco('telegram');
@@ -769,6 +833,7 @@ async function iniciarServidor(cfg, opts) {
           montado: !!pt,
           ponto: pt,
           pontoGuardado: ultimoPontoCanal(d.id, eAtivo),
+          arranque: arranqueDisco(d.id),
           ficheiros: eAtivo && ponte ? Object.keys(ponte.estado.ficheiros || {}).length
             : (x ? Object.keys(x.ponte.estado.ficheiros || {}).length : null),
           bytes: eAtivo && ponte ? ponte.resumo().bytes : (x ? x.ponte.resumo().bytes : (painel.has(d.id) ? painel.get(d.id).ponte.resumo().bytes : null)),
@@ -790,11 +855,58 @@ async function iniciarServidor(cfg, opts) {
           noPainel: eAtivo || painel.has(d.id),
           ponto: eAtivo ? (montagens.telegram ? montagens.telegram.ponto : '') : (x && x.mount ? x.mount.ponto : ''),
           pontoGuardado: ultimoPontoCanal(d.id, eAtivo),
+          arranque: arranqueDisco(d.id),
         };
       });
     },
+    /**
+     * Letra (Windows) ou pasta (Linux) de um disco do Telegram. Desmontado: só grava a escolha (é usada ao
+     * montar e no arranque). Montado noutra letra: desmonta e volta a montar na nova.
+     */
+    canalLetra(body = {}) { return naFilaDiscos(async () => {
+      const d = acharDisco(body.id);
+      const novo = String(body.ponto || '').trim();
+      if (!novo) throw erroCanal('Escolhe uma letra ou pasta.', 'EINVAL');
+      if (d.id === idAtivo()) {
+        guardarPonto('telegram', novo);
+        const alvo = pontoConfigurado('telegram');
+        if (montagens.telegram && !mesmoPonto(alvo, montagens.telegram.ponto)) {
+          await desmontarDisco('telegram');
+          await new Promise((r) => setTimeout(r, 500));
+          await montarDisco(alvo, 'telegram');
+        }
+      } else {
+        const x = extras.get(d.id);
+        if (x && x.mount) {
+          if (!mesmoPonto(novo, x.mount.ponto)) {
+            await desmontarCanalExtra(d.id, { esquecer: false });
+            await new Promise((r) => setTimeout(r, 500));
+            await montarCanalExtra(d.id, novo);
+          }
+        } else {
+          if (novo === 'auto') {
+            if (cfg.canaisUltimoPonto) delete cfg.canaisUltimoPonto[d.id];
+          } else {
+            cfg.canaisUltimoPonto = Object.assign({}, cfg.canaisUltimoPonto || {}, { [d.id]: novo });
+          }
+          if (cfg.canaisMontados && cfg.canaisMontados[d.id]) {
+            if (novo === 'auto') delete cfg.canaisMontados[d.id]; else cfg.canaisMontados[d.id] = novo;
+          }
+          gravarConfig(cfg);
+        }
+      }
+      log(`[Telegram] Disco "${d.title}": letra/pasta ${novo}.`);
+      return { ok: true, discos: ctrlCanais.discosResumo() };
+    }); },
+    /** Liga ou desliga «Montar no arranque» de um disco do Telegram (qualquer um, montado ou não). */
+    canalArranque(body = {}) {
+      const d = acharDisco(body.id);
+      definirArranqueDisco(d.id, !!body.ligar);
+      log(`[Telegram] Disco "${d.title}": ${body.ligar ? 'monta' : 'não monta'} no arranque.`);
+      return { ok: true, discos: ctrlCanais.discosResumo() };
+    },
     async canaisListar() { return descreverCanais(); },
-    async canalCriar(body = {}) {
+    canalCriar(body = {}) { return naFilaDiscos(async () => {
       if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
       const c = await canais.criarCanal(tg, body.nome, { compativel: body.compativel !== false });
       log(`[Telegram] Disco criado: "${c.title}".`);
@@ -802,13 +914,13 @@ async function iniciarServidor(cfg, opts) {
       if (!listaCanais.discos.some((d) => d.id === c.id)) listaCanais.discos.push(c);
       if (body.ativar) await ativarCanal(c.id);
       return { ok: true, disco: c, ...(await descreverCanais({ atualizar: false })) };
-    },
-    async canalAtivar(body = {}) {
+    }); },
+    canalAtivar(body = {}) { return naFilaDiscos(async () => {
       await ativarCanal(body.id, { manterAnterior: !!body.manterAnterior });
       return { ok: true, ...(await descreverCanais({ atualizar: false })) };
-    },
+    }); },
     /** Liga ou desliga um disco no painel. Desligar o disco de destino passa o destino ao próximo do painel. */
-    async canalPainel(body = {}) {
+    canalPainel(body = {}) { return naFilaDiscos(async () => {
       if (!tg || !ponte) throw erroCanal('Liga primeiro a conta Telegram.');
       const d = acharDisco(body.id);
       if (body.ligar) {
@@ -821,7 +933,7 @@ async function iniciarServidor(cfg, opts) {
         desligarPainel(d.id);
       }
       return { ok: true, discos: ctrlCanais.discosResumo() };
-    },
+    }); },
     async canalRenomear(body = {}) {
       const d = acharDisco(body.id);
       const r = await canais.renomearCanal(tg, d, body.nome, { compativel: d.compativel !== false });
@@ -835,7 +947,7 @@ async function iniciarServidor(cfg, opts) {
       log(`[Telegram] Disco "${d.title}" passou a chamar-se "${r.title}".`);
       return { ok: true, ...(await descreverCanais()) };
     },
-    async canalApagar(body = {}) {
+    canalApagar(body = {}) { return naFilaDiscos(async () => {
       const d = acharDisco(body.id);
       if (!canais.confirmacaoValida(body.confirmacao)) {
         throw erroCanal(`Para apagar, escreve exatamente ${canais.PALAVRA_APAGAR}.`);
@@ -856,10 +968,12 @@ async function iniciarServidor(cfg, opts) {
       if (cfg.canaisUltimoPonto && cfg.canaisUltimoPonto[d.id]) { delete cfg.canaisUltimoPonto[d.id]; gravarConfig(cfg); }
       log(`[Telegram] Disco "${d.title}" APAGADO no Telegram, a pedido do utilizador.`);
       return { ok: true, ...(await descreverCanais()) };
-    },
-    async canalMontar(body = {}) {
+    }); },
+    canalMontar(body = {}) { return naFilaDiscos(async () => {
       const id = String(body.id || '');
       if (id && id === idAtivo()) {
+        // Nunca o mesmo disco em duas letras: uma montagem extra antiga dele sai antes.
+        if (extras.has(id)) await desmontarCanalExtra(id);
         const pedido = body.point || body.ponto;
         const r = await montarDisco(pedido, 'telegram');
         // Letra escolhida à mão para o disco ativo: passa a ser a dele (no arranque e como sugestão).
@@ -871,13 +985,13 @@ async function iniciarServidor(cfg, opts) {
       }
       const r = await montarCanalExtra(id, body.point || body.ponto);
       return { ok: true, ...r, ...(await descreverCanais({ atualizar: false })) };
-    },
-    async canalDesmontar(body = {}) {
+    }); },
+    canalDesmontar(body = {}) { return naFilaDiscos(async () => {
       const id = String(body.id || '');
       if (id && id === idAtivo()) await desmontarDisco('telegram');
       else await desmontarCanalExtra(id);
       return { ok: true, ...(await descreverCanais({ atualizar: false })) };
-    },
+    }); },
     async canalReconstruir(body = {}) {
       const d = acharDisco(body.id);
       if (d.id === idAtivo()) {
@@ -1154,14 +1268,29 @@ async function iniciarServidor(cfg, opts) {
   // na bandeja, por isso a bandeja não deve avisar «continua a funcionar aqui».
   let aSair = false;
   const urlPainel = () => `http://127.0.0.1:${server.port}/?token=${server.token}`;
+  // O navegador demora uns segundos (mais num PC fraco) até a página do painel ligar ao servidor, e nesse
+  // tempo ainda não há janelas contadas. Sem esta guarda, um duplo clique na bandeja abria 2 ou 3 painéis.
+  // Fica «a abrir» até a página ligar, ou no máximo 20 s (se o navegador falhar, volta a poder abrir).
+  let janelaAbrirAte = 0;
+  const abrirPainelUmaVez = () => {
+    if (Date.now() < janelaAbrirAte) return { ok: true, aAbrir: true };
+    janelaAbrirAte = Date.now() + 20000;
+    const r = abrirJanelaPainel(urlPainel(), DIR);
+    if (!r || !r.ok) janelaAbrirAte = 0;
+    return r;
+  };
   const ctrlJanela = {
     janelaEstado() {
       return { abertas: server.janelas ? server.janelas.size : 0, aSair: aSair || reiniciando, ficaNaBandeja: cfg.aoFecharJanela !== 'sair' };
     },
     async janelaAbrir() {
       const n = server.janelas ? server.janelas.size : 0;
-      if (n > 0 && server.avisarJanelas) { server.avisarJanelas('focar', {}); return { ok: true, jaAberta: true }; }
-      return abrirJanelaPainel(urlPainel(), DIR);
+      if (n > 0 && server.avisarJanelas) {
+        server.avisarJanelas('focar', {});
+        focarJanelaPainel(TELDRA_NOME).catch(() => {});
+        return { ok: true, jaAberta: true };
+      }
+      return abrirPainelUmaVez();
     },
     async janelaFechar() {
       setTimeout(() => { fecharJanelaPainel(DIR).catch(() => {}); }, 150);
@@ -1198,6 +1327,7 @@ async function iniciarServidor(cfg, opts) {
   // Quando a última janela fecha: fica na bandeja, ou sai de tudo se for essa a escolha.
   const aoMudarJanelas = (n) => {
     clearTimeout(temporizadorJanela);
+    if (n > 0) janelaAbrirAte = 0;
     if (n > 0 || reiniciando) return;
     temporizadorJanela = setTimeout(() => {
       if ((server.janelas ? server.janelas.size : 0) > 0 || reiniciando) return;
@@ -1963,15 +2093,31 @@ async function iniciarServidor(cfg, opts) {
       const k = chaveApi(cfg);
       const tdPt = montagens.telegram ? montagens.telegram.ponto : pontoConfigurado('telegram');
       const gdPt = montagens.gdrive ? montagens.gdrive.ponto : pontoConfigurado('gdrive');
-      const [freeLettersTelegram, freeLettersGdrive] = await Promise.all([
+      const [freeLettersTelegram, freeLettersGdrive, livresSistema] = await Promise.all([
         listarLetrasWindows(tdPt, [gdPt]),
         listarLetrasWindows(gdPt, [tdPt]),
+        listarLetrasWindows('', []).catch(() => []),
       ]);
+      // Os outros discos do Telegram, cada um com as suas letras (para o cartão em Discos & Arranque).
+      const idA = idAtivo();
+      const outrosTd = ponte ? listaCanais.discos.filter((d) => d.id !== idA) : [];
+      const pontoDe = (d) => { const x = extras.get(d.id); return x && x.mount ? x.mount.ponto : ''; };
+      const guardadoDe = (d) => pontoDe(d) || ultimoPontoCanal(d.id, false);
+      const livresSet = new Set(livresSistema.map((l) => l.letter));
+      const discosTelegram = outrosTd.map((d) => {
+        const meu = String(guardadoDe(d) || '').toUpperCase();
+        const ocupadas = new Set([tdPt, gdPt, ...outrosTd.filter((o) => o.id !== d.id).map(guardadoDe)]
+          .filter(Boolean).map((p) => String(p).toUpperCase()));
+        const letras = process.platform !== 'win32' ? [] : 'DEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((l) => l + ':')
+          .filter((L) => L === meu || (livresSet.has(L) && !ocupadas.has(L)))
+          .map((L) => ({ letter: L, current: L === meu && !!pontoDe(d) }));
+        return { id: d.id, nome: d.nome || d.title, ponto: pontoDe(d), pontoGuardado: guardadoDe(d), arranque: arranqueDisco(d.id), letras };
+      });
       const tdMount = {
         active: !!montagens.telegram,
         point: montagens.telegram ? montagens.telegram.ponto : '',
         configuredPoint: pontoConfigurado('telegram'),
-        autoMount: autoMountAtivo('telegram'),
+        autoMount: ponte ? arranqueDisco(idAtivo()) : autoMountAtivo('telegram'),
         available: !!ponte,
       };
       const gdMount = {
@@ -2000,6 +2146,7 @@ async function iniciarServidor(cfg, opts) {
         freeLetters: freeLettersTelegram,
         freeLettersTelegram,
         freeLettersGdrive,
+        discosTelegram,
         autoStart: estadoArranqueAutomatico(),
         syncPaused: !!cfg.syncPaused,
         aoFecharJanela: cfg.aoFecharJanela === 'sair' ? 'sair' : 'bandeja',
@@ -2049,7 +2196,12 @@ async function iniciarServidor(cfg, opts) {
         cfg.autoMountTelegram = body.autoMount;
         gravarConfig(cfg);
       }
-      if (typeof body.autoMountTelegram === 'boolean') { cfg.autoMountTelegram = body.autoMountTelegram; gravarConfig(cfg); }
+      if (typeof body.autoMountTelegram === 'boolean') {
+        cfg.autoMountTelegram = body.autoMountTelegram;
+        const idA = String(idAtivo() || '');
+        if (idA) cfg.discosArranque = Object.assign({}, cfg.discosArranque || {}, { [idA]: body.autoMountTelegram });
+        gravarConfig(cfg);
+      }
       if (typeof body.autoMountGdrive === 'boolean') { cfg.autoMountGdrive = body.autoMountGdrive; gravarConfig(cfg); }
       if (body.telegramRate) {
         const novo = normalizarRate(body.telegramRate);
@@ -2081,17 +2233,17 @@ async function iniciarServidor(cfg, opts) {
       return await this.getSettings();
     },
 
-    async mountStart(point, target) {
+    mountStart(point, target) { return naFilaDiscos(async () => {
       const alvoTipo = (target === 'telegram' || target === 'gdrive') ? target : (ponte ? 'telegram' : 'gdrive');
       if (point && typeof point === 'string' && point.trim()) guardarPonto(alvoTipo, point);
       // Linux: uma pasta automática é recalculada (nome atual do disco) em vez de usar a que veio do painel.
       const r = await montarDisco(ehPontoAutoLinux(point) ? undefined : point, alvoTipo);
       return { ok: true, ...r, settings: await this.getSettings() };
-    },
-    async mountStop(target) {
+    }); },
+    mountStop(target) { return naFilaDiscos(async () => {
       const r = await desmontarDisco(target);
       return { ok: true, ...r, settings: await this.getSettings() };
-    },
+    }); },
     setSyncPaused(paused) {
       cfg.syncPaused = !!paused;
       metaInfo.syncPaused = !!paused;
@@ -2111,6 +2263,8 @@ async function iniciarServidor(cfg, opts) {
         tg.previas.limite = novo.previasMaxMb * 1024 * 1024;
         if (tg.previas.total > tg.previas.limite) await tg.previas._enxugar().catch(() => {});
       }
+      require('./src/fila-miniaturas').configurar({ maxBytes: novo.miniaturasMaxMb * 1024 * 1024 });
+      if (novo.miniaturasMaxMb > 0) require('./src/fila-miniaturas').enxugar();
       if (mudouVfs && (montagens.telegram || montagens.gdrive)) {
         const ativos = [
           montagens.telegram ? { k: 'telegram', pt: montagens.telegram.ponto } : null,
@@ -2124,8 +2278,14 @@ async function iniciarServidor(cfg, opts) {
       }
       return this.getCache();
     },
+    // Não toca nas miniaturas (dados/miniaturas): essas só saem com clearMiniaturas().
     async clearCache() {
       return await limparTudoCache(DIR, tg?.previas || null, cfg.cache);
+    },
+    clearMiniaturas() {
+      const r = apagarMiniaturas(DIR);
+      log(`[Cache] Miniaturas apagadas pelo utilizador: ${r.removidos} ficheiro(s), ${(r.bytes / 1024 / 1024).toFixed(1)} MB.`);
+      return { ok: true, freedBytes: r.bytes, removidos: r.removidos, cache: estatisticasCache(DIR, cfg.cache) };
     },
 
     // ---- Telegram Auth ----
@@ -2215,20 +2375,31 @@ async function iniciarServidor(cfg, opts) {
       const info = gdrive.guardarCredenciais(body || {});
       return { ok: true, gdrive: info };
     },
-    async gdriveAuthStart() {
+    async gdriveAuthStart(body) {
       const redirectUri = `http://127.0.0.1:${server.port}/_api/gdrive/oauth/callback`;
       const url = gdrive.urlAutorizacao(redirectUri);
-      abrirJanelaApp(url);
+      // O painel abre a janela de login ele próprio (window.open no clique), para ela vir para a frente:
+      // uma janela lançada pelo servidor, em segundo plano, fica atrás do painel no Windows.
+      if (!body || body.abrir !== false) abrirJanelaApp(url);
       return { ok: true, url, redirectUri };
     },
     async gdriveCallback(code, state) {
       const redirectUri = `http://127.0.0.1:${server.port}/_api/gdrive/oauth/callback`;
       const info = await gdrive.trocarCodigoPorTokens(code, state, redirectUri);
-      await gdrive.varreduraTotal();
-      reaplicarIndice();
-      if (autoMountAtivo('gdrive') && !montagens.gdrive) {
-        await montarDisco(undefined, 'gdrive').catch((e) => log('Montagem após login Google Drive falhou:', e.message));
-      }
+      // A página de resposta à Google sai já: antes esperava pela leitura de todos os ficheiros
+      // (um Drive com 20 000 ficheiros = mais de um minuto com a janela da Google «a carregar»).
+      // A leitura continua em segundo plano; o painel espera por ela (/_api/status) e atualiza-se sozinho.
+      // O reaplicarIndice faz-se sempre, mesmo que a leitura falhe, para as Definições e o painel
+      // nunca discordarem («ligado» vs «LOGIN»).
+      (async () => {
+        try { await gdrive.varreduraTotal(); } catch (e) {
+          log('[GoogleDrive] Conta ligada, mas a primeira leitura falhou:', e.message);
+        }
+        reaplicarIndice();
+        if (autoMountAtivo('gdrive') && !montagens.gdrive) {
+          await montarDisco(undefined, 'gdrive').catch((e) => log('Montagem após login Google Drive falhou:', e.message));
+        }
+      })().catch((e) => log('[GoogleDrive] Após o login:', e.message));
       return info;
     },
     async gdriveLogout() {
@@ -2362,13 +2533,16 @@ async function iniciarServidor(cfg, opts) {
   }
   log(`${TELDRA_NOME} v${VERSAO} pronto em http://127.0.0.1:${server.port}/ (apenas 127.0.0.1).`);
   atualizarServidorJson();
+  // Só depois de ter a porta (é a única instância): letras que uma sessão anterior deixou penduradas.
+  try { limparMontagensOrfas(DIR, log); } catch {}
 
   if (!opts.semMontar) {
     // «--montar auto» (o que os lançadores passam) segue a memória/caixa de cada disco;
     // só uma letra ou pasta explícita (--montar M:) força a montagem do Telegram.
     const forcar = !!(opts.montar && opts.montar !== 'auto');
-    log(`Arranque: Telegram ${autoMountAtivo('telegram') || forcar ? 'monta' : 'fica desligado'}, Google Drive ${autoMountAtivo('gdrive') ? 'monta' : 'fica desligado'} (caixas das Definições).`);
-    if (ponte && (forcar || autoMountAtivo('telegram'))) {
+    const montaAtivo = ponte ? arranqueDisco(idAtivo()) : autoMountAtivo('telegram');
+    log(`Arranque: Telegram ${montaAtivo || forcar ? 'monta' : 'fica desligado'}, Google Drive ${autoMountAtivo('gdrive') ? 'monta' : 'fica desligado'} (caixas das Definições).`);
+    if (ponte && (forcar || montaAtivo)) {
       try {
         await montarDisco(opts.montar && opts.montar !== 'auto' ? opts.montar : undefined, 'telegram');
       } catch (e) {
@@ -2382,8 +2556,11 @@ async function iniciarServidor(cfg, opts) {
         log('Montagem automática Google Drive falhou (a janela Web continua operacional):', e.message);
       }
     }
-    for (const [id, pt] of Object.entries(cfg.canaisMontados || {})) {
-      if (!ponte || id === idAtivo()) continue;
+    // Os outros discos do Telegram com «Montar no arranque», cada um na sua última letra (ou numa livre).
+    const idsArranque = new Set([...Object.keys(cfg.canaisMontados || {}), ...Object.keys(cfg.discosArranque || {})]);
+    for (const id of idsArranque) {
+      if (!ponte || id === String(idAtivo() || '') || !arranqueDisco(id)) continue;
+      const pt = ultimoPontoCanal(id, false) || 'auto';
       try { await montarCanalExtra(id, pt); }
       catch (e) { log(`[Telegram] Montagem automática do disco ${id} falhou:`, e.message); }
     }
@@ -2392,13 +2569,16 @@ async function iniciarServidor(cfg, opts) {
   // Documentos da Google (.gsheet, .gdoc, .gform…): o sistema passa a mostrá-los como «Google Sheets» e a
   // abri-los no navegador (no Windows só se a app oficial da Google não tratar deles). Em segundo plano.
   setTimeout(() => { require('./src/tipos-google').registarNoSistema({ appDir: __dirname, log }); }, 4000).unref();
+  if (process.platform === 'win32') {
+    setInterval(() => { require('./src/tipos-google').registarNoSistema({ appDir: __dirname, log: () => {} }); }, 2 * 60 * 1000).unref();
+  }
   bandeja = iniciarBandeja(__dirname, log, DIR, cfg.idioma);
   if (bandeja) log('A pôr o ícone do Teldra na bandeja de notificações...');
   else log('Sem ícone na bandeja neste sistema.');
   log('Ao fechar o painel: ' + (cfg.aoFecharJanela === 'sair' ? 'sair do Teldra (escolhido nas Definições).' : 'fica na bandeja.'));
 
   if (opts.abrirUi) {
-    abrirJanelaPainel(urlPainel(), DIR);
+    abrirPainelUmaVez();
     log('Janela do painel aberta.');
   }
 

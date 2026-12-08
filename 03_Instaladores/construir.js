@@ -270,7 +270,7 @@ async function construirDeb({ deps = true, reutilizar = false } = {}) {
   const feitos = [];
   feitos.push(['Linux (.deb)', escreverDeb(path.join(DIST, `teldra_${VER}_amd64.deb`), base, [
     'Package: teldra', 'Section: utils', 'Priority: optional',
-    'Depends: fuse3, libc6 (>= 2.28)', 'Recommends: teldra-ffmpeg, python3-gi, xdg-utils, xclip',
+    'Depends: fuse3, libc6 (>= 2.28)', 'Recommends: teldra-ffmpeg, python3-gi, xdg-utils, xclip, wmctrl',
     // A janela própria (pacote teldra-navegador) saiu: instalar este pacote tira a antiga
     'Conflicts: teldra-navegador', 'Replaces: teldra-navegador',
     // A descrição dos pacotes .deb vai em inglês, como é costume no Debian (o painel escolhe o idioma sozinho)

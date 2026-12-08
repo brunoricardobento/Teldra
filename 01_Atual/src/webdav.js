@@ -15,7 +15,10 @@ const { ehProtegido, mimePorNome, construirMapaPastas } = require('./teledrive')
 const { ehLegenda, converterParaVtt } = require('./subtitles');
 const { encontrarFerramentaMedia, listarFaixasEmbutidas, extrairFaixaEmbutidaVtt, criarStreamAudioFfmpeg, sondarFormato, criarStreamCompat } = require('./media-subs');
 const { lerEtiquetasAudio, capaDaPasta } = require('./capas-audio');
-const { gerarMiniatura, videoLigado, miniaturaVideo } = require('./miniaturas');
+const { gerarMiniatura, videoLigado, miniaturaVideo, miniaturaVideoEmCache } = require('./miniaturas');
+const filaMini = require('./fila-miniaturas');
+/** Pedidos que não contam como «o painel está a ser usado» (perguntas periódicas e as próprias miniaturas). */
+const PEDIDOS_DE_FUNDO = /^\/_api\/(miniatura|audio-capa|transferencias|status|janela)\b/;
 const { tipoDocumento, lerDocumento, gerarDocumento, criarDocumentoVazio } = require('./office-editor');
 const { renderUi } = require('./ui');
 const { decifrarIntervalo, idChave } = require('./cifra');
@@ -319,6 +322,14 @@ class DriveServer {
     const u = this._urlOf(req);
     const p = this._pathOf(req);
 
+    // Pedidos do painel (e de programas, como o explorador de ficheiros) passam à frente das miniaturas:
+    // enquanto decorrem, não começa nenhuma miniatura nova (src/fila-miniaturas.js).
+    if (!req._teldraPP && req.headers['x-teldra-interno'] !== '1' && !PEDIDOS_DE_FUNDO.test(p)) {
+      req._teldraPP = true;
+      const fim = filaMini.inicioPrimeiroPlano();
+      res.once('close', fim); res.once('finish', fim);
+    }
+
     // Endereço de um só ficheiro para programas externos (VLC), que não mandam o token: /_abrir/<bilhete>/<nome>
     if (p.startsWith('/_abrir/') && (req.method === 'GET' || req.method === 'HEAD')) {
       const b = this.bilhetes && this.bilhetes.get(p.split('/')[2] || '');
@@ -462,14 +473,14 @@ class DriveServer {
 <div style="font-size:40px;margin-bottom:8px">${ok ? '✅' : '❌'}</div>
 <h2 style="margin:0 0 8px">${ok ? T('Google Drive ligado!', 'Google Drive connected!') : T('Falha na ligação', 'Connection failed')}</h2>
 <p style="color:#8b9bb4;line-height:1.5">${esc(msg)}</p>
-<p style="color:#8b9bb4;font-size:12px">${T('Pode fechar este separador e voltar à janela do Teldra.', 'You can close this tab and go back to the Teldra window.')}</p>
-</div></body></html>`);
+<p style="color:#8b9bb4;font-size:12px">${ok ? T('Esta janela fecha-se sozinha. Se não fechar, pode fechá-la e voltar ao Teldra.', 'This window closes by itself. If it does not, you can close it and go back to Teldra.') : T('Pode fechar esta janela e voltar ao Teldra.', 'You can close this window and go back to Teldra.')}</p>
+</div>${ok ? '<script>setTimeout(function(){try{window.close()}catch(e){}},2500)</script>' : ''}</body></html>`);
     };
     if (err) return page(false, T('Autorização recusada: ', 'Authorisation refused: ') + err);
     if (!code || !this.ctrl) return page(false, T('Código de autorização ausente.', 'Authorisation code missing.'));
     try {
       const r = await this.ctrl.gdriveCallback(code, state);
-      return page(true, T('Conta ligada: ', 'Account connected: ') + (r.email || 'Google Drive') + T('. Os seus ficheiros já estão a sincronizar!', '. Your files are already syncing!'));
+      return page(true, T('Conta ligada: ', 'Account connected: ') + (r.email || 'Google Drive') + T('. O Teldra está a ler os seus ficheiros e o painel atualiza-se sozinho.', '. Teldra is reading your files and the panel will update by itself.'));
     } catch (e) {
       return page(false, e.message || String(e));
     }
@@ -515,37 +526,127 @@ class DriveServer {
 
 
   /** Lê as etiquetas e a capa de um ficheiro de música pelo próprio servidor (com Range); guarda as últimas 40. */
-  async _etiquetasAudio(node) {
+  async _etiquetasAudio(node, signal) {
     const chave = `${node.path}:${node.size || 0}:${node.mtime || 0}`;
     if (!this._capasCache) this._capasCache = new Map();
     const c = this._capasCache.get(chave);
     if (c) { this._capasCache.delete(chave); this._capasCache.set(chave, c); return c; }
     const tamanho = node.size || 0;
-    const ler = this._lerParcial(node);
+    const ler = this._lerParcial(node, signal);
     const info = tamanho ? await lerEtiquetasAudio(ler, tamanho) : { titulo: '', artista: '', album: '', capa: null };
+    if (signal && signal.aborted) throw Object.assign(new Error('Cancelado'), { code: 'ABORT' }); // não guarda um «sem capa» falso
     this._capasCache.set(chave, info);
     while (this._capasCache.size > 40) this._capasCache.delete(this._capasCache.keys().next().value);
     return info;
   }
 
-  /** Vez para gerar uma miniatura: no máximo 3 ao mesmo tempo. */
-  _vezMiniatura() {
-    if (!this._miniFila) { this._miniFila = []; this._miniAtivas = 0; }
-    if (this._miniAtivas < 3) { this._miniAtivas++; return Promise.resolve(); }
-    return new Promise((ok) => this._miniFila.push(ok));
-  }
-  _fimMiniatura() {
-    const prox = this._miniFila && this._miniFila.shift();
-    if (prox) prox(); else this._miniAtivas = Math.max(0, (this._miniAtivas || 1) - 1);
+  /**
+   * Miniatura de um ficheiro, em baixa prioridade (src/fila-miniaturas.js). Respostas:
+   *  200 a imagem; 404 sem miniatura (o painel mostra o ícone); 503 agora não (fila cheia, pausa, painel ocupado).
+   * Se o painel desistir (mudou de pasta, de página, ou deixou de a ver), o trabalho é cancelado logo.
+   * Google Drive: usa a miniatura que a Google já tem (não descarrega o ficheiro); fotogramas de vídeo só no Telegram.
+   */
+  async _miniatura(req, res, node) {
+    const chave = `${node.path}:${node.size || 0}:${node.mtime || 0}`;
+    const enviar = (mime, dados) => {
+      if (res.writableEnded || res.destroyed) return;
+      res.writeHead(200, { 'Content-Type': mime, 'Content-Length': dados.length, 'Cache-Control': 'private, max-age=604800' });
+      res.end(dados);
+    };
+    const semMiniatura = () => { if (!res.writableEnded && !res.destroyed) { res.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'private, max-age=600' }); res.end(); } };
+    const agoraNao = () => { if (!res.writableEnded && !res.destroyed) { res.writeHead(503, { 'Content-Type': 'text/plain', 'Retry-After': '3', 'Cache-Control': 'no-store' }); res.end(); } };
+
+    if (!this._miniCache) this._miniCache = new Map();
+    const naMemoria = this._miniCache.get(chave);
+    if (naMemoria) return enviar(naMemoria.mime, naMemoria.dados);
+    const noDisco = filaMini.lerDoDisco(chave);
+    if (noDisco) return enviar(noDisco.mime, noDisco.dados);
+    const cat = categoriaItem(node);
+    if (cat === 'video') { const v = miniaturaVideoEmCache(chave); if (v) return enviar('image/jpeg', v); }
+    if (filaMini.falhou(chave)) return semMiniatura();
+
+    const parte = (node.parts || [])[0] || {};
+    const doGoogle = parte.backend === 'gdrive' && !!parte.gdId && !parte.isGoogleDoc && !!this.gdrive;
+    if (cat === 'video' && !doGoogle && !videoLigado()) return semMiniatura();
+    const origem = doGoogle ? 'gdrive' : (cat === 'video' ? 'video' : 'telegram');
+
+    const ctrl = new AbortController();
+    let tempo = false;
+    const desistiu = () => { if (!res.writableEnded) ctrl.abort(); };
+    res.on('close', desistiu);
+    const relogio = setTimeout(() => { tempo = true; ctrl.abort(); }, cat === 'video' && !doGoogle ? 100000 : 30000);
+    const guardar = (r) => {
+      this._miniCache.set(chave, r);
+      while (this._miniCache.size > 300) this._miniCache.delete(this._miniCache.keys().next().value);
+      if (r.mime !== 'image/svg+xml') filaMini.guardarNoDisco(chave, r.dados);
+    };
+    let soltar = null;
+    try {
+      soltar = await filaMini.vez(origem, ctrl.signal);
+      let r = null;
+      if (doGoogle) {
+        try { r = await this.gdrive.miniatura(parte.gdId, { signal: ctrl.signal }); }
+        catch (e) {
+          if (e && e.code === 'EQUOTA') { filaMini.pausar('gdrive', 60000); throw Object.assign(e, { code: 'PAUSA' }); }
+          if (ctrl.signal.aborted) throw e;
+          r = null;
+        }
+      }
+      if (!r && cat === 'video' && !doGoogle) {
+        const b = await miniaturaVideo(chave, `http://127.0.0.1:${this.port}${hrefOf(node.path, false)}`, this.token ? `Bearer ${this.token}` : '', ctrl.signal);
+        if (b) r = { mime: 'image/jpeg', dados: b };
+      } else if (!r && cat === 'audio') {
+        const info = await this._etiquetasAudio(node, ctrl.signal);
+        if (info.capa) r = { mime: info.capa.mime, dados: info.capa.dados };
+      } else if (!r && cat !== 'video') {
+        // Do Google Drive sem miniatura da Google: só o ícone (não descarrega bocados do ficheiro)
+        const ler = doGoogle ? () => Promise.reject(new Error('sem leitura')) : this._lerParcial(node, ctrl.signal);
+        const g = await gerarMiniatura(baseOf(node.path), node.size || 0, ler);
+        if (ctrl.signal.aborted) throw Object.assign(new Error('Cancelado'), { code: 'ABORT' });
+        if (g.inteira && doGoogle) r = { mime: 'image/svg+xml', dados: require('./miniaturas').svgIcone((baseOf(node.path).match(/\.([^./]+)$/) || [, ''])[1]) };
+        else if (g.inteira) {
+          // Imagem pequena do Telegram sem miniatura própria: vai inteira (o navegador guarda-a uma semana)
+          await new Promise((resolve) => {
+            const rq = http.get({ host: '127.0.0.1', port: this.port, path: hrefOf(node.path, false), headers: Object.assign({ 'X-Teldra-Interno': '1' }, this.token ? { Authorization: `Bearer ${this.token}` } : {}) }, (rr) => {
+              if (rr.statusCode !== 200) { rr.resume(); semMiniatura(); return resolve(); }
+              res.writeHead(200, Object.assign({ 'Content-Type': g.mime, 'Cache-Control': 'private, max-age=604800' }, rr.headers['content-length'] ? { 'Content-Length': rr.headers['content-length'] } : {}));
+              rr.pipe(res);
+              rr.on('end', resolve); rr.on('error', resolve); rr.on('close', resolve);
+            });
+            const cortar = () => { rq.destroy(); resolve(); };
+            ctrl.signal.addEventListener('abort', cortar, { once: true });
+            rq.on('error', () => { semMiniatura(); resolve(); });
+          });
+          return;
+        } else r = g;
+      }
+      if (ctrl.signal.aborted) throw Object.assign(new Error('Cancelado'), { code: 'ABORT' });
+      if (!r) { filaMini.marcarFalha(chave); return semMiniatura(); }
+      guardar(r);
+      return enviar(r.mime, r.dados);
+    } catch (e) {
+      const code = e && e.code;
+      if (tempo) { filaMini.marcarFalha(chave); return semMiniatura(); }
+      if (ctrl.signal.aborted || code === 'ABORT') return; // o painel desistiu: nada a responder
+      if (code === 'DESCARTADA' || code === 'PAUSA') return agoraNao();
+      filaMini.marcarFalha(chave);
+      return semMiniatura();
+    } finally {
+      clearTimeout(relogio);
+      res.off('close', desistiu);
+      if (soltar) soltar();
+    }
   }
 
   /** Leitor de pedaços de um ficheiro pelo próprio servidor (Range), já decifrado: ler(inicio, fim) → Buffer. */
-  _lerParcial(node) {
+  _lerParcial(node, signal) {
     const tamanho = node.size || 0;
     return (ini, fim) => new Promise((resolve, reject) => {
       fim = Math.min(fim, tamanho);
       if (fim <= ini) return resolve(Buffer.alloc(0));
-      const req = http.get({ host: '127.0.0.1', port: this.port, path: hrefOf(node.path, false), headers: Object.assign({ Range: `bytes=${ini}-${fim - 1}` }, this.token ? { Authorization: `Bearer ${this.token}` } : {}) }, (r) => {
+      if (signal && signal.aborted) return reject(Object.assign(new Error('Cancelado'), { code: 'ABORT' }));
+      // X-Teldra-Interno: leitura do próprio servidor (miniaturas, etiquetas); não aparece nas transferências
+      const req = http.get({ host: '127.0.0.1', port: this.port, path: hrefOf(node.path, false), headers: Object.assign({ Range: `bytes=${ini}-${fim - 1}`, 'X-Teldra-Interno': '1' }, this.token ? { Authorization: `Bearer ${this.token}` } : {}) }, (r) => {
         if (r.statusCode !== 206 && r.statusCode !== 200) { r.resume(); return reject(new Error('HTTP ' + r.statusCode)); }
         const partes = []; let n = 0; const quer = fim - ini;
         r.on('data', (d) => { partes.push(d); n += d.length; if (r.statusCode === 200 && n >= ini + quer) r.destroy(); });
@@ -554,6 +655,11 @@ class DriveServer {
       });
       req.on('error', reject);
       req.setTimeout(60000, () => req.destroy(new Error('Tempo esgotado')));
+      if (signal) {
+        const cancelar = () => req.destroy(Object.assign(new Error('Cancelado'), { code: 'ABORT' }));
+        signal.addEventListener('abort', cancelar, { once: true });
+        req.on('close', () => signal.removeEventListener('abort', cancelar));
+      }
     });
   }
   _json(res, code, data) {
@@ -990,6 +1096,7 @@ class DriveServer {
         telegramLoggedIn: this._temTelegram(),
         telegramACarregar: !!this.metaInfo.telegramACarregar,
         gdriveLoggedIn: this._temGoogle(),
+        autoMount: this.metaInfo.autoMount || null,
         dualCloud: this._modoDuplo(),
         account: this.metaInfo.account || (gd?.email || ''),
         accountTelegram: this.metaInfo.account || '',
@@ -1064,6 +1171,8 @@ class DriveServer {
         '/_api/canais/formatar': 'canalFormatar',
         '/_api/canais/marcar': 'canalMarcar',
         '/_api/canais/compativel': 'canalCompativel',
+        '/_api/canais/arranque': 'canalArranque',
+        '/_api/canais/letra': 'canalLetra',
         '/_api/cifra/copia': 'cifraCopia',
         '/_api/cifra/restaurar': 'cifraRestaurar',
         '/_api/cifra/ligar': 'cifraLigar',
@@ -1135,6 +1244,11 @@ class DriveServer {
       if (!this.ctrl) return this._json(res, 400, { error: 'Controlador indisponível.' });
       return this._json(res, 200, await this.ctrl.updateCacheSettings(JSON.parse((await this._readBody(req)) || '{}')));
     }
+    if (p === '/_api/cache/miniaturas/clear' && req.method === 'POST') {
+      if (!this.ctrl || typeof this.ctrl.clearMiniaturas !== 'function') return this._json(res, 400, { error: 'Controlador indisponível.' });
+      if (this._miniCache) this._miniCache.clear();
+      return this._json(res, 200, await this.ctrl.clearMiniaturas());
+    }
     if (p === '/_api/cache/clear' && req.method === 'POST') {
       if (!this.ctrl) return this._json(res, 400, { error: 'Controlador indisponível.' });
       return this._json(res, 200, await this.ctrl.clearCache());
@@ -1165,7 +1279,7 @@ class DriveServer {
     }
     if (p === '/_api/gdrive/auth/start' && req.method === 'POST') {
       if (!this.ctrl) return this._json(res, 400, { error: 'Controlador indisponível.' });
-      return this._json(res, 200, await this.ctrl.gdriveAuthStart());
+      return this._json(res, 200, await this.ctrl.gdriveAuthStart(JSON.parse((await this._readBody(req)) || '{}')));
     }
     if (p === '/_api/gdrive/auth/quick' && req.method === 'POST') {
       if (!this.ctrl) return this._json(res, 400, { error: 'Controlador indisponível.' });
@@ -1509,44 +1623,7 @@ class DriveServer {
     if (p === '/_api/miniatura' && req.method === 'GET') {
       const node = this.index.get(norm(u.searchParams.get('path') || ''));
       if (!node || node.type !== 'file') return this._json(res, 404, { error: 'Ficheiro não encontrado' });
-      const enviar = (mime, dados) => {
-        res.writeHead(200, { 'Content-Type': mime, 'Content-Length': dados.length, 'Cache-Control': 'private, max-age=604800' });
-        res.end(dados);
-      };
-      if (categoriaItem(node) === 'video') {
-        // Fotograma (ffmpeg): fila própria, dois de cada vez, e cache permanente
-        const b = await miniaturaVideo(`${node.path}:${node.size || 0}:${node.mtime || 0}`, `http://127.0.0.1:${this.port}${hrefOf(node.path, false)}`, this.token ? `Bearer ${this.token}` : '');
-        if (b) return enviar('image/jpeg', b);
-        res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end();
-      }
-      // Poucas de cada vez: numa pasta grande, o painel pede muitas e o Telegram/dm1 não aguentam todas juntas
-      await this._vezMiniatura();
-      try {
-        if (categoriaItem(node) === 'audio') {
-          const info = await this._etiquetasAudio(node);
-          if (info.capa) return enviar(info.capa.mime, info.capa.dados);
-          res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end();
-        }
-        const chave = `${node.path}:${node.size || 0}:${node.mtime || 0}`;
-        if (!this._miniCache) this._miniCache = new Map();
-        let r = this._miniCache.get(chave);
-        if (!r) {
-          r = await gerarMiniatura(baseOf(node.path), node.size || 0, this._lerParcial(node));
-          if (!r.inteira) { this._miniCache.set(chave, r); while (this._miniCache.size > 300) this._miniCache.delete(this._miniCache.keys().next().value); }
-        }
-        if (!r.inteira) return enviar(r.mime, r.dados);
-        // Imagem sem miniatura própria: vai inteira (o navegador guarda-a em cache uma semana)
-        await new Promise((resolve) => {
-          const rq = http.get({ host: '127.0.0.1', port: this.port, path: hrefOf(node.path, false), headers: this.token ? { Authorization: `Bearer ${this.token}` } : {} }, (rr) => {
-            if (rr.statusCode !== 200) { rr.resume(); res.writeHead(404); res.end(); return resolve(); }
-            res.writeHead(200, Object.assign({ 'Content-Type': r.mime, 'Cache-Control': 'private, max-age=604800' }, rr.headers['content-length'] ? { 'Content-Length': rr.headers['content-length'] } : {}));
-            rr.pipe(res);
-            rr.on('end', resolve); rr.on('error', resolve); res.on('close', () => { rr.destroy(); resolve(); });
-          });
-          rq.on('error', () => { try { res.writeHead(404); res.end(); } catch {} resolve(); });
-        });
-        return;
-      } finally { this._fimMiniatura(); }
+      return this._miniatura(req, res, node);
     }
 
     // ---- Música: etiquetas (título, artista, álbum) e capa — embutida no ficheiro ou cover.jpg/folder.jpg da pasta ----
@@ -1905,6 +1982,7 @@ class DriveServer {
         active: this._activeList(),
         operacoes: this._listaOperacoes(),
         envios: await envios.panorama().catch(() => null),
+        flood: this.storage && typeof this.storage.floodResumo === 'function' ? this.storage.floodResumo() : null,
         montagens: (mt.telegram || '') + '|' + (mt.gdrive || '') + '|' + extrasSig,
       });
     }
@@ -2139,7 +2217,9 @@ class DriveServer {
     if (req.method === 'HEAD' || (!isGdoc && size === 0) || node.placeholder) return res.end();
 
     let aborted = false;
-    const t = this._track('baixando', baseOf(node.path), isGdoc ? 0 : (end - start + 1), () => {
+    // Leituras do próprio servidor (miniaturas) não enchem a lista de transferências do painel
+    const interno = req.headers['x-teldra-interno'] === '1';
+    const t = interno ? { done: 0, interno: true } : this._track('baixando', baseOf(node.path), isGdoc ? 0 : (end - start + 1), () => {
       aborted = true;
       try { res.destroy(); } catch {}
     });
@@ -2175,9 +2255,9 @@ class DriveServer {
       }
       res.end();
     } catch (e) {
-      this.log('Falha ao ler', node.path, e.message);
+      if (!interno) this.log('Falha ao ler', node.path, e.message);
       res.destroy(e);
-    } finally { this._untrack(t); }
+    } finally { if (!interno) this._untrack(t); }
   }
 
   async _put(req, res, p) {

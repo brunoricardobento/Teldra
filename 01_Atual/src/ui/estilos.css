@@ -370,8 +370,15 @@
   /* Barra de espera (sem progresso conhecido): um bocado a correr de um lado ao outro. */
   .bar.bar-indef > div{animation:barIndef 1.3s ease-in-out infinite;transition:none}
   @keyframes barIndef{0%{margin-left:-35%}100%{margin-left:100%}}
-  .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1f2937;border:1px solid #4b5563;color:#fff;padding:10px 16px;border-radius:10px;z-index:120;display:none;box-shadow:0 12px 30px rgba(0,0,0,.5);max-width:90vw}
-  .toast.show{display:block}
+  .avisos{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:120;display:flex;flex-direction:column;align-items:center;gap:8px;max-width:90vw;pointer-events:none}
+  .toast,.toast-tarefas{background:#1f2937;border:1px solid #4b5563;color:#fff;padding:10px 16px;border-radius:10px;display:none;box-shadow:0 12px 30px rgba(0,0,0,.5);max-width:90vw;pointer-events:auto}
+  .toast.show,.toast-tarefas.show{display:block}
+  .toast-tarefas{border-color:#2563eb}
+  .tarefa-linha{display:flex;align-items:center;gap:8px}
+  .tarefa-linha+.tarefa-linha{margin-top:6px}
+  .tarefa-linha b{color:#93c5fd;font-weight:600}
+  .tarefa-roda{width:14px;height:14px;flex:none;border:2px solid #60a5fa;border-top-color:transparent;border-radius:50%;animation:tarefaRoda .8s linear infinite}
+  @keyframes tarefaRoda{to{transform:rotate(360deg)}}
   /* ---------- Painel lateral modular ---------- */
   body.lateral-escondida .app{grid-template-columns:1fr auto}
   body.lateral-escondida .sidebar,body.lateral-escondida .lat-divisor{display:none}
@@ -408,7 +415,7 @@
   .vista-btn.ativa{background:rgba(59,158,255,.2);color:#93c5fd}
 
   /* ---------- Vista Detalhes ---------- */
-  table.list.detalhes{table-layout:fixed;width:100%}
+  table.list.detalhes{table-layout:fixed;width:auto;max-width:none}
   table.list.detalhes th{position:sticky;top:-16px;z-index:2;background:var(--bg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:7px 10px}
   table.list.detalhes th.ordenavel{cursor:pointer}
   table.list.detalhes th.ordenavel:hover{color:var(--text);background:var(--bg2)}
@@ -472,6 +479,9 @@
   .tray-nome{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
   .tray .bar-global{height:7px}
   .tray-lista{display:flex;flex-direction:column;gap:7px;overflow-y:auto;max-height:340px;border-top:1px solid var(--border);padding-top:8px}
+  .tray-flood{font-size:11px;color:var(--muted);margin:1px 0 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:help}
+  .tray-flood.ativo{color:var(--text)}
+  .tray-flood-det{white-space:normal}
   .tray-fila-hd{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-top:2px}
   .tray-fila{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted)}
   .conflito-caixa{border:1px solid var(--border);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;font-size:13px;background:var(--bg3)}

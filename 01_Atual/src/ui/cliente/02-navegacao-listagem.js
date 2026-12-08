@@ -255,6 +255,7 @@ function toggleSortDir() {
 }
 
 async function loadList() {
+  miniaturasLargar(); // mudou de pasta, página ou filtro: as miniaturas que faltavam deixam de interessar
   try {
     const eff = effectiveSources();
     const qs = new URLSearchParams({
@@ -301,6 +302,21 @@ async function loadList() {
     toast('Erro: ' + e.message);
   }
 }
+
+/** Ao voltar à janela do painel: se uma nuvem ficou ligada ou desligada entretanto, o painel atualiza-se sozinho. */
+window.addEventListener('focus', async function () {
+  if (state.focoOcupado || !state.status) return;
+  state.focoOcupado = true;
+  try {
+    const antes = !!state.status.telegramLoggedIn + ',' + !!state.status.gdriveLoggedIn;
+    const s = await api('/_api/status');
+    if ((!!s.telegramLoggedIn + ',' + !!s.gdriveLoggedIn) !== antes) {
+      await loadStatus();
+      if (document.getElementById('settingsModal').classList.contains('show')) { try { await refreshSettings(); } catch (e) {} }
+      await go('/');
+    }
+  } catch (e) {} finally { state.focoOcupado = false; }
+});
 
 /** Enquanto o servidor lê o canal do Telegram pela 1.ª vez (depois do login), pergunta a cada 1,5 s e
  *  volta a listar quando acabar: o Meu Drive abre com o Telegram sem ser preciso clicar. */
@@ -436,17 +452,21 @@ function origemBadgeHtml(it) {
   return '<span class="badge tg" title="Telegram">✈️ Telegram</span>';
 }
 
-/** Miniaturas (servidor: /_api/miniatura). Imagens, documentos e capas de música; o navegador só as pede quando aparecem. */
+/** Miniaturas (servidor: /_api/miniatura). Imagens, documentos e capas de música; só as visíveis, em baixa prioridade (14-miniaturas.js). */
 function temMiniatura(it) {
   if (!it || it.type !== 'file' || !(it.size > 0)) return false;
-  if (it.category === 'video') return !!(state.status && state.status.miniVideo) && !/\.(rmvb|rm)$/i.test(it.name || ''); // só com ffmpeg e a opção ligada
+  if (it.category === 'video') {
+    if (/\.(rmvb|rm)$/i.test(it.name || '')) return false;
+    if (it.inGoogleDrive) return true; // a Google já tem a miniatura (não precisa de ffmpeg)
+    return !!(state.status && state.status.miniVideo); // Telegram: só com ffmpeg e a opção ligada
+  }
   return it.category === 'image' || it.category === 'doc' || it.category === 'audio';
 }
 /** Pré-visualização do cartão. Vídeo: o ícone fica até o fotograma chegar (pode demorar, é feito em segundo plano). */
 function htmlPreviaCartao(it) {
   if (!temMiniatura(it)) return '';
-  if (it.category === 'video') return '<div class="card-prev video"><span class="prev-ico">' + fileEmoji('video') + '</span><img class="sobre" loading="lazy" alt="" src="' + esc(urlMiniatura(it)) + '" onload="this.classList.add(\'ok\')" onerror="this.remove()"></div>';
-  return '<div class="card-prev ' + it.category + '"><img loading="lazy" alt="" src="' + esc(urlMiniatura(it)) + '" onerror="this.parentNode.remove()"></div>';
+  if (it.category === 'video') return '<div class="card-prev video"><span class="prev-ico">' + fileEmoji('video') + '</span><img class="sobre" alt="" data-mini="' + esc(urlMiniatura(it)) + '" onload="this.classList.add(\'ok\')" onerror="this.remove()"></div>';
+  return '<div class="card-prev ' + it.category + '"><img alt="" data-mini="' + esc(urlMiniatura(it)) + '" onerror="this.parentNode.remove()"></div>';
 }
 function urlMiniatura(it) { return '/_api/miniatura?path=' + encodeURIComponent(it.path) + '&v=' + (it.size || 0) + '-' + (it.mtime || ''); }
 
@@ -539,33 +559,35 @@ function clearTrashSelection() {
 async function restoreSelectedTrash() {
   const targets = state.items.filter(it => state.trashSelected.has(trashKey(it)));
   if (!targets.length) return;
-  toast('A restaurar ' + targets.length + ' item(ns)...');
-  let ok = 0;
-  for (const it of targets) {
-    try {
-      await api('/_api/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: it.id, tipo: it.tipo, backend: it.backend || 'teledrive' }) });
-      ok++;
-    } catch {}
-  }
-  state.trashSelected.clear();
-  toast('Restaurado(s) ' + ok + ' item(ns)!');
-  await loadList();
+  await emCurso('A restaurar ' + targets.length + ' item(ns)…', async () => {
+    let ok = 0;
+    for (const it of targets) {
+      try {
+        await api('/_api/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: it.id, tipo: it.tipo, backend: it.backend || 'teledrive' }) });
+        ok++;
+      } catch {}
+    }
+    state.trashSelected.clear();
+    await loadList();
+    toast('Restaurado(s) ' + ok + ' item(ns)!');
+  }, 'lixo-restaurar');
 }
 async function deleteSelectedTrash() {
   const targets = state.items.filter(it => state.trashSelected.has(trashKey(it)));
   if (!targets.length) return;
   if (!confirm('Eliminar definitivamente ' + targets.length + ' item(ns) selecionado(s)?')) return;
-  toast('A eliminar ' + targets.length + ' item(ns)...');
-  let ok = 0;
-  for (const it of targets) {
-    try {
-      await api('/_api/trash-delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: it.id, tipo: it.tipo, backend: it.backend || 'teledrive' }) });
-      ok++;
-    } catch {}
-  }
-  state.trashSelected.clear();
-  toast('Eliminado(s) definitivamente ' + ok + ' item(ns).');
-  await loadList();
+  await emCurso('A eliminar ' + targets.length + ' item(ns)…', async () => {
+    let ok = 0;
+    for (const it of targets) {
+      try {
+        await api('/_api/trash-delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: it.id, tipo: it.tipo, backend: it.backend || 'teledrive' }) });
+        ok++;
+      } catch {}
+    }
+    state.trashSelected.clear();
+    await loadList();
+    toast('Eliminado(s) definitivamente ' + ok + ' item(ns).');
+  }, 'lixo-eliminar');
 }
 
 function renderTrash(el) {

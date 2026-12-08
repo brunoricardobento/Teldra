@@ -81,16 +81,27 @@ function abrirNoNavegadorDoSistema(url, perfil) {
 }
 
 /**
+ * Traz para a frente a janela do painel que já está aberta. No Linux o window.focus() da página não
+ * chega (o gestor de janelas ignora-o), por isso usa o wmctrl ou, sem ele, o xdotool, se houver.
+ * No Windows a bandeja já o faz (AppActivate). Sem nenhum, fica o pedido de foco à página.
+ */
+async function focarJanelaPainel(titulo = 'Teldra', plataforma = process.platform) {
+  if (plataforma !== 'linux') return false;
+  if (await correr('wmctrl', ['-a', titulo], 3000, true)) return true;
+  return correr('xdotool', ['search', '--onlyvisible', '--name', titulo, 'windowactivate'], 3000, true);
+}
+
+/**
  * Fecha a janela do painel: só os processos do navegador com o perfil
  * dados/janela. Primeiro pede para fechar (como o X); com `forcar`, mata.
  */
-function correr(cmd, args, limiteMs) {
+function correr(cmd, args, limiteMs, exigirSucesso = false) {
   return new Promise((resolve) => {
     let p;
     try { p = spawn(cmd, args, { stdio: 'ignore', windowsHide: true }); } catch { return resolve(false); }
     const t = setTimeout(() => { try { p.kill(); } catch {} resolve(false); }, limiteMs);
     p.on('error', () => { clearTimeout(t); resolve(false); });
-    p.on('exit', () => { clearTimeout(t); resolve(true); });
+    p.on('exit', (c) => { clearTimeout(t); resolve(exigirSucesso ? c === 0 : true); });
   });
 }
 
@@ -165,4 +176,4 @@ function iniciarBandeja(raizApp, log, dadosDir = path.join(raizApp, 'dados'), id
   return null;
 }
 
-module.exports = { abrirJanelaPainel, fecharJanelaPainel, iniciarBandeja, idiomaBandeja, argumentosJanela, argumentosPkill, encontrarNavegador };
+module.exports = { abrirJanelaPainel, fecharJanelaPainel, focarJanelaPainel, iniciarBandeja, idiomaBandeja, argumentosJanela, argumentosPkill, encontrarNavegador };

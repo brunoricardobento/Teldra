@@ -32,6 +32,11 @@ const CHANNEL_MARK = '#teledisco-v1';
 const INDEX_FILE_NAME = 'teledisco-indice.json';
 const CHUNK = 1024 * 1024; // 1 MiB por requisição (máximo do upload.GetFile)
 const PARALLEL = 4;
+// Depois de um FloodWait, os workers dobram a cada 2 minutos sem novo FloodWait (1 → 2 → 4 → 8).
+const PASSO_RECUPERACAO_MS = 2 * 60 * 1000;
+// Criar mensagens (cada ficheiro enviado é uma): em média 1 por segundo, com folga para 5 seguidas.
+const LIMITE_MENSAGENS = { intervalMs: 1000, burst: 5 };
+const TIPOS_MENSAGEM = /^(SendMedia|SendMultiMedia|SendMessage|ForwardMessages)$/;
 
 /** Token bucket anti-FloodWait: limita o ritmo global de chamadas RPC (partes de 512 KB incluídas). */
 class RateLimiter {
@@ -101,6 +106,9 @@ class TelegramStorage {
     this.log = log || (() => {});
     this.client = new TelegramClient(new StringSession(session || ''), this.apiId, this.apiHash, {
       connectionRetries: 10,
+      // O gramJS dormia em silêncio nos FloodWait até 60 s: assim chegam todos ao Teldra, que espera
+      // na mesma, mas regista, reduz o ritmo e mostra o aviso discreto no painel.
+      floodSleepThreshold: 0,
       autoReconnect: true,
       // Como o Teldra aparece em Telegram > Definições > Dispositivos.
       ...identificacaoDispositivo(),
@@ -121,17 +129,25 @@ class TelegramStorage {
     this.rateBurst = rt.burst;
     this.uploadWorkers = rt.workers;
     this.rateLimiter = new RateLimiter(rt);
-    this.floodState = { active: false, lastAt: 0, lastSeconds: 0, count: 0, cooldownUntil: 0 };
+    // Criar mensagens é o pedido que o Telegram vigia mais: limite próprio, mais apertado (1/s, rajada 5).
+    this.msgLimiter = new RateLimiter(LIMITE_MENSAGENS);
+    // active/cooldownUntil = pausa (envios novos recusados); recuperacao = ritmo reduzido que sobe aos poucos.
+    this.floodState = { active: false, lastAt: 0, lastSeconds: 0, count: 0, cooldownUntil: 0, recuperacao: null, historico: [] };
     this._floodRestoreTimer = null;
     this._wrapInvoke();
+    this._wrapSender();
   }
 
   /** Envolve `client.invoke` com o rate limiter global e degradação automática em FloodWait. */
   _wrapInvoke() {
     const orig = this.client.invoke.bind(this.client);
     const self = this;
+    const tentativas = new WeakMap();
     this.client.invoke = async function invocarLimitado(request, ...rest) {
       const t0 = Date.now();
+      self._atualizarRecuperacao();
+      const tipo0 = String((request && request.className) || '').split('.').pop();
+      if (TIPOS_MENSAGEM.test(tipo0)) await self.msgLimiter.acquire();
       await self.rateLimiter.acquire();
       const t1 = Date.now();
       cronometro.estat.taxaMs += t1 - t0;
@@ -148,12 +164,13 @@ class TelegramStorage {
         const secs = mw ? Number(mw[1]) : (Number(e?.seconds) || 0);
         if (secs > 0) {
           self._degradarPorFlood(secs);
-          // FloodWait curto: espera o tempo indicado (+2 s de margem) e tenta UMA vez mais.
-          if (secs <= 120) {
+          // FloodWait curto: espera o tempo indicado (+2 s de margem) e tenta outra vez (até 3 vezes).
+          const n = (tentativas.get(request) || 0) + 1;
+          if (secs <= 120 && n <= 3) {
             cronometro.estat.floodMs += (secs + 2) * 1000;
             await new Promise((r) => setTimeout(r, (secs + 2) * 1000));
-            await self.rateLimiter.acquire();
-            return orig(request, ...rest);
+            tentativas.set(request, n);
+            try { return await invocarLimitado(request, ...rest); } finally { tentativas.delete(request); }
           }
           // FloodWait longo: NÃO força retry imediato — o cooldown fica ativo e o erro sobe com mensagem clara.
           cronometro.estat.rpcMs += Date.now() - t1;
@@ -164,20 +181,135 @@ class TelegramStorage {
     };
   }
 
+  /**
+   * Os pedaços dos ficheiros (upload.SaveFilePart/SaveBigFilePart) não passam por client.invoke: o
+   * gramJS manda-os direto pelo sender e, num FloodWait, espera em silêncio. Aqui também passam pelos
+   * Limites de Taxa e um FloodWait num pedaço aciona a pausa, o ritmo reduzido e o aviso do painel.
+   * Só os pedaços: o resto que usa getSender já veio de client.invoke (ou são descargas).
+   */
+  _wrapSender() {
+    const orig = this.client.getSender.bind(this.client);
+    const self = this;
+    const feitos = new WeakMap();
+    this.client.getSender = async function senderLimitado(...a) {
+      const s = await orig(...a);
+      if (!s || typeof s.send !== 'function') return s;
+      if (feitos.has(s)) return feitos.get(s);
+      const p = Object.create(s);
+      p.send = async function enviarPedaco(req, ...rest) {
+        const tipo = String((req && req.className) || '').split('.').pop();
+        if (!/^Save(Big)?FilePart$/.test(tipo)) return s.send(req, ...rest);
+        const t0 = Date.now();
+        self._atualizarRecuperacao();
+        await self.rateLimiter.acquire();
+        cronometro.estat.taxaMs += Date.now() - t0;
+        cronometro.estat.rpcN++;
+        cronometro.estat.tipos[tipo] = (cronometro.estat.tipos[tipo] || 0) + 1;
+        try {
+          return await s.send(req, ...rest);
+        } catch (e) {
+          const m = String((e && (e.errorMessage || e.message)) || '');
+          const mw = /FLOOD_(?:PREMIUM_)?WAIT_(\d+)/.exec(m);
+          const secs = mw ? Number(mw[1]) : (e && e.seconds && /flood/i.test(String(e.constructor && e.constructor.name) + m) ? Number(e.seconds) : 0);
+          if (secs > 0) { self._degradarPorFlood(secs); cronometro.estat.floodMs += secs * 1000; }
+          throw e; // o gramJS espera os segundos pedidos e repete o pedaço
+        }
+      };
+      feitos.set(s, p);
+      return p;
+    };
+  }
+
+  /**
+   * FloodWait: pausa os envios novos durante o tempo pedido (+2 s) e, depois, retoma com ritmo reduzido
+   * (1 worker e o dobro do intervalo entre pedidos), que sobe aos poucos: os workers dobram a cada
+   * PASSO_RECUPERACAO_MS sem novo FloodWait até voltarem aos configurados. Tudo fica no histórico,
+   * que o painel mostra de forma discreta na caixa de transferências e nos Limites de Taxa.
+   */
   _degradarPorFlood(secs) {
+    const agora = Date.now();
+    // Vários pedaços do mesmo ficheiro recebem o mesmo FloodWait quase ao mesmo tempo: conta como um só.
+    if (this.floodState.active && agora - this.floodState.lastAt < 5000) {
+      const ate = agora + (secs + 2) * 1000;
+      if (ate > this.floodState.cooldownUntil) {
+        this.floodState.cooldownUntil = ate;
+        this.floodState.recuperacao = { desde: ate };
+        if (this.floodState.historico[0]) { this.floodState.historico[0].segundos = Math.max(this.floodState.historico[0].segundos, secs); this.floodState.historico[0].pausaSeg = Math.max(this.floodState.historico[0].pausaSeg, secs + 2); }
+        clearTimeout(this._floodRestoreTimer);
+        this._floodRestoreTimer = setTimeout(() => { this.floodState.active = false; }, ate - agora);
+        if (this._floodRestoreTimer.unref) this._floodRestoreTimer.unref();
+      }
+      return;
+    }
+    const pausaMs = (secs + 2) * 1000;
+    const workersAntes = this.uploadWorkersEfetivos();
     this.floodState.count++;
     this.floodState.active = true;
-    this.floodState.lastAt = Date.now();
+    this.floodState.lastAt = agora;
     this.floodState.lastSeconds = secs;
-    const cooldownMs = Math.min(Math.max(secs, 60), 900) * 1000;
-    this.floodState.cooldownUntil = Date.now() + cooldownMs;
+    this.floodState.cooldownUntil = agora + pausaMs;
+    this.floodState.recuperacao = { desde: agora + pausaMs };
+    this.rateLimiter.intervalMs = this.rateIntervalMs * 2;
+    this.msgLimiter.intervalMs = LIMITE_MENSAGENS.intervalMs * 2;
+    this.floodState.historico.unshift({
+      em: agora, segundos: secs, pausaSeg: secs + 2, longo: secs > 120,
+      workersAntes, workersDepois: 1, workersMax: this.uploadWorkers,
+      intervaloMs: this.rateIntervalMs, intervaloDepoisMs: this.rateIntervalMs * 2, recuperadoEm: 0,
+    });
+    this.floodState.historico.length = Math.min(this.floodState.historico.length, 10);
     clearTimeout(this._floodRestoreTimer);
-    this._floodRestoreTimer = setTimeout(() => { this.floodState.active = false; }, cooldownMs);
-    this.log(`[Anti-Flood] FloodWait de ${secs}s — reduzido para 1 worker; cooldown seguro de ${Math.round(cooldownMs / 1000)}s.`);
+    this._floodRestoreTimer = setTimeout(() => { this.floodState.active = false; }, pausaMs);
+    if (this._floodRestoreTimer.unref) this._floodRestoreTimer.unref();
+    this.log(`[Anti-Flood] O Telegram pediu ${secs}s de espera (FloodWait). Envios em pausa ${secs + 2}s; depois retomam com 1 worker e ${this.rateIntervalMs * 2} ms entre pedidos, a subir até ${this.uploadWorkers} workers se não vier outro FloodWait.`);
+  }
+
+  /** Avança a recuperação depois de um FloodWait (chamado antes de cada pedido e ao ler o estado). */
+  _atualizarRecuperacao(agora = Date.now()) {
+    const fs0 = this.floodState;
+    if (fs0.active && agora >= fs0.cooldownUntil) fs0.active = false;
+    const rec = fs0.recuperacao;
+    if (!rec) return null;
+    const passos = Math.max(0, Math.floor((agora - rec.desde) / PASSO_RECUPERACAO_MS));
+    const workers = Math.min(this.uploadWorkers, 2 ** passos);
+    if (agora >= rec.desde && workers >= this.uploadWorkers && passos > 0) {
+      fs0.recuperacao = null;
+      this.rateLimiter.intervalMs = this.rateIntervalMs;
+      this.msgLimiter.intervalMs = LIMITE_MENSAGENS.intervalMs;
+      if (fs0.historico[0] && !fs0.historico[0].recuperadoEm) fs0.historico[0].recuperadoEm = agora;
+      this.log(`[Anti-Flood] Ritmo normal reposto: ${this.uploadWorkers} workers e ${this.rateIntervalMs} ms entre pedidos.`);
+      return null;
+    }
+    return { workers, max: this.uploadWorkers };
   }
 
   uploadWorkersEfetivos() {
-    return this.floodState.active ? 1 : this.uploadWorkers;
+    const rec = this._atualizarRecuperacao();
+    return rec ? Math.max(1, rec.workers) : this.uploadWorkers;
+  }
+
+  /** Segundos que faltam da pausa pedida pelo Telegram (0 = sem pausa). */
+  pausaFloodSeg() {
+    this._atualizarRecuperacao();
+    return this.floodState.active ? Math.max(0, Math.ceil((this.floodState.cooldownUntil - Date.now()) / 1000)) : 0;
+  }
+
+  /** Espera que acabe a pausa de FloodWait (para as partes seguintes de um ficheiro grande não o deitarem fora). */
+  async esperarPausaFlood(maxMs = 20 * 60 * 1000) {
+    const limite = Date.now() + maxMs;
+    while (this.pausaFloodSeg() > 0 && Date.now() < limite) await new Promise((r) => setTimeout(r, 500));
+  }
+
+  /**
+   * Resumo para a caixa de transferências: null quando não há nada a mostrar (sem pausa, sem
+   * recuperação e sem FloodWait nos últimos 10 minutos).
+   */
+  floodResumo() {
+    const rec = this._atualizarRecuperacao();
+    const ult = this.floodState.historico[0] || null;
+    const pausaSeg = this.pausaFloodSeg();
+    const recente = ult && Date.now() - ult.em < 10 * 60 * 1000;
+    if (!pausaSeg && !rec && !recente) return null;
+    return { pausaSeg, recuperando: pausaSeg ? null : rec, ultimo: ult };
   }
 
   applyRate(cfgRate) {
@@ -186,9 +318,11 @@ class TelegramStorage {
     this.rateBurst = rt.burst;
     this.uploadWorkers = rt.workers;
     this.rateLimiter = new RateLimiter(rt);
+    if (this.floodState.recuperacao) this.rateLimiter.intervalMs = rt.intervalMs * 2;
   }
 
   rateInfo() {
+    const rec = this._atualizarRecuperacao();
     return {
       intervalMs: this.rateIntervalMs,
       burst: this.rateBurst,
@@ -198,9 +332,10 @@ class TelegramStorage {
         active: this.floodState.active,
         lastSeconds: this.floodState.lastSeconds || 0,
         count: this.floodState.count || 0,
-        cooldownRemainingSec: this.floodState.active && this.floodState.cooldownUntil
-          ? Math.max(0, Math.ceil((this.floodState.cooldownUntil - Date.now()) / 1000))
-          : 0,
+        cooldownRemainingSec: this.pausaFloodSeg(),
+        recuperando: rec,
+        intervaloEfetivoMs: this.rateLimiter.intervalMs,
+        historico: this.floodState.historico.slice(0, 5),
       },
     };
   }

@@ -188,13 +188,13 @@ async function run() {
       assert.ok(xml.includes('/_dav/gdrive/O%20meu%20disco/Inqu%C3%A9rito.gform<'), 'o formulário aparece como .gform');
       assert.ok(xml.includes('/_dav/gdrive/O%20meu%20disco/Coisa%20nova.glink<'), 'um tipo da Google desconhecido aparece como .glink');
       const rLink = await fetch(`${base}/_dav/gdrive/O%20meu%20disco/Coisa%20nova.glink`, { headers: hdr });
-      assert.ok((await rLink.text()).includes('"url":"https://drive.google.com/open?id=gd-x1"'), 'o .glink abre a página do ficheiro no Drive');
+      assert.ok((await rLink.text()).includes('"url":"https://drive.google.com/open?id=gd-x1'), 'o .glink abre a página do ficheiro no Drive');
       assert.ok(!xml.includes('Or%C3%A7amento.xlsx'), 'o nome falso .xlsx não aparece no disco');
       const rAt = await fetch(atalho, { headers: hdr });
       assert.strictEqual(rAt.status, 200);
       const txtAt = await rAt.text();
       const jAt = JSON.parse(txtAt);
-      assert.strictEqual(jAt.url, 'https://docs.google.com/spreadsheets/d/gd-s1/edit', 'o .gsheet leva ao Google Sheets');
+      assert.ok(/^https:\/\/docs\.google\.com\/spreadsheets\/d\/gd-s1\/edit(\?authuser=[^&]+)?$/.test(jAt.url), 'o .gsheet leva ao Google Sheets');
       assert.strictEqual(jAt.doc_id, 'gd-s1', 'tem o doc_id, como os da app oficial');
       assert.strictEqual(Number(rAt.headers.get('content-length')), Buffer.byteLength(txtAt), 'tamanho certo, sem descarregar nada da Google');
       const rFalso = await fetch(`${base}/_dav/gdrive/O%20meu%20disco/Or%C3%A7amento.xlsx`, { headers: hdr });
@@ -310,8 +310,10 @@ async function run() {
       const html = renderUi();
       assert.ok(html.includes('id="btnUiTg"') && html.includes('id="btnUiGd"'));
       assert.ok(html.includes('id="quickMountTgBtn"') && html.includes('id="quickMountGdBtn"'));
-      assert.ok(html.includes('id="btnMountOnTg"') && html.includes('id="btnMountOnGd"'));
-      assert.ok(html.includes('id="linuxMountInpTg"') && html.includes('id="linuxMountInpGd"'));
+      // Os cartões dos discos são feitos pelo mesmo código (desenharCartoesDiscos), com os ids antigos.
+      assert.ok(html.includes('id="cartoesDiscos"') && html.includes('function cartaoDiscoHtml'));
+      assert.ok(html.includes("on: 'btnMountOnTg'") && html.includes("on: 'btnMountOnGd'"));
+      assert.ok(html.includes("inp: 'linuxMountInpTg'") && html.includes("inp: 'linuxMountInpGd'"));
       const m = /<script>([\s\S]*?)<\/script>/.exec(html);
       assert.ok(m, 'Tag <script> presente');
       new Function(m[1]); // valida sintaxe JS cliente
@@ -329,6 +331,10 @@ async function run() {
       const cols = /function colunasDetalhes[\s\S]*?\n}\n/.exec(m[1]);
       assert.ok(det && cols && ['Nome', 'Data de modificação', 'Tipo', 'Tamanho'].every(t => cols[0].includes("'" + t + "'")), 'Colunas da vista Detalhes');
       assert.ok(!/openMoveModal|openRename|openDelete/.test(det[0]), 'Linhas da vista Detalhes sem Mover/Renomear/Apagar');
+      // As linhas só ocupam as colunas até Tamanho: à direita é fundo da pasta (menu do espaço vazio, seleção por retângulo)
+      assert.ok(det[0].includes('larguraTabelaDetalhes(cols)') && !det[0].includes("'<td></td></tr>'") && !det[0].includes("'<th></th></tr>"), 'Detalhes sem coluna de enchimento à direita');
+      assert.ok(m[1].includes("if (t.closest('#content')) return ctxAreaVazia(ev);"), 'Clique direito no fundo da lista dá o menu do espaço vazio');
+      assert.ok(!/table\.list\.detalhes\{[^}]*width:100%/.test(html), 'Tabela de detalhes não estica até à direita');
       // Reiniciar e Sair discretos; um só botão Sobre (o da lateral, com a versão)
       assert.ok(html.includes('id="btnReiniciar"') && html.includes('id="btnSair"') && !html.includes('id="btnAbout"'));
       assert.strictEqual((html.match(/onclick="openAbout\(\)"/g) || []).length, 1, 'Só um botão Sobre');
