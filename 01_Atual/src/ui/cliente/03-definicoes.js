@@ -905,7 +905,8 @@ async function refreshSettings() {
         : fl.recuperando
           ? ' ⓘ Ritmo reduzido depois de um FloodWait: ' + fl.recuperando.workers + ' de ' + fl.recuperando.max + ' workers · FloodWaits: ' + (fl.count || 0)
           : ' · FloodWaits recebidos: ' + (fl.count || 0);
-      document.getElementById('tgRateStatus').textContent = 'Ativo: ' + tr.intervalMs + ' ms entre pedidos · burst ' + tr.burst + ' · workers ' + tr.workers + ' (efetivos ' + tr.workersEffective + ').' + floodTxt;
+      const premTxt = fl.limitadoPremium ? ' ⓘ Velocidade limitada pelo Telegram (conta sem Premium).' : '';
+      document.getElementById('tgRateStatus').textContent = 'Ativo: ' + tr.intervalMs + ' ms entre pedidos · burst ' + tr.burst + ' · workers ' + tr.workers + ' (efetivos ' + tr.workersEffective + ').' + floodTxt + premTxt;
       // Últimas ocorrências (desde que o Teldra arrancou), com o que foi ajustado.
       const hist = document.getElementById('tgRateHistorico');
       if (hist) {

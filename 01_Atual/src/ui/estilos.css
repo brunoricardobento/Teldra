@@ -491,6 +491,16 @@
   .modal.sync-modal{max-width:760px}
   .sync-sub{font-size:12px;color:var(--muted);line-height:1.45;overflow:hidden;text-overflow:ellipsis}
   .sync-aviso{color:#fbbf24}
+  .sync-erros{white-space:normal}
+  .sync-erros summary{cursor:pointer}
+  .sync-erros-lista{max-height:180px;overflow:auto;margin-top:4px;user-select:text}
+  .sync-erros-resumo{margin:4px 0}
+  .sync-erro-txt{color:#f87171}
+  /* «Pausar já» (âmbar, recomeça ao retomar) e «Cancelar já» (vermelho cheio, acaba a sincronização): cores diferentes de propósito. */
+  .btn.sync-ja-pausar{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.5);color:#fcd34d}
+  .btn.sync-ja-pausar:hover:not(:disabled){background:rgba(245,158,11,.28)}
+  .btn.sync-ja-cancelar{background:#dc2626;border-color:#ef4444;color:#fff;font-weight:700}
+  .btn.sync-ja-cancelar:hover:not(:disabled){background:#b91c1c}
   .sync-pct{font-size:20px;font-weight:800;font-variant-numeric:tabular-nums}
   .sync-bar{height:12px}
   .sync-modo{font-size:11px;color:var(--muted);background:var(--bg3);border-radius:999px;padding:2px 8px;white-space:nowrap}

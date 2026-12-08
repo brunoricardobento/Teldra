@@ -209,11 +209,96 @@ caso('FloodWait curto num pedido: o Teldra espera, regista e repete (o gramJS j�
   st.client.invoke = async () => { n++; if (n === 1) { const e = new Error('A wait of 1 seconds is required'); e.seconds = 1; throw e; } return 'ok'; };
   st._wrapInvoke();
   const t0 = Date.now();
-  assert.strictEqual(await st.client.invoke({ className: 'messages.GetHistory' }), 'ok');
+  assert.strictEqual(await st.client.invoke({ className: 'messages.SendMedia' }), 'ok');
   assert.ok(Date.now() - t0 >= 2900, 'esperou os segundos pedidos +2');
   assert.strictEqual(n, 2);
   assert.strictEqual(st.floodState.count, 1);
   clearTimeout(st._floodRestoreTimer);
+});
+
+caso('limite Premium (FLOOD_PREMIUM_WAIT): só espera, sem abrandar, linha calma e log poupado', async () => {
+  const erros = require('telegram/errors');
+  assert.strictEqual(erros.RPCMessageToError({ errorMessage: 'FLOOD_PREMIUM_WAIT_12' }, {}).premium, true);
+  assert.ok(!erros.RPCMessageToError({ errorMessage: 'FLOOD_WAIT_12' }, {}).premium);
+  const { st, linhas } = novo();
+  for (let i = 0; i < 5; i++) st._degradarPorFlood(12, { premium: true });
+  clearTimeout(st._floodRestoreTimer);
+  assert.strictEqual(st.uploadWorkersEfetivos(), 8, 'não reduz workers');
+  assert.strictEqual(st.rateLimiter.intervalMs, 50, 'não muda o intervalo');
+  assert.strictEqual(st.floodState.historico.length, 0, 'fora do histórico de FloodWaits');
+  assert.ok(st.pausaFloodSeg() >= 12, 'mas espera o tempo pedido');
+  const r = st.floodResumo();
+  assert.strictEqual(r.pausaSeg, 0, 'sem contagem ⏳');
+  assert.strictEqual(r.limitadoPremium.vezes, 5);
+  assert.strictEqual(linhas.filter((l) => /conta sem Premium/.test(l)).length, 1, 'uma linha no log, não cinco');
+  // Pausa curta: o próximo ficheiro espera por ela em vez de ser recusado.
+  st.floodState.cooldownUntil = Date.now() + 400;
+  st.client.sendFile = async () => ({ id: 9 });
+  const fs2 = require('fs'); const os = require('os');
+  const tmp = path.join(os.tmpdir(), 'af-' + process.pid + '.bin'); fs2.writeFileSync(tmp, 'x');
+  st.peer = {};
+  const t0 = Date.now();
+  const res = await st.uploadFile(tmp, 'a.bin', '');
+  assert.strictEqual(res.msgId, 9);
+  assert.ok(Date.now() - t0 >= 300, 'esperou pela pausa curta');
+  try { fs2.unlinkSync(tmp); } catch {}
+});
+
+caso('caixa: linha do limite Premium com detalhe e tradução', () => {
+  const ctx = { console, Date, String, Math };
+  vm.createContext(ctx);
+  vm.runInContext("var esc = (s) => String(s ?? '');", ctx);
+  const t = fs.readFileSync(path.join(RAIZ, 'src', 'ui', 'cliente', '13-transferencias.js'), 'utf8');
+  vm.runInContext(t.slice(t.indexOf('function tempoLegivel'), t.indexOf('function dataLegivel')) + t.slice(t.indexOf('function horaCurta'), t.indexOf('function renderTray')), ctx);
+  const h = ctx.linhaFlood({ pausaSeg: 0, recuperando: null, ultimo: null, limitadoPremium: { vezes: 7 } }, true);
+  assert.ok(h.includes('ⓘ Velocidade limitada pelo Telegram (conta sem Premium)') && h.includes('Pausas nos últimos minutos: 7.'), h);
+  const en = JSON.parse(fs.readFileSync(path.join(RAIZ, 'src', 'ui', 'idiomas', 'en.json'), 'utf8'));
+  assert.ok(en['ⓘ Velocidade limitada pelo Telegram (conta sem Premium)']);
+  assert.ok(en['O Telegram limita a velocidade de envio das contas sem Premium depois de muitos GB enviados. O Teldra espera o que ele pede e continua. Pausas nos últimos minutos: {}.']);
+});
+
+caso('FloodWait numa leitura (ex.: releitura do canal no arranque) não pausa nem abranda os envios', async () => {
+  const { st, linhas } = novo();
+  st._degradarPorFlood(15, { tipo: 'GetHistory' });
+  st._degradarPorFlood(9, { tipo: 'GetHistory' });
+  assert.strictEqual(st.pausaFloodSeg(), 0);
+  assert.strictEqual(st.uploadWorkersEfetivos(), 8);
+  assert.strictEqual(st.floodResumo(), null, 'sem aviso no painel');
+  assert.strictEqual(st.floodState.historico.length, 0);
+  assert.strictEqual(linhas.filter((l) => /Leitura \(GetHistory\)/.test(l)).length, 1, 'uma linha por minuto');
+  st._degradarPorFlood(10, { tipo: 'SaveBigFilePart' });
+  clearTimeout(st._floodRestoreTimer);
+  assert.ok(st.pausaFloodSeg() > 0, 'nos envios continua a pausar');
+  assert.ok(/FloodWait em SaveBigFilePart/.test(linhas.join('\n')));
+  // No invoke: a leitura espera e repete, com o tipo certo.
+  const { st: st2 } = novo();
+  let n = 0;
+  st2.client.invoke = async () => { n++; if (n === 1) { const e = new Error('A wait of 1 seconds is required'); e.seconds = 1; throw e; } return 'ok'; };
+  st2._wrapInvoke();
+  assert.strictEqual(await st2.client.invoke({ className: 'messages.GetHistory' }), 'ok');
+  assert.strictEqual(st2.pausaFloodSeg(), 0);
+  assert.strictEqual(st2.floodState.leituras.vezes, 1);
+});
+
+caso('arranque: releitura completa só passadas 12 h e, em segundo plano, devagar', async () => {
+  const srv = fs.readFileSync(path.join(RAIZ, 'server.js'), 'utf8');
+  assert.ok(/releituraTotalPendente = ponte\.precisaVarreduraTotal\(\);/.test(srv), 'só quando precisa');
+  assert.ok(!/releituraTotalPendente = true;/.test(srv), 'nunca em todos os arranques');
+  const td = fs.readFileSync(path.join(RAIZ, 'src', 'teledrive.js'), 'utf8');
+  const i = td.indexOf('async varreduraTotalSombra(');
+  assert.ok(td.slice(i, i + 600).includes('sombra._lerDevagar = true'));
+  assert.ok(/varrerCanal\(ref, total \? 0 : antes, this\._lerDevagar \? ESPERA_RELEITURA_SEG : 1\)/.test(td));
+  assert.ok(/const ESPERA_RELEITURA_SEG = ([3-9]|\d{2,});/.test(td), 'pelo menos 3 s entre páginas');
+  // O storage passa a pausa ao gramJS.
+  const { st } = novo();
+  let opcoes = null;
+  st.client.iterMessages = async function* (peer, o) { opcoes = o; };
+  st._peerDe = () => ({});
+  for await (const x of st.varrerCanal(null, 0, 3)) void x;
+  assert.strictEqual(opcoes.waitTime, 3);
+  for await (const x of st.varrerCanal(null, 5)) void x;
+  assert.strictEqual(opcoes.waitTime, 1);
+  assert.strictEqual(opcoes.minId, 5);
 });
 
 Promise.all(pendentes).then(() => {

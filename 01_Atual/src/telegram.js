@@ -10,6 +10,23 @@ const { CustomFile } = require('telegram/client/uploads');
 const { computeCheck } = require('telegram/Password');
 const { Previas } = require('./previas');
 const cronometro = require('./cronometro');
+
+// O gramJS transforma FLOOD_WAIT_X e FLOOD_PREMIUM_WAIT_X no mesmo FloodWaitError e perde a diferença.
+// FLOOD_PREMIUM_WAIT = limite de velocidade das contas sem Premium (depois de dezenas de GB enviados):
+// não é abuso, não adianta abrandar; o Teldra só espera o que o Telegram pede. Marca-se aqui o erro.
+try {
+  const erros = require('telegram/errors');
+  const orig = erros.RPCMessageToError;
+  if (typeof orig === 'function' && !orig._teldra) {
+    const marcado = function (rpcError, request) {
+      const e = orig(rpcError, request);
+      try { if (e && /FLOOD_PREMIUM_WAIT/.test(String(rpcError && rpcError.errorMessage))) e.premium = true; } catch {}
+      return e;
+    };
+    marcado._teldra = true;
+    erros.RPCMessageToError = marcado;
+  }
+} catch {}
 const os = require('os');
 const { TELDRA_NOME, TELDRA_VERSAO } = require('./app-info');
 
@@ -36,6 +53,8 @@ const PARALLEL = 4;
 const PASSO_RECUPERACAO_MS = 2 * 60 * 1000;
 // Criar mensagens (cada ficheiro enviado é uma): em média 1 por segundo, com folga para 5 seguidas.
 const LIMITE_MENSAGENS = { intervalMs: 1000, burst: 5 };
+// Pedidos de envio: só um FloodWait num destes pausa e abranda os envios.
+const TIPOS_ENVIO = /^(Save(Big)?FilePart|SendMedia|SendMultiMedia|SendMessage|ForwardMessages|EditMessage|UploadMedia|DeleteMessages)$/;
 const TIPOS_MENSAGEM = /^(SendMedia|SendMultiMedia|SendMessage|ForwardMessages)$/;
 
 /** Token bucket anti-FloodWait: limita o ritmo global de chamadas RPC (partes de 512 KB incluídas). */
@@ -163,7 +182,7 @@ class TelegramStorage {
         const mw = /FLOOD_WAIT_(\d+)/.exec(m) || /FLOOD_PREMIUM_WAIT_(\d+)/.exec(m);
         const secs = mw ? Number(mw[1]) : (Number(e?.seconds) || 0);
         if (secs > 0) {
-          self._degradarPorFlood(secs);
+          self._degradarPorFlood(secs, { premium: !!e.premium || /PREMIUM/.test(m), tipo });
           // FloodWait curto: espera o tempo indicado (+2 s de margem) e tenta outra vez (até 3 vezes).
           const n = (tentativas.get(request) || 0) + 1;
           if (secs <= 120 && n <= 3) {
@@ -211,7 +230,7 @@ class TelegramStorage {
           const m = String((e && (e.errorMessage || e.message)) || '');
           const mw = /FLOOD_(?:PREMIUM_)?WAIT_(\d+)/.exec(m);
           const secs = mw ? Number(mw[1]) : (e && e.seconds && /flood/i.test(String(e.constructor && e.constructor.name) + m) ? Number(e.seconds) : 0);
-          if (secs > 0) { self._degradarPorFlood(secs); cronometro.estat.floodMs += secs * 1000; }
+          if (secs > 0) { self._degradarPorFlood(secs, { premium: !!(e && e.premium) || /PREMIUM/.test(m), tipo }); cronometro.estat.floodMs += secs * 1000; }
           throw e; // o gramJS espera os segundos pedidos e repete o pedaço
         }
       };
@@ -226,8 +245,12 @@ class TelegramStorage {
    * PASSO_RECUPERACAO_MS sem novo FloodWait até voltarem aos configurados. Tudo fica no histórico,
    * que o painel mostra de forma discreta na caixa de transferências e nos Limites de Taxa.
    */
-  _degradarPorFlood(secs) {
+  _degradarPorFlood(secs, { premium = false, tipo = '' } = {}) {
     const agora = Date.now();
+    if (premium) return this._limitePremium(secs, agora);
+    // O FloodWait é por tipo de pedido: um em leituras (ex.: GetHistory na releitura do canal no
+    // arranque) não trava os envios. Espera-se e repete-se (no invoke), sem pausa nem aviso.
+    if (tipo && !TIPOS_ENVIO.test(tipo)) return this._floodLeitura(secs, tipo, agora);
     // Vários pedaços do mesmo ficheiro recebem o mesmo FloodWait quase ao mesmo tempo: conta como um só.
     if (this.floodState.active && agora - this.floodState.lastAt < 5000) {
       const ate = agora + (secs + 2) * 1000;
@@ -260,7 +283,41 @@ class TelegramStorage {
     clearTimeout(this._floodRestoreTimer);
     this._floodRestoreTimer = setTimeout(() => { this.floodState.active = false; }, pausaMs);
     if (this._floodRestoreTimer.unref) this._floodRestoreTimer.unref();
-    this.log(`[Anti-Flood] O Telegram pediu ${secs}s de espera (FloodWait). Envios em pausa ${secs + 2}s; depois retomam com 1 worker e ${this.rateIntervalMs * 2} ms entre pedidos, a subir até ${this.uploadWorkers} workers se não vier outro FloodWait.`);
+    this.log(`[Anti-Flood] O Telegram pediu ${secs}s de espera (FloodWait${tipo ? ' em ' + tipo : ''}). Envios em pausa ${secs + 2}s; depois retomam com 1 worker e ${this.rateIntervalMs * 2} ms entre pedidos, a subir até ${this.uploadWorkers} workers se não vier outro FloodWait.`);
+  }
+
+  /** FloodWait numa leitura: só regista (no máximo uma linha por minuto); os envios seguem normais. */
+  _floodLeitura(secs, tipo, agora = Date.now()) {
+    const fl = this.floodState.leituras || (this.floodState.leituras = { vezes: 0, logEm: 0 });
+    fl.vezes++;
+    if (agora - fl.logEm >= 60000) {
+      fl.logEm = agora;
+      this.log(`[Anti-Flood] Leitura (${tipo}): o Telegram pediu ${secs}s de espera. O Teldra espera e repete; os envios não são afetados.`);
+    }
+  }
+
+  /**
+   * Limite de velocidade das contas sem Premium (FLOOD_PREMIUM_WAIT): pausa só o tempo pedido, sem
+   * reduzir workers nem intervalo (abrandar só baixava mais a velocidade). Fica fora do histórico de
+   * FloodWaits; o painel mostra uma linha discreta «Velocidade limitada pelo Telegram». No log, uma linha
+   * a cada 10 minutos no máximo, com o número de pausas.
+   */
+  _limitePremium(secs, agora = Date.now()) {
+    const lp = this.floodState.premium || (this.floodState.premium = { desde: agora, ultimo: 0, vezes: 0, segundos: 0, logEm: 0, logVezes: 0 });
+    if (agora - lp.ultimo > 10 * 60 * 1000) { lp.desde = agora; lp.vezes = 0; lp.segundos = 0; }
+    lp.ultimo = agora; lp.vezes++; lp.segundos += secs; lp.logVezes++;
+    const ate = agora + (secs + 1) * 1000;
+    if (!this.floodState.active || ate > this.floodState.cooldownUntil) {
+      this.floodState.active = true;
+      this.floodState.cooldownUntil = Math.max(ate, this.floodState.cooldownUntil || 0);
+      clearTimeout(this._floodRestoreTimer);
+      this._floodRestoreTimer = setTimeout(() => { this.floodState.active = false; }, this.floodState.cooldownUntil - agora);
+      if (this._floodRestoreTimer.unref) this._floodRestoreTimer.unref();
+    }
+    if (agora - lp.logEm >= 10 * 60 * 1000) {
+      this.log(`[Anti-Flood] Velocidade limitada pelo Telegram (conta sem Premium): pediu ${secs}s de espera${lp.logVezes > 1 ? ` (${lp.logVezes} pausas desde a última linha)` : ''}. O Teldra espera e continua, sem reduzir o ritmo.`);
+      lp.logEm = agora; lp.logVezes = 0;
+    }
   }
 
   /** Avança a recuperação depois de um FloodWait (chamado antes de cada pedido e ao ler o estado). */
@@ -308,8 +365,12 @@ class TelegramStorage {
     const ult = this.floodState.historico[0] || null;
     const pausaSeg = this.pausaFloodSeg();
     const recente = ult && Date.now() - ult.em < 10 * 60 * 1000;
-    if (!pausaSeg && !rec && !recente) return null;
-    return { pausaSeg, recuperando: pausaSeg ? null : rec, ultimo: ult };
+    const lp = this.floodState.premium;
+    const limitado = lp && Date.now() - lp.ultimo < 10 * 60 * 1000 ? { desde: lp.desde, vezes: lp.vezes, segundos: lp.segundos } : null;
+    if (!pausaSeg && !rec && !recente && !limitado) return null;
+    // Pausa só do limite Premium (curta e repetida): sem contagem ⏳, fica a linha calma do limite.
+    const pausaPremium = !!limitado && !(ult && Date.now() - ult.em < (ult.pausaSeg + 5) * 1000);
+    return { pausaSeg: pausaPremium ? 0 : pausaSeg, recuperando: pausaSeg ? null : rec, ultimo: recente ? ult : null, limitadoPremium: limitado };
   }
 
   applyRate(cfgRate) {
@@ -336,6 +397,8 @@ class TelegramStorage {
         recuperando: rec,
         intervaloEfetivoMs: this.rateLimiter.intervalMs,
         historico: this.floodState.historico.slice(0, 5),
+        limitadoPremium: this.floodState.premium && Date.now() - this.floodState.premium.ultimo < 10 * 60 * 1000
+          ? { vezes: this.floodState.premium.vezes, segundos: this.floodState.premium.segundos } : null,
       },
     };
   }
@@ -477,6 +540,8 @@ class TelegramStorage {
   // ---------- Envio ----------
   /** Envia um arquivo local como documento. Retorna {msgId, size}. */
   async uploadFile(localPath, displayName, caption, onProgress, ref) {
+    // Pausa curta (até 60 s, ex.: limite Premium): espera por ela em vez de recusar o ficheiro.
+    if (this.floodState.active && (this.floodState.cooldownUntil || 0) - Date.now() <= 60000) await this.esperarPausaFlood(65000);
     if (this.floodState.active && Date.now() < (this.floodState.cooldownUntil || 0)) {
       const resta = Math.ceil(((this.floodState.cooldownUntil || 0) - Date.now()) / 1000);
       throw Object.assign(new Error(`Telegram em cooldown anti-FloodWait: tenta de novo dentro de ${resta}s.`), { code: 'EBUSY' });
@@ -723,8 +788,9 @@ class TelegramStorage {
     return (msgs || []).filter((m) => m && m.media).map((msg) => ({ msg, info: infoMidia(msg) }));
   }
 
-  async *varrerCanal(ref, minId) {
-    for await (const msg of this.client.iterMessages(this._peerDe(ref), { minId: minId || 0, waitTime: 1 })) {
+  /** `esperaSeg` = pausa entre páginas de 100 mensagens (1 s; a releitura em segundo plano usa mais). */
+  async *varrerCanal(ref, minId, esperaSeg = 1) {
+    for await (const msg of this.client.iterMessages(this._peerDe(ref), { minId: minId || 0, waitTime: esperaSeg })) {
       if (!msg) continue;
       if (!msg.media) {
         // A cópia da Chave Teldra é texto: passa à ponte só para ela saber que o canal a tem.

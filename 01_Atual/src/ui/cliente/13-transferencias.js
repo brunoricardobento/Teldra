@@ -129,14 +129,20 @@ function detalheFlood(u) {
     ? 'O Telegram pediu ' + u.segundos + ' s às ' + horaCurta(u.em) + '. Envios em pausa ' + u.pausaSeg + ' s; ritmo normal reposto às ' + horaCurta(u.recuperadoEm) + '.'
     : 'O Telegram pediu ' + u.segundos + ' s às ' + horaCurta(u.em) + '. Envios em pausa ' + u.pausaSeg + ' s; depois retomam com 1 worker e sobem até ' + (u.workersMax || 1) + '.';
 }
+// Limite de velocidade das contas sem Premium (FLOOD_PREMIUM_WAIT): não é abuso, só espera.
+function detalhePremium(lp) {
+  if (!lp) return '';
+  return 'O Telegram limita a velocidade de envio das contas sem Premium depois de muitos GB enviados. O Teldra espera o que ele pede e continua. Pausas nos últimos minutos: ' + lp.vezes + '.';
+}
 function linhaFlood(f, aberto) {
   if (!f) return '';
   let txt, cls = 'tray-flood';
   if (f.pausaSeg > 0) { txt = '⏳ Pausa pedida pelo Telegram (FloodWait): retoma em ' + tempoLegivel(f.pausaSeg); cls += ' ativo'; }
   else if (f.recuperando) txt = 'ⓘ Ritmo reduzido depois de um FloodWait: ' + f.recuperando.workers + ' de ' + f.recuperando.max + ' workers';
   else if (f.ultimo) txt = 'ⓘ Houve um FloodWait às ' + horaCurta(f.ultimo.em);
+  else if (f.limitadoPremium) txt = 'ⓘ Velocidade limitada pelo Telegram (conta sem Premium)';
   else return '';
-  const det = detalheFlood(f.ultimo);
+  const det = f.ultimo ? detalheFlood(f.ultimo) : detalhePremium(f.limitadoPremium);
   return '<div class="' + cls + '" title="' + esc(det) + '">' + esc(txt) + '</div>'
     + (aberto && det ? '<div class="tray-det tray-flood-det">' + esc(det) + '</div>' : '');
 }

@@ -22,9 +22,18 @@ const EXCLUSOES_PADRAO = ['Thumbs.db', 'desktop.ini', '.DS_Store', '~$*', '*.tmp
 const LIMITE_APAGAR = 0.10;      // acima de 10% dos ficheiros do disco, pede confirmação
 const FOLGA_MTIME_MS = 2000;     // FAT/exFAT guardam a data com 2 s de resolução
 const MAX_TENTATIVAS_FLOOD = 6;
+const MAX_ERROS_SEGUIDOS = 10;   // o mesmo erro 10 vezes seguidas: pausa em vez de marcar o resto com erro
 const MAX_ITENS_PLANO = 400;     // itens mostrados na pré-visualização
 
 const chave = (rel) => rel.toLowerCase();
+/** Tira os caminhos entre aspas das mensagens do sistema (ENOENT: …, stat 'X:\\…'), para as agrupar. */
+const semCaminho = (msg) => String(msg || '').replace(/'[^']*'/g, '…');
+/** Agrupa os erros pela mensagem (as 5 mais comuns), para uma lista de milhares caber no painel. */
+function resumirErros(erros) {
+  const m = new Map();
+  for (const x of erros) { const k = semCaminho(x.erro); m.set(k, (m.get(k) || 0) + 1); }
+  return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([erro, n]) => ({ erro, n }));
+}
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Converte um padrão simples (* e ?) numa expressão regular, sem diferenciar maiúsculas. */
@@ -391,8 +400,9 @@ class Sincronizacao {
     }
     const t = {
       parId: par.id, nome: par.nome, modo: par.modo, automatico, ativa: true, fase: 'a enviar',
-      pausada: false, cancelada: false, esperaFloodAte: 0,
-      ficheirosTotal: plano.enviar.length, ficheirosFeitos: 0,
+      pausada: false, cancelada: false, cancelarNoFim: false, esperaFloodAte: 0,
+      ficheirosTotal: plano.enviar.length, ficheirosFeitos: 0, enviados: 0, ficheirosComErro: 0, bytesComErro: 0,
+      motivoPausa: null, errosSeguidos: 0, ultimoErro: '',
       bytesTotal: plano.resumo.bytesEnviar, bytesFeitos: 0,
       apagarTotal: 0, apagados: 0, apagamentosAdiados: 0,
       atual: null, fila: plano.enviar.slice(), erros: [],
@@ -410,8 +420,50 @@ class Sincronizacao {
     return this.estadoTarefa();
   }
 
-  async _esperarSePausada(t) {
-    while (t.pausada && !t.cancelada) await esperar(300);
+  async _esperarSePausada(t, par) {
+    while (t.pausada && !t.cancelada) {
+      // Pausa por a pasta do PC ter desaparecido (disco desligado): retoma sozinha quando ela voltar.
+      if (t.motivoPausa && t.motivoPausa.tipo === 'origem' && par && Sincronizacao.origemAcessivel(par.local)) {
+        this.log(`[Sincronizar] «${t.nome}»: a pasta ${par.local} voltou a estar acessível; a sincronização retoma.`);
+        this.pausar(false);
+        break;
+      }
+      await esperar(this.esperaOrigemMs || 300);
+    }
+  }
+
+  /** A pasta do PC (ou o disco onde está) continua acessível? */
+  static origemAcessivel(local) {
+    try { return fs.statSync(local).isDirectory(); } catch { return false; }
+  }
+
+  /** Põe a tarefa em pausa com um motivo que o painel mostra (o ficheiro em curso fica à cabeça da fila). */
+  _pausarPor(t, motivo) {
+    if (!t.pausada) t._pausaDesde = Date.now();
+    t.pausada = true;
+    t.motivoPausa = motivo;
+    this.log(`[Sincronizar] «${t.nome}» em pausa: ${motivo.texto}`);
+  }
+
+  /** Erro num ficheiro: se a pasta do PC desapareceu, pausa (não conta como erro). Devolve true se pausou. */
+  _origemPerdida(t, par) {
+    if (Sincronizacao.origemAcessivel(par.local)) return false;
+    this._pausarPor(t, { tipo: 'origem', texto: `a pasta do PC ${par.local} deixou de estar acessível (disco desligado?). Retoma sozinha quando o disco voltar.` });
+    return true;
+  }
+
+  /** Conta um erro de ficheiro; o mesmo erro muitas vezes seguidas pausa a tarefa. */
+  _registarErro(t, rel, msg, bytes = 0) {
+    t.erros.push({ rel, erro: msg });
+    t.ficheirosComErro++;
+    t.bytesComErro += bytes;
+    const k = semCaminho(msg);
+    t.errosSeguidos = t.ultimoErro === k ? t.errosSeguidos + 1 : 1;
+    t.ultimoErro = k;
+    if (t.errosSeguidos >= MAX_ERROS_SEGUIDOS) {
+      t.errosSeguidos = 0;
+      this._pausarPor(t, { tipo: 'erros', texto: `${MAX_ERROS_SEGUIDOS} ficheiros seguidos com o mesmo erro («${k}»). Resolve a causa e carrega em Retomar.` });
+    }
   }
 
   async _correr(par, plano, t) {
@@ -438,12 +490,18 @@ class Sincronizacao {
     const rotulo = 'sincronização';
     let guardadoEm = Date.now();
     while (t.fila.length && !t.cancelada) {
-      await this._esperarSePausada(t);
+      // Cancelar pedido com um ficheiro a meio: agora que ele acabou (ou foi interrompido), cancela.
+      if (t.cancelarNoFim) { t.cancelada = true; break; }
+      await this._esperarSePausada(t, par);
       if (t.cancelada) break;
       const item = t.fila[0];
       const local = path.join(par.local, ...item.rel.split('/'));
       let st;
-      try { st = fs.statSync(local); } catch (e) { t.erros.push({ rel: item.rel, erro: 'Desapareceu do PC: ' + e.message }); t.fila.shift(); t.ficheirosFeitos++; t.bytesFeitos += item.bytes; continue; }
+      try { st = fs.statSync(local); } catch (e) {
+        if (this._origemPerdida(t, par)) continue; // disco do PC desligado: fica na fila
+        this._registarErro(t, item.rel, 'Desapareceu do PC: ' + e.message, item.bytes);
+        t.fila.shift(); t.ficheirosFeitos++; t.bytesFeitos += item.bytes; continue;
+      }
       if (st.size !== item.bytes) { t.bytesTotal += st.size - item.bytes; item.bytes = st.size; }
       t.atual = { rel: item.rel, bytes: item.bytes, feitos: 0 };
       const base = t.bytesFeitos;
@@ -454,7 +512,7 @@ class Sincronizacao {
           await b.b.uploadArquivo({
             caminhoLocal: local, caminhoDrive: destinoDe(item.rel), index: srv.index,
             onProgress: (feito, total) => {
-              // «Terminar imediatamente» ou Cancelar: interrompe o envio a meio (o Telegram descarta o que já subiu).
+              // «Pausar já» ou «Cancelar já»: interrompe o envio a meio (o Telegram descarta o que já subiu).
               if (t.interromper) throw Object.assign(new Error('Envio interrompido'), { code: 'ECANCELED' });
               const frac = total > 0 ? Math.min(1, feito / total) : 0;
               t.atual.feitos = Math.round(frac * item.bytes);
@@ -473,11 +531,13 @@ class Sincronizacao {
             t.esperaFloodAte = ate;
             t.bytesFeitos = base;
             this.log(`[Sincronizar] FloodWait: pausa até ${new Date(ate).toLocaleTimeString('pt-PT')} e retoma sozinho.`);
-            while (Date.now() < t.esperaFloodAte && !t.cancelada) await esperar(500);
+            while (Date.now() < t.esperaFloodAte && !t.cancelada && !t.cancelarNoFim) await esperar(500);
             t.esperaFloodAte = 0;
             continue;
           }
-          t.erros.push({ rel: item.rel, erro: e.message });
+          // A pasta do PC desapareceu a meio do envio (disco desligado): não é erro do ficheiro.
+          if (this._origemPerdida(t, par)) { interrompido = true; break; }
+          this._registarErro(t, item.rel, e.message, item.bytes);
           break;
         }
       }
@@ -496,10 +556,14 @@ class Sincronizacao {
       t.ficheirosFeitos++;
       t.bytesFeitos = base + item.bytes;
       if (ok) {
+        t.enviados++;
+        t.errosSeguidos = 0; t.ultimoErro = '';
         memoria[chave(item.rel)] = { size: st.size, mtime: Math.floor(st.mtimeMs) };
         if (Date.now() - guardadoEm > 15000) { this._guardar(); guardadoEm = Date.now(); }
       }
+      if (t.cancelarNoFim) { t.cancelada = true; break; }
     }
+    if (t.cancelarNoFim) t.cancelada = true;
     t.atual = null;
     // Ficheiros que já estavam iguais entram na memória (para a próxima comparação ser exata).
     for (const [k, l] of plano._local) {
@@ -508,7 +572,7 @@ class Sincronizacao {
     if (!t.cancelada && t.apagarTotal) {
       t.fase = 'a mover para a Reciclagem';
       for (const it of plano.apagar) {
-        await this._esperarSePausada(t);
+        await this._esperarSePausada(t, par);
         if (t.cancelada) break;
         try { await b.b.apagar(destinoDe(it.rel), { lixo: true, index: srv.index }); t.apagados++; }
         catch (e) { if (e.code !== 'ENOENT') t.erros.push({ rel: it.rel, erro: e.message }); else t.apagados++; }
@@ -522,11 +586,11 @@ class Sincronizacao {
     t.ativa = false;
     t.fim = Date.now();
     par.ultimo = {
-      quando: t.fim, fase: t.fase, enviados: t.ficheirosFeitos, bytes: t.bytesFeitos, apagados: t.apagados,
+      quando: t.fim, fase: t.fase, enviados: t.enviados, bytes: t.bytesFeitos, apagados: t.apagados,
       apagamentosAdiados: t.apagamentosAdiados, erros: t.erros.length,
     };
     this._guardar();
-    this.log(`[Sincronizar] «${par.nome}» ${t.fase}: ${t.ficheirosFeitos}/${t.ficheirosTotal} enviados, ${t.apagados} para a Reciclagem, ${t.erros.length} erro(s).`);
+    this.log(`[Sincronizar] «${par.nome}» ${t.fase}: ${t.enviados}/${t.ficheirosTotal} enviados${t.ficheirosComErro ? `, ${t.ficheirosComErro} ficheiro(s) com erro` : ''}${t.fila.length ? `, ${t.fila.length} por enviar` : ''}, ${t.apagados} para a Reciclagem, ${t.erros.length} erro(s).`);
   }
 
   pausar(pausada) {
@@ -535,12 +599,29 @@ class Sincronizacao {
     if (pausada && !t.pausada) t._pausaDesde = Date.now();
     if (!pausada && t.pausada && t._pausaDesde) { t._tempoPausa += Date.now() - t._pausaDesde; t._pausaDesde = 0; }
     t.pausada = !!pausada;
-    if (!pausada) t.interromper = false;
+    if (!pausada) { t.interromper = false; t.motivoPausa = null; }
     return this.estadoTarefa();
   }
-  cancelar() {
+  /**
+   * Cancelar, como a pausa: com um ficheiro a meio, espera que ele acabe de subir e só então para
+   * («A cancelar…»). Sem ficheiro a meio (ou com imediato, «Cancelar já»), para logo e descarta o envio em curso.
+   */
+  cancelar(imediato) {
     const t = this.tarefa;
-    if (t && t.ativa) { t.cancelada = true; t.pausada = false; t.esperaFloodAte = 0; t.interromper = !!t.atual; }
+    if (!t || !t.ativa) return this.estadoTarefa();
+    if (t.pausada && t._pausaDesde) { t._tempoPausa += Date.now() - t._pausaDesde; t._pausaDesde = 0; }
+    t.pausada = false;
+    if (imediato || !t.atual || t.esperaFloodAte) {
+      t.cancelada = true; t.esperaFloodAte = 0; t.interromper = !!t.atual;
+    } else {
+      t.cancelarNoFim = true;
+    }
+    return this.estadoTarefa();
+  }
+  /** Desiste do cancelamento pedido enquanto o ficheiro em curso ainda sobe. */
+  naoCancelar() {
+    const t = this.tarefa;
+    if (t && t.ativa && t.cancelarNoFim && !t.cancelada) t.cancelarNoFim = false;
     return this.estadoTarefa();
   }
   /** Em pausa, sem esperar pelo fim do ficheiro em curso: interrompe-o (recomeça do zero ao retomar). */
@@ -555,18 +636,23 @@ class Sincronizacao {
     if (!t) return null;
     const agora = t.fim || Date.now();
     const decorrido = Math.max(1, agora - t.inicio - t._tempoPausa - (t._pausaDesde ? agora - t._pausaDesde : 0));
-    const velocidade = t.bytesFeitos / (decorrido / 1000);
+    // Os ficheiros com erro não contam como enviados: nem na percentagem, nem na velocidade.
+    const bytesEnviados = Math.max(0, t.bytesFeitos - (t.bytesComErro || 0));
+    const velocidade = bytesEnviados / (decorrido / 1000);
     const falta = Math.max(0, t.bytesTotal - t.bytesFeitos);
-    const pct = t.bytesTotal > 0 ? Math.min(100, (t.bytesFeitos / t.bytesTotal) * 100) : (t.ficheirosTotal ? (t.ficheirosFeitos / t.ficheirosTotal) * 100 : 100);
+    const pct = t.bytesTotal > 0 ? Math.min(100, (bytesEnviados / t.bytesTotal) * 100)
+      : (t.ficheirosTotal ? (Math.max(0, t.ficheirosFeitos - (t.ficheirosComErro || 0)) / t.ficheirosTotal) * 100 : 100);
     return {
       parId: t.parId, nome: t.nome, modo: t.modo, ativa: t.ativa, fase: t.fase, pausada: t.pausada, automatico: t.automatico,
-      ficheirosTotal: t.ficheirosTotal, ficheirosFeitos: t.ficheirosFeitos, bytesTotal: t.bytesTotal, bytesFeitos: t.bytesFeitos,
+      ficheirosTotal: t.ficheirosTotal, ficheirosFeitos: t.ficheirosFeitos, enviados: t.enviados || 0, ficheirosComErro: t.ficheirosComErro || 0,
+      porEnviar: t.fila.length, bytesComErro: t.bytesComErro || 0, motivoPausa: t.pausada && t.motivoPausa ? t.motivoPausa : null, bytesTotal: t.bytesTotal, bytesFeitos: t.bytesFeitos,
       pastasTotal: t.pastasTotal || 0, pastasFeitas: t.pastasFeitas || 0,
       apagarTotal: t.apagarTotal, apagados: t.apagados, apagamentosAdiados: t.apagamentosAdiados,
-      atual: t.atual, aPausar: !!(t.pausada && t.atual), aInterromper: !!t.interromper, percentagem: Math.round(pct * 10) / 10,
+      atual: t.atual, aPausar: !!(t.pausada && t.atual), aInterromper: !!t.interromper,
+      aCancelar: !!((t.cancelarNoFim || t.cancelada) && t.atual), cancelarJa: !!(t.cancelada && t.interromper), percentagem: Math.round(pct * 10) / 10,
       velocidade: Math.round(velocidade), segundosRestantes: velocidade > 0 && t.ativa ? Math.round(falta / velocidade) : null,
       esperaFloodSeg: t.esperaFloodAte ? Math.max(0, Math.ceil((t.esperaFloodAte - Date.now()) / 1000)) : 0,
-      erros: t.erros.slice(-30), totalErros: t.erros.length, inicio: t.inicio, fim: t.fim,
+      erros: t.erros.slice(-30), totalErros: t.erros.length, errosResumo: resumirErros(t.erros), inicio: t.inicio, fim: t.fim,
     };
   }
 
@@ -658,7 +744,8 @@ class Sincronizacao {
     if (p === base + '/iniciar') return srv._json(res, 200, { ok: true, tarefa: this.iniciar(String(b.id || ''), { confirmarApagar: !!b.confirmarApagar }) });
     if (p === base + '/pausar') return srv._json(res, 200, { ok: true, tarefa: this.pausar(!!b.pausada) });
     if (p === base + '/interromper') return srv._json(res, 200, { ok: true, tarefa: this.interromperAgora() });
-    if (p === base + '/cancelar') return srv._json(res, 200, { ok: true, tarefa: this.cancelar() });
+    if (p === base + '/cancelar') return srv._json(res, 200, { ok: true, tarefa: this.cancelar(!!b.imediato) });
+    if (p === base + '/nao-cancelar') return srv._json(res, 200, { ok: true, tarefa: this.naoCancelar() });
     if (p === base + '/escolher-pasta') return srv._json(res, 200, await this.escolherPasta());
     return srv._json(res, 404, { error: 'Endpoint não encontrado' });
   }

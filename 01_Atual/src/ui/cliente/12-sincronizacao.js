@@ -32,29 +32,50 @@
   function cartaoTarefa(t) {
     if (!t) return '';
     var pct = t.percentagem || 0;
-    var linha2 = t.ficheirosFeitos + ' de ' + t.ficheirosTotal + ' ficheiros · ' + fmtBytes(t.bytesFeitos) + ' de ' + fmtBytes(t.bytesTotal);
+    // Os ficheiros com erro não contam como enviados (nem na percentagem, que o servidor já desconta).
+    var enviados = t.enviados != null ? t.enviados : t.ficheirosFeitos;
+    var linha2 = '<span>' + enviados + ' de ' + t.ficheirosTotal + ' ficheiros enviados</span>'
+      + (t.ficheirosComErro ? ' · <span class="sync-erro-txt">' + t.ficheirosComErro + ' com erro</span>' : '')
+      + (t.porEnviar && !t.ativa ? ' · <span>' + t.porEnviar + ' por enviar</span>' : '')
+      + ' · <span>' + fmtBytes(Math.max(0, t.bytesFeitos - (t.bytesComErro || 0))) + ' de ' + fmtBytes(t.bytesTotal) + '</span>';
     var estado = t.ativa
       ? (t.fase === 'a criar pastas' ? '📁 A criar as pastas no disco (' + t.pastasFeitas + ' de ' + t.pastasTotal + ')…'
         : t.esperaFloodSeg ? '⏳ O Telegram pediu uma pausa (FloodWait). Retoma sozinho dentro de ' + tempoTxt(t.esperaFloodSeg) + '.'
-        : t.aPausar ? (t.aInterromper ? '⏹ A interromper o envio em curso…' : '⏳ A pausar… a terminar o ficheiro em curso. A pausa começa quando ele acabar de subir.')
+        : t.aCancelar ? (t.cancelarJa ? '✖ A cancelar já: a descartar o envio em curso…' : '⏳ A cancelar… a terminar o ficheiro em curso. A sincronização para quando ele acabar de subir; o que já foi enviado fica.')
+        : t.aPausar ? (t.aInterromper ? '⏸ A pausar já: a interromper o envio em curso…' : '⏳ A pausar… a terminar o ficheiro em curso. A pausa começa quando ele acabar de subir.')
+        : (t.pausada && t.motivoPausa) ? '<span class="sync-aviso">⏸ <span>' + (t.motivoPausa.tipo === 'origem' ? 'Disco desligado' : 'Em pausa') + '</span>: <span>' + e(t.motivoPausa.texto) + '</span></span>'
         : t.pausada ? '⏸ Em pausa.'
         : (fmtBytes(t.velocidade) + '/s · faltam ' + tempoTxt(t.segundosRestantes)))
       : ('Terminou: ' + e(t.fase) + (t.fim ? ' às ' + new Date(t.fim).toLocaleTimeString(LOCALE) : '') + '.');
     var h = '<div class="set-card sync-tarefa">'
-      + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>' + (t.ativa ? '🔄 A sincronizar' : '✅ Sincronização') + ': ' + e(t.nome) + '</b>'
+      + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>' + (t.ativa ? (t.pausada ? '⏸ Em pausa' : '🔄 A sincronizar') : t.fase === 'cancelada' ? '✖ Sincronização' : (t.totalErros ? '⚠️ Sincronização' : '✅ Sincronização')) + ': ' + e(t.nome) + '</b>'
       + '<span class="sync-pct">' + pct.toFixed(pct < 10 ? 1 : 0) + '%</span></div>'
       + '<div class="bar sync-bar"><div style="width:' + pct + '%"></div></div>'
       + '<div class="sync-sub">' + linha2 + (t.apagarTotal ? ' · Reciclagem: ' + t.apagados + ' de ' + t.apagarTotal : '') + '</div>'
       + (t.atual ? '<div class="sync-sub" title="' + e(t.atual.rel) + '">📤 ' + e(t.atual.rel) + ' (' + fmtBytes(t.atual.feitos) + ' de ' + fmtBytes(t.atual.bytes) + ')</div>' : '')
       + '<div class="sync-sub">' + estado + '</div>';
     if (t.apagamentosAdiados) h += '<div class="sync-sub sync-aviso">⚠️ ' + t.apagamentosAdiados + ' item(ns) a apagar ficaram por fazer: são mais de 10% do disco. Carrega em Comparar e confirma, se for isso que queres.</div>';
-    if (t.totalErros) h += '<details class="sync-sub"><summary>⚠️ ' + t.totalErros + ' erro(s)</summary>' + t.erros.map(function (x) { return '<div>' + e(x.rel || '—') + ': ' + e(x.erro) + '</div>'; }).join('') + '</details>';
+    if (t.totalErros) {
+      // A caixa é redesenhada a cada segundo: o estado aberto/fechado fica guardado em S.errosAbertos.
+      h += '<details class="sync-sub sync-erros"' + (S.errosAbertos ? ' open' : '') + ' ontoggle="syncErrosToggle(this.open)"><summary>⚠️ ' + t.totalErros + ' erro(s)</summary>';
+      if (t.errosResumo && t.errosResumo.length > 0 && t.totalErros > t.erros.length) {
+        h += '<div class="sync-erros-resumo"><b>Erros mais comuns:</b>' + t.errosResumo.map(function (x) { return '<div>' + x.n + ' × ' + e(x.erro) + '</div>'; }).join('') + '</div>'
+          + '<div><b>Últimos ' + t.erros.length + ':</b></div>';
+      }
+      h += '<div class="sync-erros-lista">' + t.erros.map(function (x) { return '<div><span translate="no">' + e(x.rel || '—') + '</span>: ' + e(x.erro) + '</div>'; }).join('') + '</div></details>';
+    }
     if (t.ativa) h += '<div class="sync-sub">💡 Podes minimizar (—) ou fechar esta janela: a sincronização continua em segundo plano e fica numa linha no canto do painel.</div>';
     if (t.ativa) h += '<div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap">'
       + '<button class="btn sm" onclick="minimizarSincronizacao()">— Minimizar</button>'
-      + (t.aPausar && !t.aInterromper ? '<button class="btn sm danger" onclick="syncInterromper()" title="O ficheiro em curso é descartado e volta a subir do zero quando retomares">⏹ Terminar imediatamente (o ficheiro em curso recomeça do zero)</button>' : '')
-      + '<button class="btn sm" onclick="syncPausar(' + (!t.pausada) + ')">' + (t.pausada ? '▶ Retomar' : '⏸ Pausar') + '</button>'
-      + '<button class="btn sm danger" onclick="syncCancelar()">✕ Cancelar</button></div>';
+      + (t.aCancelar
+        // A cancelar: «Cancelar já» (vermelho cheio) ou desistir do cancelamento.
+        ? (t.cancelarJa ? '' : '<button class="btn sm sync-ja-cancelar" onclick="syncCancelarJa()" title="Para já: o ficheiro em curso é descartado (não fica no disco). O que já foi enviado fica.">✖ Cancelar já (descarta o ficheiro em curso)</button>'
+          + '<button class="btn sm" onclick="syncNaoCancelar()" title="Desiste do cancelamento e a sincronização continua">↩ Não cancelar</button>')
+        // Pausa / a pausar: «Pausar já» (âmbar), Retomar e Cancelar.
+        : (t.aPausar && !t.aInterromper ? '<button class="btn sm sync-ja-pausar" onclick="syncInterromper()" title="Pausa já: o ficheiro em curso é interrompido e volta a subir do zero quando retomares">⏸ Pausar já (o ficheiro em curso recomeça do zero)</button>' : '')
+          + '<button class="btn sm" onclick="syncPausar(' + (!t.pausada) + ')">' + (t.pausada ? '▶ Retomar' : '⏸ Pausar') + '</button>'
+          + '<button class="btn sm danger" onclick="syncCancelar()">✕ Cancelar</button>')
+      + '</div>';
     return h + '</div>';
   }
 
@@ -160,6 +181,7 @@
     var pct = Math.floor(t.percentagem || 0);
     var det = t.fase === 'a criar pastas' ? 'A criar pastas (' + t.pastasFeitas + ' de ' + t.pastasTotal + ')'
       : t.esperaFloodSeg ? 'Pausa do Telegram (FloodWait): retoma em ' + tempoTxt(t.esperaFloodSeg)
+      : t.aCancelar ? 'A cancelar… a terminar o ficheiro em curso'
       : t.aPausar ? 'A pausar… a terminar o ficheiro em curso'
       : t.pausada ? 'Em pausa'
       : (t.ficheirosFeitos + ' de ' + t.ficheirosTotal + ' ficheiros · ' + fmtBytes(t.velocidade) + '/s' + (t.segundosRestantes != null ? ' · faltam ' + tempoTxt(t.segundosRestantes) : ''));
@@ -176,7 +198,7 @@
     var pill = document.getElementById('syncNavPill');
     if (!pill) return;
     var t = S.tarefa;
-    if (t && t.ativa) { pill.style.display = ''; pill.textContent = t.esperaFloodSeg ? '⏳' : (t.pausada ? '⏸' : Math.floor(t.percentagem || 0) + '%'); }
+    if (t && t.ativa) { pill.style.display = ''; pill.textContent = t.esperaFloodSeg ? '⏳' : t.aCancelar ? '✕' : (t.pausada ? '⏸' : Math.floor(t.percentagem || 0) + '%'); }
     else pill.style.display = 'none';
   }
 
@@ -184,7 +206,15 @@
     try { var d = await pedir(BASE + '/estado'); var antes = S.tarefa && S.tarefa.ativa; S.tarefa = d.tarefa; }
     catch (x) { return agendar(); }
     var box = document.getElementById('syncTarefaBox');
-    if (S.aberto && box) box.innerHTML = cartaoTarefa(S.tarefa);
+    if (S.aberto && box) {
+      // Só redesenha se mudou algo (não fecha a lista de erros nem perde o scroll dela).
+      var html = cartaoTarefa(S.tarefa);
+      if (box._html !== html) {
+        var lista = box.querySelector('.sync-erros-lista'), topo = lista ? lista.scrollTop : 0;
+        box.innerHTML = html; box._html = html;
+        lista = box.querySelector('.sync-erros-lista'); if (lista && topo) lista.scrollTop = topo;
+      }
+    }
     atualizarPill();
     refrescarTray();
     if (antes && S.tarefa && !S.tarefa.ativa) {
@@ -277,15 +307,32 @@
     } catch (x) { toast(x.message, 7000); }
   };
   window.syncPausar = async function (pausada) {
-    try { var d = await pedir(BASE + '/pausar', { pausada: pausada }); S.tarefa = d.tarefa; var b = document.getElementById('syncTarefaBox'); if (b) b.innerHTML = cartaoTarefa(S.tarefa); atualizarPill(); } catch (x) { toast(x.message); }
+    try { var d = await pedir(BASE + '/pausar', { pausada: pausada }); S.tarefa = d.tarefa; var b = document.getElementById('syncTarefaBox'); if (b) b.innerHTML = cartaoTarefa(S.tarefa); b._html = null; atualizarPill(); } catch (x) { toast(x.message); }
   };
+  window.syncErrosToggle = function (aberto) { S.errosAbertos = !!aberto; };
   window.syncInterromper = async function () {
-    try { var d = await pedir(BASE + '/interromper', {}); S.tarefa = d.tarefa; var b = document.getElementById('syncTarefaBox'); if (b) b.innerHTML = cartaoTarefa(S.tarefa); refrescarTray(); } catch (x) { toast(x.message); }
+    try { var d = await pedir(BASE + '/interromper', {}); S.tarefa = d.tarefa; var b = document.getElementById('syncTarefaBox'); if (b) b.innerHTML = cartaoTarefa(S.tarefa); b._html = null; refrescarTray(); } catch (x) { toast(x.message); }
   };
+  function redesenharTarefa() {
+    var b = document.getElementById('syncTarefaBox'); if (b) b.innerHTML = cartaoTarefa(S.tarefa); b._html = null;
+    atualizarPill(); refrescarTray();
+  }
+  // Cancelar, como Pausar: espera que o ficheiro em curso acabe de subir; enquanto espera há «Cancelar já» e «Não cancelar».
   window.syncCancelar = async function () {
-    if (!confirm('Cancelar a sincronização? O ficheiro que está a meio é descartado; o que já foi enviado fica.')) return;
-    try { var d = await pedir(BASE + '/cancelar', {}); S.tarefa = d.tarefa; } catch (x) { toast(x.message); }
+    var t = S.tarefa;
+    var aMeio = t && t.atual && !t.esperaFloodSeg;
+    if (!confirm(aMeio
+      ? 'Cancelar a sincronização? O ficheiro em curso acaba de subir e depois para. O que já foi enviado fica. (Enquanto espera, podes escolher «Cancelar já».)'
+      : 'Cancelar a sincronização? O que já foi enviado fica.')) return;
+    try { var d = await pedir(BASE + '/cancelar', {}); S.tarefa = d.tarefa; redesenharTarefa(); } catch (x) { toast(x.message); }
   };
+  window.syncCancelarJa = async function () {
+    try { var d = await pedir(BASE + '/cancelar', { imediato: true }); S.tarefa = d.tarefa; redesenharTarefa(); } catch (x) { toast(x.message); }
+  };
+  window.syncNaoCancelar = async function () {
+    try { var d = await pedir(BASE + '/nao-cancelar', {}); S.tarefa = d.tarefa; redesenharTarefa(); } catch (x) { toast(x.message); }
+  };
+
   // Primeira verificação (mostra a percentagem no botão se uma sincronização agendada estiver a correr).
   setTimeout(tique, 3000);
 })();

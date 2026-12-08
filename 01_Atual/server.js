@@ -506,7 +506,9 @@ async function iniciarServidor(cfg, opts) {
           // releitura completa do canal (apagados no telemóvel, etc.) para segundo plano, depois do painel abrir.
           log('[Telegram] A ler as novidades do canal (índice guardado)...');
           await ponte.varreduraIncremental();
-          releituraTotalPendente = true;
+          // Releitura completa só se a última tiver mais de 12 h (menos pedidos ao Telegram em cada arranque).
+          releituraTotalPendente = ponte.precisaVarreduraTotal();
+          if (!releituraTotalPendente) log('[Telegram] Releitura completa do canal dispensada: a última foi há menos de 12 h.');
         } else {
           // Primeiro login: o canal já está escolhido; a janela de login pode fechar enquanto o canal é lido.
           if (aoAbrirCanal) aoAbrirCanal();

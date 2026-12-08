@@ -165,7 +165,7 @@ async function run() {
   assert.ok(t.ficheirosFeitos < 2);
   reg.atraso = 0;
 
-  // Pausa com ficheiro em curso: «A pausar…»; «Terminar imediatamente» interrompe e recomeça esse ficheiro do zero.
+  // Pausa com ficheiro em curso: «A pausar…»; «Pausar já» interrompe e recomeça esse ficheiro do zero.
   reg.atraso = 400;
   const enviadosAntes = reg.enviados.length;
   s.iniciar(par.id);
@@ -187,16 +187,50 @@ async function run() {
   t = await ateTerminar(s);
   assert.strictEqual(t.fase, 'concluída');
   assert.ok(reg.enviados.length > enviadosAntes);
-  // Cancelar a meio de um ficheiro também o interrompe logo.
+  // Cancelar, como Pausar: com um ficheiro a meio, espera que ele acabe de subir («A cancelar…») e para a seguir.
+  escrever(pc, 'fotos/a.jpg', 'aaaaa'); escrever(pc, 'fotos/b.jpg', 'bbbbbbbbb'); escrever(pc, 'doc.txt', 'olá mundo!');
+  reg.atraso = 400;
+  let enviadosC = reg.enviados.length;
+  s.iniciar(par.id);
+  await esperar(120);
+  let ec = s.cancelar();
+  assert.ok(ec.aCancelar && !ec.cancelarJa && ec.atual, '«A cancelar…» com o ficheiro em curso');
+  assert.ok(!ec.aPausar, 'cancelar não se confunde com pausar');
+  t = await ateTerminar(s);
+  assert.strictEqual(t.fase, 'cancelada');
+  assert.strictEqual(t.ficheirosFeitos, 1, 'o ficheiro em curso acabou de subir e parou logo a seguir');
+  assert.strictEqual(reg.enviados.length, enviadosC + 1);
+  // «Não cancelar» desiste e a sincronização vai até ao fim.
+  s.iniciar(par.id);
+  await esperar(120);
+  assert.ok(s.cancelar().aCancelar);
+  assert.ok(!s.naoCancelar().aCancelar);
+  t = await ateTerminar(s);
+  assert.strictEqual(t.fase, 'concluída');
+  // Pausa à espera do ficheiro e depois Cancelar: o cancelamento toma o lugar da pausa.
+  escrever(pc, 'fotos/a.jpg', 'aaaaaa'); escrever(pc, 'fotos/b.jpg', 'bbbbbbbbbb');
+  s.iniciar(par.id);
+  await esperar(120);
+  assert.ok(s.pausar(true).aPausar);
+  ec = s.cancelar();
+  assert.ok(ec.aCancelar && !ec.aPausar && !ec.pausada);
+  t = await ateTerminar(s);
+  assert.strictEqual(t.fase, 'cancelada');
+  assert.strictEqual(t.ficheirosFeitos, 1);
+  // «Cancelar já» a meio de um ficheiro interrompe-o logo (e nada fica meio enviado).
   escrever(pc, 'grande.bin', 'x'.repeat(1000));
   reg.atraso = 2000;
+  enviadosC = reg.enviados.length;
   const t0c = Date.now();
   s.iniciar(par.id);
   await esperar(100);
-  s.cancelar();
+  assert.ok(s.cancelar().aCancelar);
+  ec = s.cancelar(true);
+  assert.ok(ec.cancelarJa);
   t = await ateTerminar(s);
   assert.strictEqual(t.fase, 'cancelada');
   assert.ok(Date.now() - t0c < 1500, 'não esperou pelo fim do ficheiro');
+  assert.strictEqual(reg.enviados.length, enviadosC, 'nada ficou meio enviado');
   reg.atraso = 0;
   s.iniciar(par.id); await ateTerminar(s);
 
@@ -277,6 +311,56 @@ async function run() {
     const sx = new Sincronizacao({ ficheiro: path.join(dir, 'duplo-sync.json'), servidorDe: (c) => ({ srv: sd, caminho: c }) });
     const px = sx.guardarPar({ nome: 'Música', local: pc, destino: '/Music', modo: 'atualizar' });
     assert.strictEqual(px.destino, '/Telegram/Music', 'o par guarda o caminho real');
+  }
+
+  // ---- 2c. Disco do PC desligado a meio: pausa (sem erros) e retoma sozinha quando volta ----
+  {
+    const d2 = path.join(dir, 'desligado'); fs.mkdirSync(d2);
+    const usb = path.join(d2, 'usb');
+    for (let i = 0; i < 6; i++) escrever(usb, 'f' + i + '.bin', 'x'.repeat(100));
+    const { reg: r2, srv: srv2 } = criarDisco(d2);
+    const logs = [];
+    const sd = new Sincronizacao({ ficheiro: path.join(d2, 'sync.json'), servidorDe: (c) => ({ srv: srv2, caminho: c }), log: (...m) => logs.push(m.join(' ')) });
+    const pu = sd.guardarPar({ nome: 'USB', local: usb, destino: '/Telegram/USB', modo: 'atualizar' });
+    r2.atraso = 150;
+    sd.iniciar(pu.id);
+    while (r2.enviados.length < 2) await esperar(10);
+    fs.renameSync(usb, usb + '-fora'); // «desliga» o disco
+    let e2;
+    const t1 = Date.now();
+    do { await esperar(20); e2 = sd.estadoTarefa(); } while (!(e2.pausada && e2.motivoPausa) && Date.now() - t1 < 3000);
+    assert.ok(e2.ativa && e2.pausada, 'a sincronização ficou em pausa');
+    assert.strictEqual(e2.motivoPausa.tipo, 'origem');
+    assert.ok(/deixou de estar acessível/.test(e2.motivoPausa.texto));
+    assert.strictEqual(e2.totalErros, 0, 'o disco desligado não marca ficheiros com erro');
+    assert.ok(e2.porEnviar >= 3, 'os ficheiros que faltam continuam na fila');
+    assert.ok(e2.percentagem < 100);
+    r2.atraso = 0;
+    fs.renameSync(usb + '-fora', usb); // volta a ligar
+    const tf = await ateTerminar(sd);
+    assert.strictEqual(tf.fase, 'concluída');
+    assert.strictEqual(tf.enviados, 6);
+    assert.strictEqual(new Set(r2.enviados).size, 6, 'todos os ficheiros subiram');
+    assert.ok(logs.some((l) => /voltou a estar acessível/.test(l)));
+
+    // Erros de envio: não contam como enviados nem na percentagem; o mesmo erro 10 vezes seguidas pausa.
+    for (let i = 0; i < 14; i++) escrever(usb, 'e' + String(i).padStart(2, '0') + '.bin', 'y'.repeat(100));
+    const up = srv2._backendDe('/telegram').b.uploadArquivo;
+    srv2._backendDe('/telegram').b.uploadArquivo = async () => { throw new Error("EIO: i/o error, read 'X:\\Vídeos\\a.mkv'"); };
+    sd.iniciar(pu.id);
+    const t2 = Date.now();
+    do { await esperar(20); e2 = sd.estadoTarefa(); } while (!e2.pausada && Date.now() - t2 < 3000);
+    assert.ok(e2.pausada && e2.motivoPausa && e2.motivoPausa.tipo === 'erros', 'pausou ao fim de 10 erros iguais');
+    assert.strictEqual(e2.totalErros, 10);
+    assert.strictEqual(e2.enviados, 0);
+    assert.strictEqual(e2.ficheirosComErro, 10);
+    assert.strictEqual(e2.percentagem, 0, 'erros não contam na percentagem');
+    assert.deepStrictEqual(e2.errosResumo, [{ erro: 'EIO: i/o error, read …', n: 10 }], 'erros agrupados sem o caminho');
+    sd.cancelar(true);
+    const tc = await ateTerminar(sd);
+    assert.strictEqual(tc.fase, 'cancelada');
+    srv2._backendDe('/telegram').b.uploadArquivo = up;
+    assert.strictEqual(sd.listarPares()[0].ultimo.enviados, 0, 'o resumo do par conta só os enviados');
   }
 
   // ---- 3. Rotas HTTP pelo DriveServer ----

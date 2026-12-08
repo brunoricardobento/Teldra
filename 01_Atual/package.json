@@ -1,7 +1,7 @@
 {
   "name": "teldra",
   "productName": "Teldra",
-  "version": "3.8.0",
+  "version": "3.8.1",
   "description": "Cliente multi-nuvem para Windows e Linux com montagem via rclone e interface Web (compatível com o formato TeleDrive).",
   "main": "server.js",
   "license": "MIT",

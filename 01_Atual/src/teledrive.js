@@ -23,6 +23,8 @@ const cronometro = require('./cronometro');
 
 const TD1 = 'td1:';
 const TDE1 = 'tde1:';
+// Releitura completa em segundo plano: 3 s entre páginas de 100 mensagens (~20 pedidos/min).
+const ESPERA_RELEITURA_SEG = 3;
 const PARTE_512 = 512 * 1024 * 1024;           // 536 870 912 B (FileParts.PART_SIZE)
 const LIMITE_PARTE_UNICA = 2000 * 1024 * 1024; // 2 097 152 000 B (TelegramLimits.maxFileBytes)
 const ARQ_PASTAS = 'teledrive.folders.json';
@@ -640,7 +642,7 @@ class PonteTeleDrive {
     const contagem = {};
     const nota = (k) => (contagem[k] = (contagem[k] || 0) + 1);
     const pastaMsgs = [];
-    for await (const { msg, info } of this.storage.varrerCanal(ref, total ? 0 : antes)) {
+    for await (const { msg, info } of this.storage.varrerCanal(ref, total ? 0 : antes, this._lerDevagar ? ESPERA_RELEITURA_SEG : 1)) {
       lidas++;
       if (msg.id > maxId) maxId = msg.id;
       const tipo = this.processarMensagem({ id: msg.id, legenda: msg.message || msg.caption || '', info });
@@ -754,6 +756,8 @@ class PonteTeleDrive {
     const sombra = Object.create(this);
     sombra.estado = { ...this.estado };
     sombra.guardar = () => {};
+    // Em segundo plano não há pressa: páginas mais espaçadas, bem abaixo do ritmo que provoca FloodWait.
+    sombra._lerDevagar = true;
     const r = await PonteTeleDrive.prototype.varrer.call(sombra, true);
     if (!r.ok) return r;
     return this._comLock(async () => {
@@ -1106,7 +1110,15 @@ class PonteTeleDrive {
         }
       }
     } catch (err) {
-      if (msgIds.length) await this.storage.deleteMessages(msgIds, ref).catch(() => {});
+      if (msgIds.length) {
+        // Envio falhado a meio: as partes que já subiram não ficam no canal (o ficheiro nunca aparece meio feito).
+        try {
+          await this.storage.deleteMessages(msgIds, ref);
+          this.log(`"${nome}": envio falhou na parte ${msgIds.length + 1}/${totalPartes} (${err.message}); apaguei as ${msgIds.length} parte(s) que já tinham subido.`);
+        } catch (e2) {
+          this.log(`"${nome}": envio falhou na parte ${msgIds.length + 1}/${totalPartes} e não consegui apagar as ${msgIds.length} parte(s) já enviadas (${e2.message}). Fica incompleto no disco: apaga-o à mão.`);
+        }
+      }
       throw err;
     }
     return { partes, msgIds };

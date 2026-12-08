@@ -2,7 +2,8 @@
 'use strict';
 /**
  * Constrói os instaladores do Teldra, a partir do Windows ou do Linux. Sem argumentos, pergunta o que construir
- * (Enter = resposta por omissão). Para correr sem perguntas:
+ * (tecla da opção; Enter = resposta por omissão; Esc = pergunta anterior, ou sair na primeira).
+ * Para correr sem perguntas:
  *   --windows | --linux | --os-dois     sistema (por omissão, o sistema onde corre)
  *   --com-deps | --sem-deps             com ou sem o ffmpeg (por omissão, com)
  *   --forcar                            refaz os .deb de dependências mesmo que já existam em dist/
@@ -31,6 +32,9 @@ const RCLONE_VER = 'v1.76.0';
 const RCLONE_BASE = `https://github.com/rclone/rclone/releases/download/${RCLONE_VER}`;
 // ffmpeg/ffprobe (GPL, versão partilhada: executáveis pequenos + bibliotecas), dos builds do BtbN
 const FFMPEG_VER = '8.1';
+// O teldra-ffmpeg só precisa de /opt/teldra (existe desde a 3.7.0). Dependência mínima, nunca exata:
+// assim os dois pacotes instalam-se um a um, por qualquer ordem, mesmo com versões diferentes.
+const TELDRA_MIN_FFMPEG = '3.7.0';
 const FFMPEG_BASE = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest';
 const NO_WINDOWS = process.platform === 'win32';
 
@@ -296,7 +300,7 @@ async function construirDeb({ deps = true, reutilizar = false } = {}) {
   for (const [f, nome] of ff.lib) ffE.push([O + 'vendor/ffmpeg/lib/' + nome, fs.readFileSync(f), 0o644]);
   if (fs.existsSync(ff.licenca)) ffE.push([O + 'vendor/ffmpeg/LICENSE-ffmpeg.txt', fs.readFileSync(ff.licenca)]);
   feitos.push(['Linux (.deb)', escreverDeb(path.join(DIST, `teldra-ffmpeg_${VER}_amd64.deb`), ffE, [
-    'Package: teldra-ffmpeg', 'Section: video', 'Priority: optional', `Depends: teldra (= ${VER})`,
+    'Package: teldra-ffmpeg', 'Section: video', 'Priority: optional', `Depends: teldra (>= ${TELDRA_MIN_FFMPEG})`,
     'Description: FFmpeg for Teldra (embedded subtitles, audio and conversion)',
     ' ffmpeg and ffprobe (GPL v3, BtbN builds) only for Teldra, in /opt/teldra/vendor/ffmpeg.'])]);
 
@@ -412,57 +416,93 @@ async function construirExe({ deps = true } = {}) {
 const ARGS = process.argv.slice(2);
 const temArg = (...f) => f.some((x) => ARGS.includes(x));
 
-// Uma só interface e uma fila de linhas: respostas escritas antes da pergunta não se perdem
-let _rl = null, _fila = [], _espera = null;
-function proximaLinha() {
-  if (!_rl) {
-    _rl = require('readline').createInterface({ input: process.stdin, output: process.stdout, terminal: false });
-    _rl.on('line', (l) => { if (_espera) { const f = _espera; _espera = null; f(l); } else _fila.push(l); });
-    _rl.on('close', () => { if (_espera) { const f = _espera; _espera = null; f(''); } });
-  }
-  if (_fila.length) return Promise.resolve(_fila.shift());
-  return new Promise((r) => { _espera = r; });
+// Esc numa pergunta: volta à anterior; na primeira, sai (sem erro, a janela fecha sozinha)
+const VOLTAR = Symbol('voltar');
+
+/** Lê uma tecla em modo raw: número da opção, Enter = omissão, Esc = voltar, Ctrl+C = sair. */
+function lerTecla() {
+  return new Promise((resolve) => {
+    const entrada = process.stdin;
+    entrada.setRawMode(true);
+    entrada.resume();
+    entrada.setEncoding('utf8');
+    const ao = (k) => {
+      entrada.removeListener('data', ao);
+      entrada.setRawMode(false);
+      entrada.pause();
+      resolve(k);
+    };
+    entrada.on('data', ao);
+  });
 }
-function fecharPerguntas() { if (_rl) { _rl.close(); _rl = null; } }
-async function perguntar(texto, opcoes, omissao) {
+async function perguntar(texto, opcoes, omissao, primeira) {
   log('\n' + texto);
   opcoes.forEach((o, i) => log(`  ${i + 1}) ${o[1]}${i === omissao ? '   [Enter]' : ''}`));
+  log(primeira ? '  Esc) Sair' : '  Esc) Voltar atrás');
+  let mostrar = true;
   for (;;) {
-    process.stdout.write('Escolha: ');
-    const t = String(await proximaLinha()).trim();
-    if (!t) return opcoes[omissao][0];
-    const n = Number(t);
-    if (Number.isInteger(n) && n >= 1 && n <= opcoes.length) return opcoes[n - 1][0];
-    log(`Responde com um número de 1 a ${opcoes.length}, ou Enter.`);
+    if (mostrar) process.stdout.write('Escolha: ');
+    mostrar = true;
+    const k = await lerTecla();
+    if (k === '\u0003') { process.stdout.write('\n'); process.exit(130); }   // Ctrl+C
+    if (k === '\u001b') { process.stdout.write(primeira ? 'Esc (sair)\n' : 'Esc (voltar)\n'); return VOLTAR; }
+    if (k === '\r' || k === '\n') { log(String(omissao + 1)); return opcoes[omissao][0]; }
+    const n = Number(k);
+    if (Number.isInteger(n) && n >= 1 && n <= opcoes.length) { log(k); return opcoes[n - 1][0]; }
+    // Setas e outras teclas especiais chegam como sequências que começam por Esc: ignoram-se em silêncio
+    if (k.startsWith('\u001b')) { mostrar = false; continue; }
+    log(`\nPrime um número de 1 a ${opcoes.length}, Enter ou Esc.`);
   }
 }
 
-/** Decide o que construir: pelos argumentos, ou perguntando (Enter = omissão). Sem terminal, usa as omissões. */
+/** Decide o que construir: pelos argumentos, ou perguntando (Enter = omissão, Esc = voltar). Sem terminal, usa as omissões. */
 async function escolherOpcoes() {
-  const interativo = !!process.stdin.isTTY && !temArg('--sim');
+  const interativo = !!process.stdin.isTTY && typeof process.stdin.setRawMode === 'function' && !temArg('--sim');
   const antigo = (ARGS.find((a) => !a.startsWith('--')) || '').toLowerCase();
   if (antigo && !['linux', 'windows', 'todos'].includes(antigo)) falha('Argumento desconhecido: ' + antigo + '. Vê as opções no início de 03_Instaladores/construir.js.');
-  let sistema = temArg('--os-dois', '--todos') ? 'todos' : temArg('--linux') ? 'linux' : temArg('--windows') ? 'windows' : (antigo || null);
+  const argSistema = temArg('--os-dois', '--todos') ? 'todos' : temArg('--linux') ? 'linux' : temArg('--windows') ? 'windows' : (antigo || null);
+  const argDeps = temArg('--sem-deps') ? false : temArg('--com-deps') ? true : null;
   const omissaoSistema = NO_WINDOWS ? 'windows' : 'linux';
-  if (!sistema) {
-    sistema = interativo
-      ? await perguntar('Que instaladores queres construir?', [['windows', 'Windows (.exe)'], ['linux', 'Linux (.deb)'], ['todos', 'Os dois']], omissaoSistema === 'windows' ? 0 : 1)
-      : omissaoSistema;
+  const r = { sistema: argSistema || omissaoSistema, deps: argDeps === null ? true : argDeps, reutilizar: false };
+  // Passos que só existem se a resposta não veio nos argumentos; cada um diz se se aplica
+  const passos = [
+    {
+      aplica: () => !argSistema,
+      fazer: (p) => perguntar('Que instaladores queres construir?', [['windows', 'Windows (.exe)'], ['linux', 'Linux (.deb)'], ['todos', 'Os dois']], omissaoSistema === 'windows' ? 0 : 1, p),
+      guardar: (v) => { r.sistema = v; },
+    },
+    {
+      aplica: () => argDeps === null,
+      fazer: (p) => perguntar('O que entra?', [['so', 'Só o Teldra (rápido)'], ['deps', 'O Teldra e as dependências (ffmpeg)']], 1, p),
+      guardar: (v) => { r.deps = v === 'deps'; },
+    },
+    {
+      aplica: () => r.deps && r.sistema !== 'windows' && !temArg('--forcar') && debsDependencias().every((f) => fs.existsSync(f)),
+      fazer: (p) => perguntar(`O pacote de dependências ${VER} (teldra-ffmpeg) já existe em dist.`, [['sim', 'Reutilizá-los (rápido)'], ['nao', 'Refazê-los']], 0, p),
+      guardar: (v) => { r.reutilizar = v === 'sim'; },
+      semPergunta: () => { r.reutilizar = true; },
+    },
+  ];
+  if (!interativo) {
+    for (const p of passos) if (p.semPergunta && p.aplica()) p.semPergunta();
+    return r;
   }
-  let deps = temArg('--sem-deps') ? false : temArg('--com-deps') ? true : null;
-  if (deps === null) {
-    deps = interativo
-      ? await perguntar('O que entra?', [['so', 'Só o Teldra (rápido)'], ['deps', 'O Teldra e as dependências (ffmpeg)']], 1) === 'deps'
-      : true;
+  const feitos = [];   // índices dos passos respondidos, para o Esc saber para onde voltar
+  let i = 0;
+  while (i < passos.length) {
+    const p = passos[i];
+    if (!p.aplica()) { i++; continue; }
+    const v = await p.fazer(feitos.length === 0);
+    if (v === VOLTAR) {
+      if (!feitos.length) { log('Nada foi construído.'); process.exit(0); }
+      i = feitos.pop();
+      continue;
+    }
+    p.guardar(v);
+    feitos.push(i);
+    i++;
   }
-  let reutilizar = false;
-  if (deps && sistema !== 'windows' && !temArg('--forcar') && debsDependencias().every((f) => fs.existsSync(f))) {
-    reutilizar = interativo
-      ? await perguntar(`O pacote de dependências ${VER} (teldra-ffmpeg) já existe em dist.`, [['sim', 'Reutilizá-los (rápido)'], ['nao', 'Refazê-los']], 0) === 'sim'
-      : true;
-  }
-  fecharPerguntas();
-  return { sistema, deps, reutilizar };
+  return r;
 }
 
 // ---------------------------------------------------------------- principal
