@@ -287,7 +287,8 @@ async function run() {
       assert.ok(html.includes(TELDRA_VERSAO) && html.includes(sistemaOperativoLegivel()));
       assert.strictEqual(html.split(TELDRA_DESCRICAO).length - 1, 1, 'Descrição oficial deve aparecer apenas uma vez na UI (modal Sobre)');
       const readmeTxt = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
-      assert.ok(readmeTxt.startsWith(`# ${TELDRA_NOME}\n\n${TELDRA_DESCRICAO}`));
+      const descricaoEn = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'idiomas', 'en.json'), 'utf8'))[TELDRA_DESCRICAO];
+      assert.ok(descricaoEn && readmeTxt.startsWith(`# ${TELDRA_NOME}\n\n${descricaoEn}`), 'o README publicado está em inglês');
       const m = /<script>([\s\S]*?)<\/script>/.exec(html);
       assert.ok(m);
       new Function(m[1]);

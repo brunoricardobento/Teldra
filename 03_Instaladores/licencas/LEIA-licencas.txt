@@ -1,12 +1,12 @@
-Licencas dos programas que o Teldra traz consigo
+Licenses of the programs bundled with Teldra
 
 - Teldra: MIT (LICENSE-teldra.txt).
-- Node.js: MIT e outras licencas livres dos seus componentes (LICENSE-node.txt).
-- rclone: MIT (LICENSE-rclone.txt). Codigo-fonte: https://github.com/rclone/rclone
-- WinFsp (so no Windows): GPLv3 com uma excecao para software livre (LICENSE-winfsp.txt).
-  O instalador winfsp.msi e distribuido sem alteracoes.
-  Codigo-fonte: https://github.com/winfsp/winfsp
-- FFmpeg (ffmpeg e ffprobe, com as suas bibliotecas): GPL versao 3 (LICENSE-ffmpeg.txt).
-  Vai como programa a parte, sem alteracoes, a partir dos builds de https://github.com/BtbN/FFmpeg-Builds
-  Codigo-fonte: https://ffmpeg.org/download.html e https://github.com/BtbN/FFmpeg-Builds
-- Pacotes npm em node_modules: cada um traz a sua licenca na propria pasta.
+- Node.js: MIT and other free licenses of its components (LICENSE-node.txt).
+- rclone: MIT (LICENSE-rclone.txt). Source code: https://github.com/rclone/rclone
+- WinFsp (Windows only): GPLv3 with an exception for free software (LICENSE-winfsp.txt).
+  The winfsp.msi installer is distributed unmodified.
+  Source code: https://github.com/winfsp/winfsp
+- FFmpeg (ffmpeg and ffprobe, with their libraries): GPL version 3 (LICENSE-ffmpeg.txt).
+  Shipped as a separate program, unmodified, from the builds at https://github.com/BtbN/FFmpeg-Builds
+  Source code: https://ffmpeg.org/download.html and https://github.com/BtbN/FFmpeg-Builds
+- npm packages in node_modules: each one ships its license in its own folder.

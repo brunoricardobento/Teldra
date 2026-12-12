@@ -1,12 +1,12 @@
 # Teldra
 
-Teldra — monta a tua conta Google Drive. Lê, escreve, edita e faz streaming. Multiplataforma; compatível com o formato TeleDrive.
+Teldra — mounts your Google Drive account. Read, write, edit and stream. Cross-platform; compatible with the TeleDrive format.
 
-## Destaques (v3.9.0)
-- **Google Drive nativo (API v3 + `changes.list`)**: sincronização delta em tempo real sem `bisync` nem versões duplicadas, ligação rápida no browser (OAuth público do rclone ou credenciais próprias), upload resumível em 8 MiB, streaming Range, exportação de Google Docs e Reciclagem/Estrelas nativos.
-- **Telegram (compatível com o formato TeleDrive `td1:`)**: subpastas aninhadas, vídeos > 2 GB em fatias de 512 MiB, proteção anti-FloodWait e partilha de contas existentes sem alterar os identificadores no disco.
-- **Modo adaptativo**: só Telegram → raiz `/`; só Google Drive → raiz `/`; ambos → `/Telegram` + `/GoogleDrive` com transferência direta entre nuvens.
-- **Leitor Multimédia + Editor de Documentos**: streaming com legendas externas/embutidas (MKV), troca de áudio, mini-leitor, visualizador e editor de documentos em janelas independentes.
-- **Controlo total de Cache (`⚙️ Definições → 🧹 Cache`)**: limpeza automática de temporários órfãos no arranque, `--vfs-cache-max-age 5m`, limites configuráveis e limpeza manual.
+## Highlights (v3.9.0)
+- **Native Google Drive (API v3 + `changes.list`)**: real-time delta sync without `bisync` or duplicate versions, quick sign-in in the browser (rclone's public OAuth or your own credentials), resumable 8 MiB uploads, Range streaming, Google Docs export and native Trash/Starred.
+- **Telegram (compatible with the TeleDrive `td1:` format)**: nested subfolders, videos over 2 GB in 512 MiB parts, anti-FloodWait protection and sharing of existing accounts without changing the identifiers on the drive.
+- **Adaptive mode**: only Telegram → root `/`; only Google Drive → root `/`; both → `/Telegram` + `/GoogleDrive` with direct transfer between clouds.
+- **Media player + document editor**: streaming with external/embedded subtitles (MKV), audio track switching, mini player, document viewer and editor in separate windows, and casting to Chromecast/DLNA (experimental).
+- **Full cache control (`⚙️ Settings → 🧹 Cache`)**: automatic cleanup of orphan temporary files on start, `--vfs-cache-max-age 5m`, configurable limits and manual cleanup.
 
-Consulte o guia completo em **[GUIA-DE-USO.md](GUIA-DE-USO.md)**.
+See the full guide in **[GUIA-DE-USO.md](GUIA-DE-USO.md)**.
