@@ -26,6 +26,8 @@ And it is not just Drive. Teldra brings together in one program things that used
 - **Drag between Telegram and Drive**, in the same panel.
 - **Cast to your TV** (Chromecast and DLNA), with subtitles and MP4 conversion for videos the TV cannot play.
 
+**Coming soon:** a Teldra app for Android, with the same Telegram drives and encryption.
+
 ## If you use rclone to sync Drive
 
 On Linux, the advice you find everywhere is to sync Drive with `rclone sync` or `rclone bisync`. It works, but rclone is a transfer tool, not a drive client, and anyone working on several computers ends up hitting these problems:

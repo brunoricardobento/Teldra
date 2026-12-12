@@ -9,7 +9,7 @@
  *   --forcar                            refaz os .deb de dependências mesmo que já existam em dist/
  *   --sim                               aceita as respostas por omissão sem perguntar
  * Linux: dist/teldra_<versão>_amd64.deb (+ teldra-ffmpeg com dependências; sem dpkg, escritos aqui).
- * Windows: dist/Teldra-Setup-<versão>.exe com dependências, ou Teldra-Setup-<versão>-leve.exe sem elas
+ * Windows: dist/Teldra-Setup-<versão>.exe com dependências, ou Teldra-Setup-<versão>-light.exe sem elas
  *   (Inno Setup; no Linux pelo Wine). O leve atualiza o Teldra e mantém o ffmpeg já instalado.
  * Também aceita linux|windows|todos como primeiro argumento (forma antiga).
  * Opção: --node=v26.14.0 para fixar a versão do Node (por omissão, a última LTS).
@@ -407,7 +407,7 @@ async function construirExe({ deps = true } = {}) {
   const r = NO_WINDOWS ? correr(iscc, args) : correr('wine', [iscc, ...args]);
   if (!r.ok) falha('O Inno Setup falhou' + (r.erro ? ': ' + r.erro : ` (código ${r.status}).`));
   fs.rmSync(raiz, { recursive: true, force: true });
-  const exe = path.join(DIST, `Teldra-Setup-${VER}${deps ? '' : '-leve'}.exe`);
+  const exe = path.join(DIST, `Teldra-Setup-${VER}${deps ? '' : '-light'}.exe`);
   log('Pronto: ' + exe);
   return exe;
 }

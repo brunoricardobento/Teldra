@@ -25,7 +25,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#Saida}
 #ifdef SemDeps
-OutputBaseFilename=Teldra-Setup-{#AppVer}-leve
+OutputBaseFilename=Teldra-Setup-{#AppVer}-light
 #else
 OutputBaseFilename=Teldra-Setup-{#AppVer}
 #endif
