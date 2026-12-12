@@ -139,7 +139,7 @@ Teldra grew out of Xerife TeleDisco (see [Origin and credits](#origin-and-credit
 
 Teldra is free and open source. If you find it useful and would like to help keep it going, you can chip in at:
 
-**[☕ ko-fi.com/teldra](https://ko-fi.com/teldra)** (card or PayPal, no account needed)
+**[☕ ko-fi.com/brunoricardobento](https://ko-fi.com/brunoricardobento)** (card or PayPal, no account needed)
 
 ## Origin and credits
 
