@@ -140,13 +140,13 @@ async function fecharJanelaPainel(dadosDir, { forcar = false } = {}) {
 }
 
 /** Arranca o ícone da bandeja. Devolve o processo, ou null se o sistema não o suportar. */
-/** Idioma da bandeja: «pt» ou «en». Com «auto» segue o idioma do sistema (Intl ou LANG). */
+/** Idioma da bandeja: «pt», «en» ou «zh». Com «auto» segue o idioma do sistema (Intl ou LANG). */
 function idiomaBandeja(pref) {
-  if (pref === 'pt' || pref === 'en') return pref;
+  if (pref === 'pt' || pref === 'en' || pref === 'zh') return pref;
   let l = '';
   try { l = Intl.DateTimeFormat().resolvedOptions().locale || ''; } catch {}
   if (!l || l === 'en-US-u-va-posix') l = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || l;
-  return /^pt/i.test(l) ? 'pt' : 'en';
+  return /^pt/i.test(l) ? 'pt' : /^zh/i.test(l) ? 'zh' : 'en';
 }
 
 function iniciarBandeja(raizApp, log, dadosDir = path.join(raizApp, 'dados'), idioma = 'auto') {

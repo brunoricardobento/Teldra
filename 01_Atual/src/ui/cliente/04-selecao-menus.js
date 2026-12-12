@@ -339,12 +339,15 @@ function openCtx(ev, idx) {
   const optPref = '<button class="dd-item" onclick="closeCtx();escolherPrefAbrir(\'' + origemAbrir(it) + '\')" title="Escolher o que faz o duplo clique nos ficheiros ' + (origemAbrir(it) === 'gd' ? 'do Google Drive' : 'do Telegram') + '"><span>⚙</span><span>Predefinição de abertura' + (origemAbrir(it) === 'gd' ? ' (Drive)…' : ' (Telegram)…') + '</span></button>';
   m.innerHTML = ''
     + (it.type === 'file' ? ordemAbrir.map((a) => optsAbrir[a]).join('') + optPref : optInternal)
+    + (isMedia && !videoSoNoSistema(it) && transmissaoEmCurso() ? '<button class="dd-item" onclick="closeCtx();reproduzirNestePc(' + idx + ')" title="A TV continua com o que está a transmitir"><span>💻</span><span>Reproduzir neste PC</span></button>' : '')
     + (it.type === 'file' ? '<a class="dd-item" href="' + encPath(it.path) + '?download=1" download onclick="closeCtx()"><span>↓</span><span>Descarregar</span></a>' : '')
     + '<button class="dd-item" onclick="closeCtx();toggleStar(' + idx + ')"><span>' + (it.fav ? '☆' : '⭐') + '</span><span>' + (it.fav ? 'Remover estrela' : 'Adicionar estrela') + '</span></button>'
     + '<button class="dd-item" onclick="closeCtx();toggleDetails(true);loadDetails(state.items[' + idx + '].path)"><span>ⓘ</span><span>Detalhes</span></button>'
     + '<button class="dd-item" onclick="closeCtx();copiarCaminho(state.items[' + idx + '].path)"><span>📋</span><span>Copiar caminho</span></button>'
     + ((state.isSpecial || state.search || state.typeFilter !== 'all') ? '<button class="dd-item" onclick="closeCtx();go(parentPath(state.items[' + idx + '].path))"><span>📂</span><span>Abrir a pasta onde está</span></button>' : '')
     + (antigos.length && typeof window.atualizarCifra === 'function' ? '<button class="dd-item" onclick="closeCtx();atualizarCifra(' + esc(JSON.stringify(antigos)) + ')" title="Volta a cifrar com a chave atual, para o TeleDrive o abrir"><span>🔑</span><span>Atualizar cifra' + (antigos.length > 1 ? ' (' + antigos.length + ')' : '') + '</span></button>' : '')
+    + (it.category === 'video' && state.status && state.status.ffmpegAvailable && !it.merged ? '<button class="dd-item" onclick="closeCtx();converterParaMp4(' + esc(JSON.stringify(state.items.filter(x => x.category === 'video' && moveTargets.indexOf(x.path) >= 0).map(x => x.path))) + ')" title="Para a TV, o Chromecast e os telemóveis conseguirem mostrar a imagem (H.264). O original vai para a Reciclagem."><span>🎞</span><span>Converter para MP4' + (moveTargets.length > 1 ? ' (' + state.items.filter(x => x.category === 'video' && moveTargets.indexOf(x.path) >= 0).length + ')' : '') + '</span></button>' : '')
+    + (it.category === 'video' && state.status && state.status.ffmpegAvailable && !it.merged && moveTargets.length === 1 ? '<button class="dd-item" onclick="closeCtx();criarVersaoLeve(state.items[' + idx + '].path)" title="Uma cópia mais leve (cerca de 5 Mbps, até 1080p) para ver por streaming numa ligação lenta. O original fica."><span>🐢</span><span>Criar versão leve</span></button>' : '')
     + (moveTargets.length > 1 ? '<button class="dd-item" onclick="closeCtx();bulkDownload()"><span>⇩</span><span>Descarregar seleção (' + moveTargets.length + ')</span></button>' : '')
     + '<div class="ctx-sep"></div>'
     + (!it.merged ? '<button class="dd-item" onclick="closeCtx();cortarItens(' + esc(JSON.stringify(moveTargets)) + ')"><span>✂️</span><span>Cortar' + (moveTargets.length > 1 ? ' (' + moveTargets.length + ')' : '') + '</span><span class="dd-atalho">Ctrl+X</span></button>' : '')
@@ -416,6 +419,7 @@ function openInBrowser(idx) {
     return;
   }
   const mode = isEditableDocName(it.name) ? 'doc' : 'viewer';
+  if (it.category === 'image') prepararFilaImagens(it.path);
   const url = '/?popup=' + encodeURIComponent(mode) + '&path=' + encodeURIComponent(it.path);
   const win = window.open(url, '_blank');
   if (win) { try { win.focus(); } catch {} return; }
@@ -428,6 +432,7 @@ function openInternalWindow(idx) {
   if (it.type === 'dir') return go(it.vpath || it.path);
   if (it.category === 'audio' || it.category === 'video') return startMediaPlayer(it);
   const mode = isEditableDocName(it.name) ? 'doc' : 'viewer';
+  if (it.category === 'image') prepararFilaImagens(it.path); // ◀/▶ andam pela lista onde se abriu
   if (openStandaloneDocWindow(it, mode)) return;
   openInternalModalFallback(it);
 }
@@ -439,6 +444,8 @@ function openInternalModalFallback(it) {
   document.getElementById('pvMinBtn').style.display = 'none';
   document.getElementById('pvMaxBtn').style.display = 'none';
   document.getElementById('pvSistema').style.display = 'none';
+  document.getElementById('pvCast').style.display = it.category === 'image' ? '' : 'none';
+  cast.imgAtual = it.category === 'image' ? it.path : '';
   const dl = document.getElementById('pvDownload');
   dl.href = url + '?download=1';
   dl.setAttribute('download', it.name);
@@ -447,7 +454,9 @@ function openInternalModalFallback(it) {
   if (isEditableDocName(it.name)) {
     return openDocEditor(it);
   } else if (it.category === 'image') {
-    body.innerHTML = '<img class="preview-media" src="' + url + '" alt="">';
+    if (!visorImg.lista.includes(it.path)) prepararFilaImagens(it.path);
+    body.innerHTML = htmlVisorImagem(it.path, 'preview-media');
+    setTimeout(() => { atualizarContadorImagens(); preCarregarVizinhas(); }, 0);
   } else if (ext === 'pdf' || ext === 'html' || ext === 'htm') {
     body.innerHTML = '<iframe class="preview-iframe" src="' + url + '"></iframe>';
   } else if (it.isGoogleDoc) {

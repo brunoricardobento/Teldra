@@ -17,7 +17,11 @@ O código do Teldra é MIT. Os instaladores trazem estes programas de terceiros,
 
 ## Xerife TeleDisco (origem do Teldra)
 
-O Teldra derivou do Xerife TeleDisco 0.9.2, de Xerife Tech, declarado sob a licença MIT (campo `license` do seu `package.json`). Partes de `src/telegram.js`, `src/index-store.js` e `src/chave-api.js` descendem desse código. O aviso de copyright está no [LICENSE](LICENSE), com o texto da licença MIT.
+O Teldra derivou do Xerife TeleDisco 0.9.2, de Xerife Tech (https://t.me/xerifetech), declarado sob a licença MIT (campo `license` do seu `package.json`). Partes do código do Telegram (`src/telegram.js`, `src/index-store.js` e `src/chave-api.js`) descendem desse código, e por isso ficam também sob este aviso:
+
+> Portions Copyright (c) Xerife Tech (Xerife TeleDisco 0.9.2, MIT)
+
+O texto da licença MIT é o mesmo do [LICENSE](LICENSE) do Teldra.
 
 ## TeleDrive (formato compatível)
 

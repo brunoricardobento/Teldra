@@ -1,23 +1,26 @@
-/* Idioma do painel (português / inglês).
+/* Idioma do painel (português / inglês / chinês simplificado).
  * O código e o HTML ficam em português. Em inglês, esta camada troca os textos
- * visíveis pelos de src/ui/idiomas/en.json (I18N_EN, posto aqui pelo ui.js):
+ * visíveis pelos de src/ui/idiomas/en.json ou zh.json (I18N_EN / I18N_ZH, postos aqui pelo ui.js):
  * nós de texto, title/placeholder/aria-label/alt, botões e as caixas
  * alert/confirm/prompt. Um MutationObserver apanha o que o painel desenha depois.
  * Chaves com {} são moldes (ex.: "A unidade {} já está em uso."); na tradução, {} segue a ordem
  * e {1}, {2}… escolhem o valor (para trocar a ordem ou repetir/omitir um).
  * O que tiver translate="no" (nomes de ficheiros e pastas) nunca é traduzido.
- * Preferência: localStorage tdd_idioma = auto | pt | en (auto segue o navegador). */
+ * Preferência: localStorage tdd_idioma = auto | pt | en | zh (auto segue o navegador).
+ * Em chinês, o que ainda não tiver tradução em zh.json aparece em inglês (nunca em português). */
 const IDIOMA_PREF = (function () { try { return localStorage.getItem('tdd_idioma') || 'auto'; } catch { return 'auto'; } })();
 const IDIOMA = (function () {
-  if (IDIOMA_PREF === 'pt' || IDIOMA_PREF === 'en') return IDIOMA_PREF;
+  if (IDIOMA_PREF === 'pt' || IDIOMA_PREF === 'en' || IDIOMA_PREF === 'zh') return IDIOMA_PREF;
   const l = (navigator.languages && navigator.languages[0]) || navigator.language || 'pt';
-  return /^pt\b/i.test(l) ? 'pt' : 'en';
+  return /^pt\b/i.test(l) ? 'pt' : /^zh\b/i.test(l) ? 'zh' : 'en';
 })();
-const LOCALE = IDIOMA === 'en' ? 'en-GB' : 'pt-PT';
-document.documentElement.lang = IDIOMA;
+const LOCALE = IDIOMA === 'en' ? 'en-GB' : IDIOMA === 'zh' ? 'zh-CN' : 'pt-PT';
+document.documentElement.lang = IDIOMA === 'zh' ? 'zh-CN' : IDIOMA;
 
 const I18N = (function () {
-  const ativo = IDIOMA === 'en' && typeof I18N_EN === 'object' && I18N_EN;
+  const EN = typeof I18N_EN === 'object' && I18N_EN ? I18N_EN : null;
+  const ZH = typeof I18N_ZH === 'object' && I18N_ZH ? I18N_ZH : null;
+  const ativo = IDIOMA === 'en' ? EN : IDIOMA === 'zh' && (EN || ZH) ? Object.assign({}, EN, ZH) : null;
   const exatos = new Map();
   const moldes = [];
   const soltos = [];
@@ -28,8 +31,8 @@ const I18N = (function () {
   const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const letra = /[\p{L}\p{N}]/u;
   if (ativo) {
-    for (const k of Object.keys(I18N_EN)) {
-      const v = I18N_EN[k];
+    for (const k of Object.keys(ativo)) {
+      const v = ativo[k];
       exatos.set(k, v);
       feitos.add(v);
       if (k.indexOf('{}') >= 0) {

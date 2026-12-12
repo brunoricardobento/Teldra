@@ -1,0 +1,1220 @@
+'use strict';
+/**
+ * Transmitir do painel para a TV: Chromecast (Google Cast) e DLNA/UPnP (Smart TVs, recetores).
+ *
+ *  - Descoberta: mDNS (_googlecast._tcp) para o Cast e SSDP (AVTransport) para o DLNA, em cada
+ *    placa de rede ligada (Wi-Fi e cabo), sem módulos de fora.
+ *  - Os aparelhos não podem pedir ficheiros ao painel (só ouve em 127.0.0.1 e pede token), por isso
+ *    há um servidor pequeno na rede local que só dá os ficheiros que estão a ser transmitidos,
+ *    cada um com um endereço aleatório («bilhete») que deixa de valer ao parar.
+ *  - O Chromecast (o v2 incluído) só descodifica H.264 (8 bits) e VP8. Com ffmpeg, os outros vídeos
+ *    são convertidos em tempo real (placa gráfica primeiro, depois o processador); se só o som não
+ *    servir (AC3, DTS…), só o som é convertido. Sem ffmpeg (ex.: HP dm1) vai o ficheiro como está.
+ *  - DLNA: o ficheiro vai como está (as TVs leem quase tudo); só as imagens que nenhuma TV lê
+ *    (HEIC, TIFF) passam a JPEG.
+ *  - Uma transmissão de cada vez por Teldra.
+ */
+const dgram = require('dgram');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const tls = require('tls');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const { encontrarFerramentaMedia, sondarFormato } = require('./media-subs');
+const conversao = require('./conversao-video');
+const { Tampao } = require('./tampao');
+
+let log = () => {};
+function configurar(o = {}) { if (typeof o.log === 'function') log = o.log; }
+
+// ------------------------------------------------------------------ tipos de ficheiro
+
+const MIME = {
+  mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/mp4', mkv: 'video/x-matroska', webm: 'video/webm', avi: 'video/x-msvideo',
+  wmv: 'video/x-ms-wmv', asf: 'video/x-ms-asf', flv: 'video/x-flv', mpg: 'video/mpeg', mpeg: 'video/mpeg', vob: 'video/mpeg',
+  ts: 'video/mp2t', m2ts: 'video/mp2t', mts: 'video/mp2t', '3gp': 'video/3gpp', ogv: 'video/ogg', divx: 'video/x-msvideo', xvid: 'video/x-msvideo',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg',
+  wav: 'audio/wav', wma: 'audio/x-ms-wma', alac: 'audio/mp4', aiff: 'audio/aiff', aif: 'audio/aiff', ape: 'audio/x-ape', mka: 'audio/x-matroska',
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', jfif: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp',
+  heic: 'image/heic', heif: 'image/heif', tif: 'image/tiff', tiff: 'image/tiff', avif: 'image/avif',
+};
+const ext = (nome) => String(nome || '').split('.').pop().toLowerCase();
+const mimeDe = (nome) => MIME[ext(nome)] || 'application/octet-stream';
+// O que o recetor do Chromecast lê diretamente
+const CAST_AUDIO_OK = new Set(['mp3', 'm4a', 'aac', 'flac', 'ogg', 'oga', 'opus', 'wav', 'webm', 'mp4']);
+const CAST_IMAGEM_OK = new Set(['jpg', 'jpeg', 'jfif', 'png', 'gif', 'webp', 'bmp']);
+const DLNA_IMAGEM_OK = new Set(['jpg', 'jpeg', 'jfif', 'png', 'gif', 'bmp']);
+const CAST_CONTENTOR_OK = new Set(['mp4', 'm4v', 'mov', 'webm', 'mkv']);
+const CAST_AUDIO_CODEC_OK = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac']);
+
+// ------------------------------------------------------------------ rede
+
+/** Endereços IPv4 das placas de rede ligadas (sem as internas). */
+function interfacesIPv4() {
+  const r = [];
+  for (const [nome, lista] of Object.entries(os.networkInterfaces())) {
+    for (const a of lista || []) {
+      if (a.family !== 'IPv4' && a.family !== 4) continue;
+      if (a.internal || /^169\.254\./.test(a.address)) continue;
+      r.push({ nome, endereco: a.address, mascara: a.netmask });
+    }
+  }
+  return r;
+}
+const ipNum = (ip) => String(ip).split('.').reduce((n, x) => ((n << 8) + (Number(x) & 255)) >>> 0, 0);
+/** O endereço deste PC que está na mesma rede que o aparelho (o aparelho tem de o alcançar). */
+function enderecoLocalPara(ipAparelho) {
+  const lista = interfacesIPv4();
+  const alvo = ipNum(ipAparelho);
+  for (const i of lista) {
+    const m = ipNum(i.mascara || '255.255.255.0');
+    if (((ipNum(i.endereco) & m) >>> 0) === ((alvo & m) >>> 0)) return i.endereco;
+  }
+  return (lista[0] && lista[0].endereco) || '127.0.0.1';
+}
+
+// ------------------------------------------------------------------ mDNS (Chromecast)
+
+function nomeDns(nome) {
+  const partes = String(nome).split('.').filter(Boolean);
+  const bufs = partes.map((p) => { const b = Buffer.from(p, 'utf8'); return Buffer.concat([Buffer.from([b.length]), b]); });
+  return Buffer.concat([...bufs, Buffer.from([0])]);
+}
+function perguntaMdns(nome, tipo = 12) {
+  const cab = Buffer.alloc(12);
+  cab.writeUInt16BE(1, 4); // 1 pergunta
+  const fim = Buffer.alloc(4);
+  fim.writeUInt16BE(tipo, 0);
+  fim.writeUInt16BE(0x8001, 2); // IN, com pedido de resposta direta (QU)
+  return Buffer.concat([cab, nomeDns(nome), fim]);
+}
+function lerNome(buf, pos) {
+  const partes = [];
+  let saltou = false, fimPos = pos, guarda = 0;
+  while (pos < buf.length && guarda++ < 128) {
+    const len = buf[pos];
+    if (len === 0) { pos++; break; }
+    if ((len & 0xc0) === 0xc0) {
+      const ptr = ((len & 0x3f) << 8) | buf[pos + 1];
+      if (!saltou) fimPos = pos + 2;
+      saltou = true;
+      pos = ptr;
+      continue;
+    }
+    partes.push(buf.toString('utf8', pos + 1, pos + 1 + len));
+    pos += 1 + len;
+  }
+  return { nome: partes.join('.'), fim: saltou ? fimPos : pos };
+}
+/** Lê uma resposta DNS e devolve os registos (PTR, SRV, TXT, A). */
+function lerRespostaDns(buf) {
+  const regs = [];
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return regs;
+  const qd = buf.readUInt16BE(4);
+  const total = buf.readUInt16BE(6) + buf.readUInt16BE(8) + buf.readUInt16BE(10);
+  let pos = 12;
+  try {
+    for (let i = 0; i < qd; i++) pos = lerNome(buf, pos).fim + 4;
+    for (let i = 0; i < total && pos < buf.length; i++) {
+      const n = lerNome(buf, pos);
+      pos = n.fim;
+      const tipo = buf.readUInt16BE(pos);
+      const len = buf.readUInt16BE(pos + 8);
+      const ini = pos + 10;
+      const r = { nome: n.nome, tipo };
+      if (tipo === 12) r.valor = lerNome(buf, ini).nome;
+      else if (tipo === 33) r.valor = { porta: buf.readUInt16BE(ini + 4), alvo: lerNome(buf, ini + 6).nome };
+      else if (tipo === 1 && len === 4) r.valor = [...buf.slice(ini, ini + 4)].join('.');
+      else if (tipo === 16) {
+        const txt = {};
+        let p = ini;
+        while (p < ini + len) {
+          const l = buf[p];
+          const s = buf.toString('utf8', p + 1, p + 1 + l);
+          const k = s.indexOf('=');
+          if (k > 0) txt[s.slice(0, k).toLowerCase()] = s.slice(k + 1);
+          p += 1 + l;
+        }
+        r.valor = txt;
+      }
+      regs.push(r);
+      pos = ini + len;
+    }
+  } catch {}
+  return regs;
+}
+/** Junta os registos mDNS em aparelhos Cast. */
+function aparelhosCastDe(regs, ipOrigem) {
+  const out = [];
+  const porNome = (n, t) => regs.find((r) => r.tipo === t && r.nome.toLowerCase() === String(n).toLowerCase());
+  for (const ptr of regs.filter((r) => r.tipo === 12 && /_googlecast\._tcp\.local$/i.test(r.nome))) {
+    const inst = ptr.valor;
+    const srv = porNome(inst, 33);
+    const txt = (porNome(inst, 16) || {}).valor || {};
+    const a = srv ? porNome(srv.valor.alvo, 1) : null;
+    const ca = Number(txt.ca || 0);
+    const modelo = txt.md || '';
+    const grupo = /group/i.test(modelo);
+    out.push({
+      id: 'cast:' + (txt.id || inst),
+      tipo: 'chromecast',
+      nome: txt.fn || inst.split('._googlecast')[0],
+      modelo,
+      ip: (a && a.valor) || ipOrigem,
+      porta: srv ? srv.valor.porta : 8009,
+      // ca: 1 = imagem; 4 = som. Grupos de colunas e o Nest Mini só têm som.
+      video: !grupo && (ca ? (ca & 1) === 1 : !/mini|home|nest audio|speaker/i.test(modelo)),
+      audio: true,
+      // Chromecast Ultra / Google TV leem também HEVC e VP9; o v2 e o 3.ª geração não.
+      hevc: /ultra|google tv|streamer/i.test(modelo),
+    });
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ SSDP (DLNA)
+
+function httpTexto(url, { metodo = 'GET', corpo = null, cabecalhos = {}, tempo = 5000 } = {}) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(url); } catch (e) { return reject(e); }
+    const req = http.request({ hostname: u.hostname, port: u.port || 80, path: u.pathname + u.search, method: metodo, headers: Object.assign(corpo ? { 'Content-Length': Buffer.byteLength(corpo) } : {}, cabecalhos) }, (res) => {
+      let b = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => { if (b.length < 2e6) b += d; });
+      res.on('end', () => resolve({ estado: res.statusCode, texto: b }));
+    });
+    req.setTimeout(tempo, () => req.destroy(new Error('Sem resposta do aparelho')));
+    req.on('error', reject);
+    if (corpo) req.write(corpo);
+    req.end();
+  });
+}
+const tag = (xml, nome) => { const m = new RegExp('<(?:[\\w-]+:)?' + nome + '\\b[^>]*>([\\s\\S]*?)</(?:[\\w-]+:)?' + nome + '>', 'i').exec(xml || ''); return m ? desescXml(m[1].trim()) : ''; };
+function desescXml(s) { return String(s).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&'); }
+function escXml(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;'); }
+
+/** Lê a descrição UPnP de um aparelho e devolve o aparelho DLNA (ou null se não tiver AVTransport). */
+function aparelhoDlnaDe(xml, local) {
+  const servicos = [];
+  const re = /<(?:\w+:)?service\b[^>]*>([\s\S]*?)<\/(?:\w+:)?service>/gi;
+  let m;
+  while ((m = re.exec(xml))) servicos.push({ tipo: tag(m[1], 'serviceType'), controlo: tag(m[1], 'controlURL') });
+  const base = tag(xml, 'URLBase') || local;
+  const abs = (c) => { try { return new URL(c, base).href; } catch { return ''; } };
+  const av = servicos.find((s) => /:service:AVTransport:/i.test(s.tipo));
+  if (!av || !av.controlo) return null;
+  const rc = servicos.find((s) => /:service:RenderingControl:/i.test(s.tipo));
+  const udn = tag(xml, 'UDN') || local;
+  const tipoAparelho = tag(xml, 'deviceType');
+  let ip = '';
+  try { ip = new URL(local).hostname; } catch {}
+  return {
+    id: 'dlna:' + udn.replace(/^uuid:/i, ''),
+    tipo: 'dlna',
+    nome: tag(xml, 'friendlyName') || 'DLNA',
+    modelo: [tag(xml, 'manufacturer'), tag(xml, 'modelName')].filter(Boolean).join(' '),
+    ip,
+    avTransport: abs(av.controlo),
+    servicoAv: av.tipo,
+    renderingControl: rc ? abs(rc.controlo) : '',
+    servicoRc: rc ? rc.tipo : '',
+    video: !/audio/i.test(tipoAparelho + ' ' + tag(xml, 'modelName')) || /tv|video/i.test(tipoAparelho),
+    audio: true,
+  };
+}
+
+// ------------------------------------------------------------------ procurar aparelhos
+
+const aparelhos = new Map(); // id -> { ...aparelho, visto }
+let procura = null;
+
+/** Procura aparelhos durante [ms] (mDNS e SSDP em todas as placas de rede). */
+function procurar(ms = 3500) {
+  if (procura) return procura;
+  procura = new Promise((resolve) => {
+    const sockets = [];
+    const locaisVistos = new Set();
+    const pedidosDesc = [];
+    const agora = Date.now();
+    const fechar = () => { for (const s of sockets) { try { s.close(); } catch {} } };
+    const aoCast = (msg, rinfo) => {
+      for (const a of aparelhosCastDe(lerRespostaDns(msg), rinfo.address)) aparelhos.set(a.id, Object.assign(a, { visto: Date.now() }));
+    };
+    const aoSsdp = (msg) => {
+      const t = msg.toString('utf8');
+      const loc = /^location:\s*(\S+)/im.exec(t);
+      if (!loc || locaisVistos.has(loc[1])) return;
+      locaisVistos.add(loc[1]);
+      pedidosDesc.push(httpTexto(loc[1], { tempo: 3000 }).then((r) => {
+        const a = r.estado === 200 ? aparelhoDlnaDe(r.texto, loc[1]) : null;
+        if (a) aparelhos.set(a.id, Object.assign(a, { visto: Date.now() }));
+      }).catch(() => {}));
+    };
+    const pergunta = perguntaMdns('_googlecast._tcp.local');
+    const ssdp = Buffer.from('M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: 2\r\nST: urn:schemas-upnp-org:service:AVTransport:1\r\nUSER-AGENT: Teldra UPnP/1.0\r\n\r\n');
+    for (const inf of interfacesIPv4()) {
+      // mDNS: pergunta com resposta direta a esta porta (os Chromecast respondem assim)
+      const m = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      sockets.push(m);
+      m.on('error', () => {});
+      m.on('message', aoCast);
+      m.bind(0, inf.endereco, () => {
+        try { m.setMulticastInterface(inf.endereco); } catch {}
+        try { m.setMulticastTTL(255); } catch {}
+        const enviar = () => { try { m.send(pergunta, 5353, '224.0.0.251'); } catch {} };
+        enviar(); setTimeout(enviar, 700); setTimeout(enviar, 1800);
+      });
+      const s = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      sockets.push(s);
+      s.on('error', () => {});
+      s.on('message', aoSsdp);
+      s.bind(0, inf.endereco, () => {
+        try { s.setMulticastInterface(inf.endereco); } catch {}
+        try { s.setMulticastTTL(4); } catch {}
+        const enviar = () => { try { s.send(ssdp, 1900, '239.255.255.250'); } catch {} };
+        enviar(); setTimeout(enviar, 900);
+      });
+    }
+    // Também ouvir na porta 5353 (há aparelhos que respondem sempre por multicast)
+    const m5353 = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    sockets.push(m5353);
+    m5353.on('error', () => {});
+    m5353.on('message', aoCast);
+    try {
+      m5353.bind(5353, () => { for (const inf of interfacesIPv4()) { try { m5353.addMembership('224.0.0.251', inf.endereco); } catch {} } });
+    } catch {}
+    setTimeout(async () => {
+      fechar();
+      await Promise.all(pedidosDesc);
+      // Esquecer os que não respondem há 10 min (exceto o que está a transmitir)
+      for (const [id, a] of aparelhos) if (a.visto < agora - 600000 && !(sessao && sessao.aparelho.id === id)) aparelhos.delete(id);
+      procura = null;
+      resolve(listaAparelhos());
+    }, ms);
+  });
+  return procura;
+}
+function listaAparelhos() {
+  return [...aparelhos.values()]
+    .map(({ id, tipo, nome, modelo, video, audio }) => ({ id, tipo, nome, modelo, video, audio }))
+    .sort((a, b) => a.nome.localeCompare(b.nome, 'pt'));
+}
+
+// ------------------------------------------------------------------ Google Cast (castv2)
+
+// CastMessage (protobuf), à mão: 1 versão, 2 origem, 3 destino, 4 namespace, 5 tipo (0 = texto), 6 texto.
+function varint(n) { const b = []; while (n > 127) { b.push((n & 127) | 128); n >>>= 7; } b.push(n); return Buffer.from(b); }
+function campoTexto(n, s) { const v = Buffer.from(String(s), 'utf8'); return Buffer.concat([Buffer.from([(n << 3) | 2]), varint(v.length), v]); }
+function codificarMensagem(origem, destino, ns, dados) {
+  const corpo = Buffer.concat([Buffer.from([0x08, 0x00]), campoTexto(2, origem), campoTexto(3, destino), campoTexto(4, ns), Buffer.from([0x28, 0x00]), campoTexto(6, JSON.stringify(dados))]);
+  const cab = Buffer.alloc(4);
+  cab.writeUInt32BE(corpo.length);
+  return Buffer.concat([cab, corpo]);
+}
+function descodificarMensagem(buf) {
+  const r = {};
+  let p = 0;
+  const lerVarint = () => { let n = 0, s = 0, b; do { b = buf[p++]; n += (b & 127) * 2 ** s; s += 7; } while (b & 128 && p < buf.length); return n; };
+  while (p < buf.length) {
+    const ch = lerVarint();
+    const campo = ch >>> 3, tipo = ch & 7;
+    if (tipo === 0) { const v = lerVarint(); if (campo === 5) r.tipo = v; }
+    else if (tipo === 2) {
+      const len = lerVarint();
+      const v = buf.slice(p, p + len); p += len;
+      if (campo === 2) r.origem = v.toString('utf8');
+      else if (campo === 3) r.destino = v.toString('utf8');
+      else if (campo === 4) r.ns = v.toString('utf8');
+      else if (campo === 6) r.texto = v.toString('utf8');
+    } else break;
+  }
+  try { r.dados = JSON.parse(r.texto || 'null'); } catch { r.dados = null; }
+  return r;
+}
+
+const NS = {
+  ligacao: 'urn:x-cast:com.google.cast.tp.connection',
+  batimento: 'urn:x-cast:com.google.cast.tp.heartbeat',
+  recetor: 'urn:x-cast:com.google.cast.receiver',
+  media: 'urn:x-cast:com.google.cast.media',
+};
+const APP_MEDIA = 'CC1AD845'; // Default Media Receiver
+
+// ---- Estilo das legendas na TV: as escolhas do menu CC do painel (tamanho, cor, fundo, posição) ----
+/** Cor CSS (#rgb, #rrggbb, rgba(), transparent) → #RRGGBBAA do Cast. */
+function corCast(c, omissao) {
+  c = String(c || '').trim().toLowerCase();
+  if (c === 'transparent') return '#00000000';
+  let m = /^#([0-9a-f]{3})$/.exec(c);
+  if (m) return ('#' + m[1].split('').map((x) => x + x).join('') + 'ff').toUpperCase();
+  m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/.exec(c);
+  if (m) return ('#' + m[1] + (m[2] || 'ff')).toUpperCase();
+  m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(c);
+  if (m) {
+    const h = (n) => Math.max(0, Math.min(255, Math.round(Number(n)))).toString(16).padStart(2, '0');
+    const a = m[4] == null ? 1 : Math.max(0, Math.min(1, Number(m[4])));
+    return ('#' + h(m[1]) + h(m[2]) + h(m[3]) + h(a * 255)).toUpperCase();
+  }
+  return omissao;
+}
+/** tamanho = rem do painel (Médio 2,75). Na TV o «Médio» fica em 0,8 (o 1,1 de antes era grande demais). */
+function estiloCast(e) {
+  e = e || {};
+  const rem = Number(e.tamanho) || 2.75;
+  const fundo = corCast(e.fundo, '#000000C7');
+  return {
+    fontScale: Math.round(Math.max(0.4, Math.min(2, (rem / 2.75) * 0.8)) * 100) / 100,
+    foregroundColor: corCast(e.cor, '#FFFFFFFF'),
+    backgroundColor: fundo,
+    edgeType: fundo.endsWith('00') ? 'OUTLINE' : 'NONE',
+    edgeColor: '#000000FF',
+    windowType: 'NONE',
+  };
+}
+/** Posições com faixa própria: as do ↑/↓ do painel (88 ± 5) e os extremos. Uma escrita à mão usa a mais próxima. */
+const POSICOES_LEGENDA = [12, 13, 18, 23, 28, 33, 38, 43, 48, 53, 58, 63, 68, 73, 78, 83, 88, 93, 94];
+function faixaDaPosicao(lista, linha) {
+  const n = Number(linha); const alvo = isFinite(n) && n > 0 ? n : 88;
+  let melhor = 0;
+  lista.forEach((p, i) => { if (Math.abs(p - alvo) < Math.abs(lista[melhor] - alvo)) melhor = i; });
+  return melhor + 1;
+}
+/** Posição (12 = topo … 94 = fundo, como no painel): «line:NN%» em cada deixa do WebVTT. */
+function vttComPosicao(vtt, linha) {
+  const n = Math.round(Number(linha));
+  if (!isFinite(n) || n === 88 || n < 0 || n > 100) return vtt; // 88 = omissão: fica como o recetor quiser
+  return String(vtt).replace(/^([^\n]*-->\s*[\d:.,]+)[^\n]*$/gm, (_, t) => t + ' line:' + n + '%,end position:50% align:center');
+}
+
+class SessaoCast {
+  constructor(aparelho) {
+    this.aparelho = aparelho;
+    this.origem = 'sender-teldra-' + crypto.randomBytes(3).toString('hex');
+    this.pedido = 1;
+    this.espera = new Map();
+    this.st = { estado: 'a-ligar', tempo: 0, duracao: 0, volume: 1, mudo: false, atualizado: Date.now() };
+    this.aoTerminar = null;
+    this.aoFechar = null;
+  }
+  ligar() {
+    return new Promise((resolve, reject) => {
+      const s = tls.connect({ host: this.aparelho.ip, port: this.aparelho.porta || 8009, rejectUnauthorized: false, timeout: 8000 }, () => {
+        s.setTimeout(0);
+        this.enviar('receiver-0', NS.ligacao, { type: 'CONNECT' });
+        this.batida = setInterval(() => this.enviar('receiver-0', NS.batimento, { type: 'PING' }), 5000);
+        resolve();
+      });
+      this.s = s;
+      let resto = Buffer.alloc(0);
+      s.on('data', (d) => {
+        resto = Buffer.concat([resto, d]);
+        while (resto.length >= 4) {
+          const len = resto.readUInt32BE(0);
+          if (resto.length < 4 + len) break;
+          const m = descodificarMensagem(resto.slice(4, 4 + len));
+          resto = resto.slice(4 + len);
+          this.receber(m);
+        }
+      });
+      s.on('timeout', () => { s.destroy(new Error('O aparelho não responde')); });
+      s.on('error', (e) => { reject(e); this.fechou(e); });
+      s.on('close', () => this.fechou());
+    });
+  }
+  enviar(destino, ns, dados) { try { this.s.write(codificarMensagem(this.origem, destino, ns, dados)); } catch {} }
+  pedir(destino, ns, dados, tempo = 15000) {
+    const requestId = this.pedido++;
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => { this.espera.delete(requestId); reject(new Error('O aparelho não respondeu a tempo')); }, tempo);
+      this.espera.set(requestId, { resolve: (v) => { clearTimeout(t); resolve(v); }, reject: (e) => { clearTimeout(t); reject(e); } });
+      this.enviar(destino, ns, Object.assign({ requestId }, dados));
+    });
+  }
+  receber(m) {
+    const d = m.dados || {};
+    if (m.ns === NS.batimento && d.type === 'PING') return this.enviar(m.origem, NS.batimento, { type: 'PONG' });
+    if (m.ns === NS.ligacao && d.type === 'CLOSE' && m.origem === this.transporte) return this.fechou(new Error('O aparelho fechou a transmissão'));
+    if (d.type === 'RECEIVER_STATUS' && d.status) {
+      const v = d.status.volume;
+      if (v) { this.st.volume = Number(v.level); this.st.mudo = !!v.muted; }
+      if (this.sessaoId && !(d.status.applications || []).some((a) => a.sessionId === this.sessaoId)) {
+        // Outra app (ou outro telemóvel) tomou conta do aparelho
+        this.fechou(new Error('Outro aparelho começou a transmitir para ' + this.aparelho.nome));
+      }
+    }
+    if (d.type === 'MEDIA_STATUS' && Array.isArray(d.status) && d.status[0]) this.estadoMedia(d.status[0]);
+    if (d.type === 'MEDIA_STATUS' && Array.isArray(d.status) && !d.status[0] && this.carregado) this.st.estado = 'parado';
+    const w = d.requestId && this.espera.get(d.requestId);
+    if (w) {
+      this.espera.delete(d.requestId);
+      if (/FAILED|ERROR|INVALID/.test(String(d.type))) w.reject(new Error(textoErroCast(d)));
+      else w.resolve(d);
+    }
+  }
+  estadoMedia(s) {
+    if (s.mediaSessionId) this.mediaId = s.mediaSessionId;
+    if (s.media && s.media.duration) this.st.duracao = Number(s.media.duration) || this.st.duracao;
+    if (typeof s.currentTime === 'number') { this.st.tempo = s.currentTime; this.st.atualizado = Date.now(); }
+    const mapa = { PLAYING: 'a-tocar', PAUSED: 'pausa', BUFFERING: 'a-carregar', IDLE: 'parado' };
+    const e = mapa[s.playerState] || this.st.estado;
+    if (s.playerState === 'IDLE' && s.idleReason === 'FINISHED' && this.carregado) {
+      this.carregado = false;
+      this.st.estado = 'terminado';
+      if (this.aoTerminar) this.aoTerminar();
+      return;
+    }
+    if (s.playerState === 'IDLE' && s.idleReason === 'ERROR') this.st.erro = 'O aparelho não conseguiu ler este ficheiro.';
+    this.st.estado = e;
+  }
+  async iniciarApp() {
+    if (this.transporte) return;
+    const r = await this.pedir('receiver-0', NS.recetor, { type: 'LAUNCH', appId: APP_MEDIA }, 25000);
+    const app = (r.status && r.status.applications || []).find((a) => a.appId === APP_MEDIA);
+    if (!app) throw new Error('O aparelho não abriu o recetor de multimédia.');
+    this.transporte = app.transportId;
+    this.sessaoId = app.sessionId;
+    this.enviar(this.transporte, NS.ligacao, { type: 'CONNECT' });
+  }
+  async carregar(m) {
+    await this.iniciarApp();
+    const tipoMeta = m.tipo === 'audio' ? 3 : (m.tipo === 'imagem' ? 4 : 1);
+    const media = {
+      contentId: m.url,
+      contentType: m.mime,
+      streamType: 'BUFFERED',
+      metadata: { metadataType: tipoMeta, title: m.titulo || '' },
+    };
+    if (m.artista) media.metadata.artist = m.artista;
+    if (m.album) media.metadata.albumName = m.album;
+    if (m.capa) media.metadata.images = [{ url: m.capa }];
+    if (m.duracao) media.duration = m.duracao;
+    let ativas = [];
+    if (m.legenda) {
+      // Uma faixa por posição (mesmas legendas, «line:» diferente): mudar a posição no painel só troca a faixa
+      // ativa (EDIT_TRACKS_INFO), sem recarregar o vídeo. O recetor só descarrega a faixa que se ativa.
+      const pos = m.legendasPosicao && m.legendasPosicao.length ? m.legendasPosicao : [{ linha: 88, url: m.legenda }];
+      media.tracks = pos.map((x, i) => ({ trackId: i + 1, type: 'TEXT', trackContentId: x.url, trackContentType: 'text/vtt', subtype: 'SUBTITLES', name: (m.legendaNome || 'Legendas') + (pos.length > 1 ? ' (' + x.linha + '%)' : ''), language: 'pt' }));
+      media.textTrackStyle = estiloCast(m.estilo);
+      this.posicoesLegenda = pos.map((x) => x.linha);
+      ativas = [faixaDaPosicao(this.posicoesLegenda, m.estilo && m.estilo.linha)];
+    } else this.posicoesLegenda = [];
+    this.carregado = false;
+    this.st = Object.assign(this.st, { estado: 'a-carregar', tempo: 0, duracao: m.duracao || 0, erro: '' });
+    const r = await this.pedir(this.transporte, NS.media, { type: 'LOAD', media, autoplay: true, currentTime: m.inicio || 0, activeTrackIds: ativas }, 40000);
+    if (r && Array.isArray(r.status) && r.status[0]) this.estadoMedia(r.status[0]);
+    this.carregado = true;
+  }
+  comandoMedia(type, extra = {}) {
+    if (!this.mediaId) return Promise.resolve();
+    return this.pedir(this.transporte, NS.media, Object.assign({ type, mediaSessionId: this.mediaId }, extra)).then((r) => { if (r && Array.isArray(r.status) && r.status[0]) this.estadoMedia(r.status[0]); });
+  }
+  /** Tamanho e cores das legendas na hora, sem recarregar (EDIT_TRACKS_INFO do Default Media Receiver). */
+  estiloLegendas(estilo) {
+    const extra = { textTrackStyle: estiloCast(estilo) };
+    if (this.posicoesLegenda && this.posicoesLegenda.length) extra.activeTrackIds = [faixaDaPosicao(this.posicoesLegenda, estilo && estilo.linha)];
+    return this.comandoMedia('EDIT_TRACKS_INFO', extra);
+  }
+  tocar() { return this.comandoMedia('PLAY'); }
+  pausar() { return this.comandoMedia('PAUSE'); }
+  saltar(t) { return this.comandoMedia('SEEK', { currentTime: Math.max(0, t) }); }
+  volume(v) { this.st.volume = v; return this.pedir('receiver-0', NS.recetor, { type: 'SET_VOLUME', volume: { level: Math.max(0, Math.min(1, v)) } }).catch(() => {}); }
+  mudo(sim) { this.st.mudo = !!sim; return this.pedir('receiver-0', NS.recetor, { type: 'SET_VOLUME', volume: { muted: !!sim } }).catch(() => {}); }
+  async atualizar() { if (this.transporte) await this.pedir(this.transporte, NS.media, { type: 'GET_STATUS' }, 5000).then((r) => { if (r && Array.isArray(r.status) && r.status[0]) this.estadoMedia(r.status[0]); }).catch(() => {}); }
+  estado() {
+    const st = Object.assign({}, this.st);
+    if (st.estado === 'a-tocar') st.tempo += (Date.now() - st.atualizado) / 1000;
+    if (st.duracao) st.tempo = Math.min(st.tempo, st.duracao);
+    return st;
+  }
+  async parar() {
+    this.fechando = true;
+    if (this.sessaoId) await this.pedir('receiver-0', NS.recetor, { type: 'STOP', sessionId: this.sessaoId }, 5000).catch(() => {});
+    this.fechar();
+  }
+  fechar() {
+    this.fechando = true;
+    clearInterval(this.batida);
+    try { this.s && this.s.destroy(); } catch {}
+  }
+  fechou(erro) {
+    if (this.fechado) return;
+    this.fechado = true;
+    clearInterval(this.batida);
+    try { this.s && this.s.destroy(); } catch {}
+    for (const w of this.espera.values()) w.reject(erro || new Error('Ligação ao aparelho perdida'));
+    this.espera.clear();
+    if (!this.fechando && this.aoFechar) this.aoFechar(erro || new Error('A ligação a ' + this.aparelho.nome + ' foi perdida.'));
+  }
+}
+function textoErroCast(d) {
+  if (d.type === 'LOAD_FAILED') return 'O aparelho não conseguiu abrir o ficheiro.';
+  if (d.type === 'LAUNCH_ERROR') return 'O aparelho recusou abrir o recetor de multimédia.';
+  return 'O aparelho respondeu com um erro (' + d.type + (d.reason ? ', ' + d.reason : '') + ').';
+}
+
+// ------------------------------------------------------------------ DLNA (UPnP AVTransport)
+
+function tempoUpnp(seg) {
+  const s = Math.max(0, Math.floor(seg || 0));
+  return String(Math.floor(s / 3600)).padStart(2, '0') + ':' + String(Math.floor(s / 60) % 60).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+}
+function lerTempoUpnp(t) {
+  const m = /^(\d+):(\d{1,2}):(\d{1,2})(?:\.\d+)?/.exec(String(t || ''));
+  return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : 0;
+}
+function didl(m) {
+  const classe = m.tipo === 'audio' ? 'object.item.audioItem.musicTrack' : (m.tipo === 'imagem' ? 'object.item.imageItem.photo' : 'object.item.videoItem');
+  const op = m.vivo ? 'DLNA.ORG_OP=00;DLNA.ORG_CI=1' : 'DLNA.ORG_OP=01;DLNA.ORG_CI=0';
+  const flags = m.tipo === 'imagem' ? '00900000000000000000000000000000' : '01700000000000000000000000000000';
+  const pn = m.mime === 'image/jpeg' ? 'DLNA.ORG_PN=JPEG_LRG;' : '';
+  const dur = m.duracao ? ' duration="' + tempoUpnp(m.duracao) + '.000"' : '';
+  return '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/" xmlns:sec="http://www.sec.co.kr/">'
+    + '<item id="teldra" parentID="0" restricted="1">'
+    + '<dc:title>' + escXml(m.titulo || 'Teldra') + '</dc:title>'
+    + (m.artista ? '<upnp:artist>' + escXml(m.artista) + '</upnp:artist>' : '')
+    + (m.album ? '<upnp:album>' + escXml(m.album) + '</upnp:album>' : '')
+    + (m.capa ? '<upnp:albumArtURI>' + escXml(m.capa) + '</upnp:albumArtURI>' : '')
+    + '<upnp:class>' + classe + '</upnp:class>'
+    + '<res protocolInfo="http-get:*:' + m.mime + ':' + pn + op + ';DLNA.ORG_FLAGS=' + flags + '"' + dur + '>' + escXml(m.url) + '</res>'
+    + (m.legendaSrt ? '<sec:CaptionInfoEx sec:type="srt">' + escXml(m.legendaSrt) + '</sec:CaptionInfoEx><res protocolInfo="http-get:*:text/srt:*">' + escXml(m.legendaSrt) + '</res>' : '')
+    + '</item></DIDL-Lite>';
+}
+
+class SessaoDlna {
+  constructor(aparelho) {
+    this.aparelho = aparelho;
+    this.st = { estado: 'a-ligar', tempo: 0, duracao: 0, volume: 1, mudo: false, atualizado: Date.now() };
+    this.aoTerminar = null;
+    this.aoFechar = null;
+  }
+  async soap(servico, url, acao, args) {
+    const corpo = '<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+      + '<u:' + acao + ' xmlns:u="' + servico + '">'
+      + Object.entries(args).map(([k, v]) => '<' + k + '>' + escXml(v) + '</' + k + '>').join('')
+      + '</u:' + acao + '></s:Body></s:Envelope>';
+    const r = await httpTexto(url, { metodo: 'POST', corpo, tempo: 10000, cabecalhos: { 'Content-Type': 'text/xml; charset="utf-8"', SOAPACTION: '"' + servico + '#' + acao + '"' } });
+    if (r.estado >= 400) {
+      const desc = tag(r.texto, 'errorDescription') || tag(r.texto, 'faultstring') || ('HTTP ' + r.estado);
+      throw new Error('O aparelho recusou (' + acao + '): ' + desc);
+    }
+    return r.texto;
+  }
+  av(acao, args = {}) { return this.soap(this.aparelho.servicoAv || 'urn:schemas-upnp-org:service:AVTransport:1', this.aparelho.avTransport, acao, Object.assign({ InstanceID: 0 }, args)); }
+  rc(acao, args = {}) {
+    if (!this.aparelho.renderingControl) return Promise.resolve('');
+    return this.soap(this.aparelho.servicoRc || 'urn:schemas-upnp-org:service:RenderingControl:1', this.aparelho.renderingControl, acao, Object.assign({ InstanceID: 0, Channel: 'Master' }, args));
+  }
+  async ligar() {
+    try { const x = await this.rc('GetVolume'); const v = Number(tag(x, 'CurrentVolume')); if (!isNaN(v) && x) this.st.volume = v / 100; } catch {}
+  }
+  async carregar(m) {
+    this.carregado = false;
+    this.jaTocou = false;
+    this.m = m;
+    await this.av('Stop').catch(() => {});
+    await this.av('SetAVTransportURI', { CurrentURI: m.url, CurrentURIMetaData: didl(m) });
+    try { await this.av('Play', { Speed: 1 }); } catch (e) { if (m.tipo !== 'imagem') throw e; }
+    this.st = Object.assign(this.st, { estado: m.tipo === 'imagem' ? 'a-tocar' : 'a-carregar', tempo: 0, duracao: m.duracao || 0, erro: '', atualizado: Date.now() });
+    this.carregado = true;
+    if (m.inicio > 1 && !m.vivo && m.tipo !== 'imagem') setTimeout(() => this.saltar(m.inicio).catch(() => {}), 1500);
+  }
+  tocar() { return this.av('Play', { Speed: 1 }).then(() => { this.st.estado = 'a-tocar'; }); }
+  pausar() { return this.av('Pause').then(() => { this.st.estado = 'pausa'; }); }
+  saltar(t) { return this.av('Seek', { Unit: 'REL_TIME', Target: tempoUpnp(t) }); }
+  volume(v) { this.st.volume = v; return this.rc('SetVolume', { DesiredVolume: Math.round(Math.max(0, Math.min(1, v)) * 100) }).catch(() => {}); }
+  mudo(sim) { this.st.mudo = !!sim; return this.rc('SetMute', { DesiredMute: sim ? 1 : 0 }).catch(() => {}); }
+  async atualizar() {
+    if (!this.carregado || !this.m || this.m.tipo === 'imagem') return;
+    try {
+      const t = await this.av('GetTransportInfo');
+      const e = tag(t, 'CurrentTransportState');
+      const p = await this.av('GetPositionInfo');
+      const tempo = lerTempoUpnp(tag(p, 'RelTime'));
+      const dur = lerTempoUpnp(tag(p, 'TrackDuration'));
+      if (dur) this.st.duracao = dur;
+      this.st.tempo = tempo;
+      this.st.atualizado = Date.now();
+      if (e === 'PLAYING') { this.st.estado = 'a-tocar'; this.jaTocou = true; }
+      else if (e === 'PAUSED_PLAYBACK') this.st.estado = 'pausa';
+      else if (e === 'TRANSITIONING') this.st.estado = 'a-carregar';
+      else if ((e === 'STOPPED' || e === 'NO_MEDIA_PRESENT') && this.jaTocou) {
+        // Parou sozinho depois de tocar: chegou ao fim (as TVs não distinguem fim de Stop no comando da TV)
+        this.carregado = false;
+        this.st.estado = 'terminado';
+        if (this.aoTerminar) this.aoTerminar();
+      }
+    } catch (e) {
+      this.falhas = (this.falhas || 0) + 1;
+      if (this.falhas >= 5 && this.aoFechar) this.aoFechar(new Error(this.aparelho.nome + ' deixou de responder.'));
+      return;
+    }
+    this.falhas = 0;
+  }
+  estado() {
+    const st = Object.assign({}, this.st);
+    if (st.estado === 'a-tocar') st.tempo += (Date.now() - st.atualizado) / 1000;
+    if (st.duracao) st.tempo = Math.min(st.tempo, st.duracao);
+    return st;
+  }
+  async parar() { await this.av('Stop').catch(() => {}); }
+  fechar() {}
+}
+
+// ------------------------------------------------------------------ servidor na rede local
+
+const bilhetes = new Map(); // token -> { modo, origem, mime, ... }
+let servidorLan = null;
+let portaLan = 0;
+
+function cabecalhosComuns(mime, extra = {}) {
+  return Object.assign({
+    'Content-Type': mime,
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Range, Content-Type',
+    'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
+    'Cache-Control': 'no-store',
+  }, extra);
+}
+function cabecalhosDlna(b) {
+  const imagem = /^image\//.test(b.mime);
+  const op = b.modo === 'direto' ? 'DLNA.ORG_OP=01;DLNA.ORG_CI=0' : 'DLNA.ORG_OP=00;DLNA.ORG_CI=1';
+  const flags = imagem ? '00900000000000000000000000000000' : '01700000000000000000000000000000';
+  const h = { 'transferMode.dlna.org': imagem ? 'Interactive' : 'Streaming', 'contentFeatures.dlna.org': op + ';DLNA.ORG_FLAGS=' + flags };
+  if (b.legendaSrt) h['CaptionInfo.sec'] = b.legendaSrt;
+  return h;
+}
+
+async function iniciarServidorLan() {
+  if (servidorLan) return portaLan;
+  servidorLan = http.createServer((req, res) => tratarPedidoLan(req, res).catch((e) => {
+    try { if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain' }); res.end(String(e.message || e)); } catch {}
+  }));
+  servidorLan.keepAliveTimeout = 30000;
+  // 8390 de preferência (fácil de reconhecer na Firewall); se estiver ocupada, outra qualquer
+  for (const porta of [8390, 0]) {
+    try {
+      await new Promise((resolve, reject) => {
+        const erro = (e) => { servidorLan.off('listening', ok); reject(e); };
+        const ok = () => { servidorLan.off('error', erro); resolve(); };
+        servidorLan.once('error', erro);
+        servidorLan.once('listening', ok);
+        servidorLan.listen(porta, '0.0.0.0');
+      });
+      portaLan = servidorLan.address().port;
+      log(`[Transmitir] Servidor para a TV na porta ${portaLan} (só os ficheiros em transmissão).`);
+      return portaLan;
+    } catch (e) {
+      if (porta === 0) { servidorLan = null; throw e; }
+    }
+  }
+  return portaLan;
+}
+
+function novoBilhete(dados) {
+  const t = crypto.randomBytes(16).toString('hex');
+  bilhetes.set(t, Object.assign({ criado: Date.now() }, dados));
+  return t;
+}
+function limparBilhetes() {
+  for (const b of bilhetes.values()) if (b.processo) { try { b.processo.kill('SIGKILL'); } catch {} }
+  bilhetes.clear();
+}
+
+async function tratarPedidoLan(req, res) {
+  // /c/<id>: o tampão de leitura antecipada, só para este PC (a TV recebe-o pelo bilhete; o ffmpeg lê-o direto)
+  const mc = /^\/c\/([0-9a-f]{20})(?:\/|$)/.exec(req.url || '');
+  if (mc) {
+    const ra = String(req.socket.remoteAddress || '');
+    if (!tampaoAtivo || tampaoAtivo.id !== mc[1] || !/^(::ffff:)?127\.|^::1$/.test(ra)) { res.writeHead(404); return res.end(); }
+    return tampaoAtivo.tampao.servir(req, res, { 'Content-Type': 'application/octet-stream' });
+  }
+  const m = /^\/t\/([0-9a-f]{32})(?:\/|$)/.exec(req.url || '');
+  const b = m && bilhetes.get(m[1]);
+  if (req.method === 'OPTIONS') { res.writeHead(204, cabecalhosComuns('text/plain')); return res.end(); }
+  if (!b || (req.method !== 'GET' && req.method !== 'HEAD')) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Não existe.'); }
+  const dlna = b.dlna ? cabecalhosDlna(b) : {};
+  if (b.modo === 'texto') {
+    const dados = Buffer.from(b.texto || '', 'utf8');
+    res.writeHead(200, cabecalhosComuns(b.mime, Object.assign({ 'Content-Length': dados.length }, dlna)));
+    return res.end(req.method === 'HEAD' ? undefined : dados);
+  }
+  if (b.modo === 'dados') {
+    res.writeHead(200, cabecalhosComuns(b.mime, Object.assign({ 'Content-Length': b.dados.length }, dlna)));
+    return res.end(req.method === 'HEAD' ? undefined : b.dados);
+  }
+  if (b.modo === 'direto') return encaminhar(b, req, res, dlna);
+  if (b.modo === 'imagem') {
+    if (!b.dados) b.dados = await converterImagem(b.origem);
+    res.writeHead(200, cabecalhosComuns('image/jpeg', Object.assign({ 'Content-Length': b.dados.length }, dlna)));
+    return res.end(req.method === 'HEAD' ? undefined : b.dados);
+  }
+  // Conversão em tempo real (vídeo ou som): sem tamanho nem saltos; para saltar, carrega-se de novo com outro início.
+  // O aparelho pode abrir o endereço mais de uma vez (o Chromecast espreita primeiro): o pedido novo fica com o
+  // ffmpeg e o anterior é fechado. Nunca escrever depois do fim (fazia cair o Teldra: ERR_STREAM_WRITE_AFTER_END).
+  res.on('error', () => {});
+  res.writeHead(200, cabecalhosComuns(b.mime, Object.assign({ 'Accept-Ranges': 'none' }, dlna)));
+  if (req.method === 'HEAD') return res.end();
+  if (b.processo) { try { b.processo.kill('SIGKILL'); } catch {} }
+  if (b.resposta && b.resposta !== res) { try { b.resposta.destroy(); } catch {} }
+  b.resposta = res;
+  const cp = await arrancarConversao(b);
+  if (!cp || res.destroyed) { if (cp) { try { cp.kill('SIGKILL'); } catch {} } return res.end(); }
+  b.processo = cp;
+  const fim = () => { try { cp.kill('SIGKILL'); } catch {} if (b.processo === cp) b.processo = null; };
+  res.on('close', fim);
+  cp.stdout.on('error', () => {});
+  cp.stdout.pipe(res); // o pipe termina a resposta quando o ffmpeg acaba
+}
+
+/** Passa o ficheiro tal como está, com Range (o aparelho salta à vontade). */
+function encaminhar(b, req, res, dlna) {
+  const u = new URL(b.origem);
+  res.on('error', () => {});
+  const cab = { 'X-Teldra-Rotulo': 'tv' };
+  if (req.headers.range) cab.Range = req.headers.range;
+  const pr = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, method: req.method, headers: cab }, (r) => {
+    const h = cabecalhosComuns(b.mime, Object.assign({ 'Accept-Ranges': 'bytes' }, dlna));
+    for (const k of ['content-length', 'content-range', 'last-modified']) if (r.headers[k]) h[k.replace(/(^|-)(\w)/g, (_, a, c) => a + c.toUpperCase())] = r.headers[k];
+    res.writeHead(r.statusCode, h);
+    r.pipe(res);
+  });
+  pr.on('error', () => { try { if (!res.headersSent) res.writeHead(502); res.end(); } catch {} });
+  res.on('close', () => pr.destroy());
+  pr.end();
+}
+
+function correrAteSaida(args) {
+  return new Promise((resolve, reject) => {
+    const cp = spawn(encontrarFerramentaMedia('ffmpeg'), args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const partes = [];
+    let erro = '';
+    cp.stdout.on('data', (d) => partes.push(d));
+    cp.stderr.on('data', (d) => { erro = (erro + d).slice(-600); });
+    cp.on('error', reject);
+    cp.on('exit', (c) => (c === 0 && partes.length ? resolve(Buffer.concat(partes)) : reject(new Error('ffmpeg: ' + erro.trim().split('\n').pop()))));
+  });
+}
+function converterImagem(origem) {
+  return correrAteSaida(['-v', 'error', '-nostdin', '-headers', 'X-Teldra-Rotulo: tv\r\n', '-i', origem, '-frames:v', '1',
+    '-vf', "scale='min(1920,iw)':'min(1080,ih)':force_original_aspect_ratio=decrease", '-q:v', '3', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1']);
+}
+
+/** Codificadores H.264 para converter em tempo real (os de placa gráfica primeiro). */
+const codificadoresFalhados = new Set(); // placa gráfica que falhou uma vez: não se volta a tentar até reiniciar
+function codificadoresDiretos() {
+  return conversao.codificadores().filter((c) => c !== 'h264_vaapi' && c !== 'h264_videotoolbox' && !codificadoresFalhados.has(c));
+}
+
+/**
+ * Arranca o ffmpeg para um bilhete de conversão. Se o codificador da placa gráfica falhar logo
+ * (sem dar nada), tenta o seguinte e, no fim, o processador (libx264).
+ */
+async function arrancarConversao(b) {
+  const ffmpeg = encontrarFerramentaMedia('ffmpeg');
+  if (!ffmpeg) return null;
+  const entrada = ['-v', 'error', '-nostdin'];
+  if (b.inicio > 0.5) entrada.push('-ss', Number(b.inicio).toFixed(2));
+  entrada.push('-headers', 'X-Teldra-Rotulo: tv\r\n', '-i', b.origem);
+  if (b.modo === 'audio') {
+    return spawn(ffmpeg, [...entrada, '-vn', '-map', '0:a:0', '-c:a', 'libmp3lame', '-b:a', '256k', '-ac', '2', '-f', 'mp3', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  }
+  const som = b.copiarSom ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k', '-ac', '2'];
+  const mapa = ['-map', '0:v:0', '-map', '0:a:' + (Number(b.faixaAudio) || 0) + '?', '-sn', '-dn', '-map_metadata', '-1'];
+  const saida = ['-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1'];
+  if (b.copiarImagem) return spawn(ffmpeg, [...entrada, ...mapa, '-c:v', 'copy', ...som, ...saida], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const escala = ['-vf', "scale='min(1920,iw)':'min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"];
+  const lista = codificadoresDiretos();
+  for (let i = 0; i < lista.length; i++) {
+    const cod = lista[i];
+    const args = [...entrada, ...mapa, ...escala, ...conversao.argsVideo(cod), '-g', '60', ...(cod === 'libx264' ? ['-tune', 'zerolatency'] : []), ...som, ...saida];
+    const cp = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    cp.stderr.resume();
+    if (cod === 'libx264' || i === lista.length - 1) return cp;
+    // Espera pelos primeiros dados (funciona) ou pela saída (este codificador não serve aqui)
+    const funciona = await new Promise((resolve) => {
+      const t = setTimeout(() => resolve(true), 20000);
+      // «readable» também chega no fim do fluxo (sem dados): só conta se houver mesmo dados
+      const aoLer = () => { if (cp.stdout.readableLength > 0) { cp.stdout.off('readable', aoLer); clearTimeout(t); resolve(true); } };
+      cp.stdout.on('readable', aoLer);
+      cp.once('exit', () => { cp.stdout.off('readable', aoLer); clearTimeout(t); resolve(false); });
+    });
+    if (funciona && cp.exitCode === null) return cp;
+    codificadoresFalhados.add(cod);
+    log(`[Transmitir] O codificador ${cod} não funcionou; a tentar o seguinte.`);
+  }
+  return null;
+}
+
+// ------------------------------------------------------------------ legendas
+
+function vttParaSrt(vtt) {
+  const blocos = String(vtt || '').replace(/\r/g, '').split(/\n\n+/).filter((b) => /-->/.test(b));
+  return blocos.map((b, i) => {
+    const linhas = b.split('\n');
+    const k = linhas.findIndex((l) => /-->/.test(l));
+    const tempo = linhas[k].replace(/(\d+:)?(\d{2}):(\d{2})\.(\d{3})/g, (_, h, m, s, ms) => (h ? h.padStart(3, '0') : '00:') + m + ':' + s + ',' + ms).replace(/ (align|line|position|size|vertical):\S+/g, '');
+    return (i + 1) + '\n' + tempo + '\n' + linhas.slice(k + 1).join('\n').replace(/<[^>]+>/g, '');
+  }).join('\n\n') + '\n';
+}
+function deslocar(vtt, seg) {
+  if (!seg) return vtt;
+  const fmt = (t) => { t = Math.max(0, t); const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60; return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + s.toFixed(3).padStart(6, '0'); };
+  return String(vtt).replace(/(?:(\d+):)?(\d{2}):(\d{2}\.\d{3})/g, (_, h, m, s) => fmt(Number(h || 0) * 3600 + Number(m) * 60 + Number(s) + seg));
+}
+
+// ------------------------------------------------------------------ a transmissão
+
+let sessao = null;  // { aparelho, cliente, item, ... }
+let vigia = null;
+
+// ---- Tampão e pausa automática: pausa a TV antes de engasgar e retoma com ~60 s guardados ----
+let tampaoAtivo = null; // { origem, id, tampao }
+let vigiaCarga = null;
+const ALVO_CARGA_SEG = 60;
+const ENGASGO_MS = 3000;
+async function prepararTampao(s, duracao) {
+  if (s.tipo !== 'video' && s.tipo !== 'audio') return null;
+  if (tampaoAtivo && tampaoAtivo.origem === s.fonte.origem) return tampaoAtivo;
+  fecharTampao();
+  try {
+    const tp = await new Tampao({ origem: s.fonte.origem, pasta: path.join(os.tmpdir(), 'teldra-tv'), log }).iniciar();
+    tampaoAtivo = { origem: s.fonte.origem, id: crypto.randomBytes(10).toString('hex'), tampao: tp };
+  } catch (e) { log(`[Transmitir] Sem leitura antecipada: ${e.message}`); return null; }
+  if (duracao > 0) tampaoAtivo.tampao.bps = tampaoAtivo.tampao.tamanho / duracao;
+  return tampaoAtivo;
+}
+function fecharTampao() {
+  if (tampaoAtivo) { try { tampaoAtivo.tampao.fechar(); } catch {} tampaoAtivo = null; }
+}
+function vigiarCarga() {
+  const s = sessao;
+  if (!s || s.preparar || !tampaoAtivo || tampaoAtivo.origem !== (s.fonte && s.fonte.origem)) return;
+  const tp = tampaoAtivo.tampao;
+  if (!tp.bps) return;
+  const st = s.cliente.estado();
+  const t = (s.desvio || 0) + (st.tempo || 0);
+  const pos = Math.floor(t * tp.bps);
+  tp.posReproducao = pos;
+  const frente = tp.segundosAFrente(pos);
+  const completo = tp.completo(pos);
+  const restante = (s.duracaoTotal || 0) - t;
+  const alvo = Math.max(10, Math.min(ALVO_CARGA_SEG, restante - 2));
+  s.frente = frente;
+  if (s.autoPausa) {
+    // Alguém carregou em Play (na TV ou no telemóvel): deixa tocar
+    if (st.estado === 'a-tocar' && !s.aRetomar && Date.now() - s.pausadoEm > 5000) { s.autoPausa = false; s.carga = null; s.continuarAte = Date.now() + 90000; return; }
+    s.carga = Math.min(99, Math.round((frente / alvo) * 100));
+    if (completo || frente >= alvo) {
+      s.autoPausa = false; s.carga = null; s.aRetomar = true;
+      log(`[Transmitir] Carregado (${Math.round(frente)} s à frente): a continuar.`);
+      Promise.resolve(s.cliente.tocar()).catch(() => {}).finally(() => { s.aRetomar = false; });
+    }
+    return;
+  }
+  // Só pausa se a TV ENGASGAR mesmo (decisão do Bruno, 11/12): a carregar (BUFFERING/TRANSITIONING) ou a tocar sem o
+  // tempo andar, durante ENGASGO_MS seguidos. Nada de pausas preventivas por estimativa.
+  const parada = st.estado === 'a-carregar' || (st.estado === 'a-tocar' && s.engasgoTempo === t);
+  if (!parada || (st.estado !== 'a-tocar' && st.estado !== 'a-carregar')) { s.engasgoDesde = 0; s.engasgoTempo = t; return; }
+  if (!s.engasgoDesde) s.engasgoDesde = Date.now();
+  const folga = Date.now() - (s.carregadoEm || 0) < 8000 ? ENGASGO_MS + 3000 : ENGASGO_MS; // depois de carregar ou saltar
+  if (completo || Date.now() < (s.continuarAte || 0) || Date.now() - s.engasgoDesde < folga) return;
+  {
+    s.engasgoDesde = 0;
+    s.autoPausa = true; s.pausadoEm = Date.now(); s.quedas = (s.quedas || 0) + 1;
+    s.carga = Math.round((frente / alvo) * 100);
+    log(`[Transmitir] A TV parou a carregar; só ${Math.round(frente)} s guardados (${tp.velocidade.toFixed(1)} MB/s, o vídeo pede ${(tp.bps / 1048576).toFixed(1)}): pausa para carregar.`);
+    Promise.resolve(s.cliente.pausar()).catch(() => {});
+  }
+}
+
+function estado() {
+  if (!sessao) return { ativo: false };
+  const st = sessao.cliente.estado();
+  return {
+    ativo: true,
+    aparelho: { id: sessao.aparelho.id, nome: sessao.aparelho.nome, tipo: sessao.aparelho.tipo },
+    caminho: sessao.caminho,
+    tipo: sessao.tipo,
+    nome: sessao.titulo,
+    estado: sessao.preparar ? 'a-preparar' : st.estado,
+    tempo: (sessao.desvio || 0) + (st.tempo || 0),
+    duracao: sessao.duracaoTotal || st.duracao || 0,
+    volume: st.volume,
+    mudo: st.mudo,
+    convertido: sessao.convertido || '',
+    erro: sessao.erro || st.erro || '',
+    aviso: sessao.aviso || '',
+    seq: sessao.seq,
+    // Pausa automática para carregar (null = não está) e números para o aviso dos vídeos pesados (MB/s)
+    carga: sessao.autoPausa ? (sessao.carga || 0) : null,
+    frente: Math.round(sessao.frente || 0),
+    quedas: sessao.quedas || 0,
+    pedeMBs: tampaoAtivo && tampaoAtivo.origem === (sessao.fonte && sessao.fonte.origem) && tampaoAtivo.tampao.bps ? Math.round((tampaoAtivo.tampao.bps / 1048576) * 100) / 100 : 0,
+    velMBs: Math.round(Math.max(Number(sessao.fonte && sessao.fonte.velocidade) || 0, tampaoAtivo ? tampaoAtivo.tampao.velocidade : 0) * 100) / 100,
+    // A faixa chegou ao fim sozinha (o painel passa à seguinte)
+    terminou: sessao.terminouSeq === sessao.seq,
+  };
+}
+
+/** Escolhe como mandar o ficheiro a este aparelho. Devolve o que entra no bilhete e o que se diz ao aparelho. */
+async function decidir(aparelho, { tipo, nome, origem, inicio, faixaAudio }) {
+  const e = ext(nome);
+  const temFfmpeg = !!encontrarFerramentaMedia('ffmpeg');
+  const cast = aparelho.tipo === 'chromecast';
+  if (tipo === 'imagem') {
+    const ok = cast ? CAST_IMAGEM_OK.has(e) : DLNA_IMAGEM_OK.has(e) || e === 'webp';
+    if (ok || !temFfmpeg) {
+      if (!ok && cast) throw new Error('O Chromecast não mostra imagens .' + e + ' e este PC não tem o ffmpeg para as converter.');
+      return { bilhete: { modo: 'direto', mime: mimeDe(nome) }, mime: mimeDe(nome) };
+    }
+    return { bilhete: { modo: 'imagem', mime: 'image/jpeg' }, mime: 'image/jpeg', convertido: 'JPEG' };
+  }
+  if (tipo === 'audio') {
+    if (!cast || CAST_AUDIO_OK.has(e) || !temFfmpeg) return { bilhete: { modo: 'direto', mime: mimeDe(nome) }, mime: mimeDe(nome) };
+    return { bilhete: { modo: 'audio', mime: 'audio/mpeg', inicio }, mime: 'audio/mpeg', vivo: true, convertido: 'MP3' };
+  }
+  // Vídeo
+  // O recetor do Chromecast não conhece «video/x-matroska»; com H.264 lê o .mkv anunciado como MP4.
+  const mimeCast = (x) => (x === 'webm' ? 'video/webm' : (CAST_CONTENTOR_OK.has(x) ? 'video/mp4' : mimeDe(nome)));
+  if (!cast || !temFfmpeg) return { bilhete: { modo: 'direto', mime: cast ? mimeCast(e) : mimeDe(nome) }, mime: cast ? mimeCast(e) : mimeDe(nome) };
+  const info = await sondarFormato(origem, '', 'transmitir:' + origem.replace(/\/_abrir\/[^/]+/, '') + ':' + nome).catch(() => null);
+  if (!info || !info.ok || !info.video) return { bilhete: { modo: 'direto', mime: mimeDe(nome) }, mime: mimeDe(nome), duracao: info && info.duration };
+  const vc = info.video.codec.toLowerCase();
+  const dezBits = /10le|12le|10be/.test(info.video.pixFmt) || /high 10|4:2:2|4:4:4/i.test(info.video.profile);
+  const okImagem = (vc === 'h264' && !dezBits) || vc === 'vp8' || (aparelho.hevc && (vc === 'hevc' || vc === 'vp9'));
+  const a = (info.audio || [])[Number(faixaAudio) || 0] || (info.audio || [])[0];
+  const ac = a ? a.codec.toLowerCase() : '';
+  const okSom = !a || CAST_AUDIO_CODEC_OK.has(ac);
+  const okContentor = CAST_CONTENTOR_OK.has(e);
+  const outraFaixa = Number(faixaAudio) > 0;
+  if (okImagem && okSom && okContentor && !outraFaixa) {
+    return { bilhete: { modo: 'direto', mime: mimeCast(e) }, mime: mimeCast(e), duracao: info.duration };
+  }
+  const copiarSom = !!a && (ac === 'aac' || ac === 'mp3') && (a.channels || 2) <= 2;
+  const motivo = okImagem ? (okSom ? 'contentor' : 'som') : 'imagem';
+  return {
+    bilhete: { modo: 'video', mime: 'video/mp4', inicio, faixaAudio, copiarImagem: !!okImagem, copiarSom },
+    mime: 'video/mp4',
+    vivo: true,
+    duracao: info.duration,
+    convertido: motivo === 'imagem' ? 'H.264' : (motivo === 'som' ? 'AAC' : 'MP4'),
+  };
+}
+
+/**
+ * Começa (ou troca) a transmissão.
+ *  fonte: { origem: URL local sem token (bilhete do painel), nome, caminho, legendaVtt?: async () => texto, capa?: URL local }
+ */
+async function iniciar({ aparelhoId, tipo, fonte, inicio = 0, faixaAudio = 0, titulo, artista, album, estilo }) {
+  const aparelho = aparelhos.get(aparelhoId);
+  if (!aparelho) throw new Error('Aparelho não encontrado. Procura de novo.');
+  if (!['video', 'audio', 'imagem'].includes(tipo)) throw new Error('Tipo de ficheiro que não se transmite.');
+  await iniciarServidorLan();
+  const local = enderecoLocalPara(aparelho.ip);
+  const base = `http://${local}:${portaLan}/t/`;
+
+  // Mesmo aparelho: reaproveita a ligação; outro aparelho: fecha a anterior
+  // (ou a ligação anterior caiu: liga de novo)
+  if (sessao && (sessao.aparelho.id !== aparelho.id || sessao.cliente.fechado || sessao.fechadoEm)) await parar();
+  if (!sessao) {
+    const cliente = aparelho.tipo === 'chromecast' ? new SessaoCast(aparelho) : new SessaoDlna(aparelho);
+    sessao = { aparelho, cliente, seq: 0 };
+    try { await cliente.ligar(); } catch (e) { sessao = null; throw new Error('Não consegui ligar a ' + aparelho.nome + ': ' + (e.message || e)); }
+    const s = sessao;
+    cliente.aoFechar = (erro) => { if (sessao === s) { log(`[Transmitir] ${erro.message}`); s.erro = erro.message; s.fechadoEm = Date.now(); s.cliente.st.estado = 'desligado'; } };
+    clearInterval(vigia);
+    vigia = setInterval(() => { if (sessao && !sessao.preparar) sessao.cliente.atualizar().catch(() => {}); }, 2000);
+  }
+  const s = sessao;
+  s.seq++;
+  s.preparar = true;
+  s.erro = '';
+  s.aviso = '';
+  if (s.caminho !== fonte.caminho) { s.quedas = 0; s.continuarAte = 0; }
+  s.autoPausa = false; s.carga = null;
+  s.caminho = fonte.caminho;
+  s.tipo = tipo;
+  s.titulo = titulo || fonte.nome;
+  s.fonte = fonte;
+  s.faixaAudio = faixaAudio;
+  s.extra = { artista, album };
+  s.estilo = estilo || null;
+  if (!fonte.legendaEmbutida || (extracao && extracao.chave !== fonte.legendaEmbutida.chave)) pararExtracao();
+  try {
+    for (const b of bilhetes.values()) if (b.processo) { try { b.processo.kill('SIGKILL'); } catch {} }
+    bilhetes.clear();
+    const d = await decidir(aparelho, { tipo, nome: fonte.nome, origem: fonte.origem, inicio, faixaAudio });
+    s.decisao = d;
+    s.convertido = d.convertido || '';
+    s.duracaoTotal = d.duracao || 0;
+    const tp = d.bilhete && d.bilhete.modo !== 'imagem' ? await prepararTampao(s, s.duracaoTotal) : null;
+    s.origemTv = tp ? `http://127.0.0.1:${portaLan}/c/${tp.id}` : null;
+    clearInterval(vigiaCarga);
+    vigiaCarga = setInterval(vigiarCarga, 1000);
+    await carregarNoAparelho(s, inicio, base);
+    log(`[Transmitir] ${s.titulo} → ${aparelho.nome} (${aparelho.tipo}${d.convertido ? ', convertido para ' + d.convertido : ''}).`);
+  } catch (e) {
+    s.erro = e.message || String(e);
+    throw e;
+  } finally {
+    s.preparar = false;
+  }
+  return estado();
+}
+
+async function carregarNoAparelho(s, inicio, base) {
+  const d = s.decisao;
+  const vivo = !!d.vivo;
+  const tok = novoBilhete(Object.assign({}, d.bilhete, { origem: s.origemTv || s.fonte.origem, inicio: vivo ? inicio : 0, dlna: s.aparelho.tipo === 'dlna' }));
+  const ficheiro = encodeURIComponent((s.fonte.nome || 'media').replace(/\.[^.]+$/, '') + (d.bilhete.modo === 'video' ? '.mp4' : d.bilhete.modo === 'audio' ? '.mp3' : d.bilhete.modo === 'imagem' ? '.jpg' : '.' + ext(s.fonte.nome)));
+  const m = {
+    url: base + tok + '/' + ficheiro,
+    mime: d.mime,
+    tipo: s.tipo,
+    titulo: s.titulo,
+    artista: s.extra.artista,
+    album: s.extra.album,
+    vivo,
+    // Na conversão o fluxo começa em [inicio]: o aparelho conta a partir de 0
+    inicio: vivo ? 0 : inicio,
+    duracao: vivo ? Math.max(0, (d.duracao || 0) - inicio) : (d.duracao || 0),
+  };
+  s.desvio = vivo ? inicio : 0;
+  if (s.fonte.capaDados) m.capa = base + novoBilhete({ modo: 'dados', mime: s.fonte.capaDados.mime || 'image/jpeg', dados: s.fonte.capaDados.dados }) + '/capa.jpg';
+  else if (s.fonte.capa) m.capa = base + novoBilhete({ modo: 'direto', origem: s.fonte.capa, mime: mimeDe(s.fonte.capaNome || 'capa.jpg') }) + '/capa.jpg';
+  let vttPronto = null;
+  const emb = s.tipo === 'video' ? s.fonte.legendaEmbutida : null;
+  if (emb) {
+    if (legendasProntas.has(emb.chave)) vttPronto = deslocar(legendasProntas.get(emb.chave), emb.atraso || 0);
+    else {
+      s.aviso = 'A preparar as legendas embutidas (o Teldra lê o vídeo uma vez); quando estiverem prontas, o vídeo recomeça na TV com elas.';
+      extrairLegendasEmSegundoPlano(s, emb);
+    }
+  }
+  if (s.tipo === 'video' && (s.fonte.legendaVtt || vttPronto)) {
+    try {
+      let vtt = vttPronto || await s.fonte.legendaVtt();
+      if (vtt && /-->/.test(vtt)) {
+        if (s.desvio) vtt = deslocar(vtt, -s.desvio);
+        m.legenda = base + novoBilhete({ modo: 'texto', mime: 'text/vtt; charset=utf-8', texto: vtt }) + '/legendas.vtt';
+        if (s.aparelho.tipo === 'chromecast') {
+          m.legendasPosicao = POSICOES_LEGENDA.map((linha) => ({
+            linha,
+            url: linha === 88 ? m.legenda : base + novoBilhete({ modo: 'texto', mime: 'text/vtt; charset=utf-8', texto: vttComPosicao(vtt, linha) }) + '/legendas-' + linha + '.vtt',
+          }));
+        }
+        m.legendaNome = s.fonte.legendaNome || 'Legendas';
+        if (s.aparelho.tipo === 'dlna') {
+          m.legendaSrt = base + novoBilhete({ modo: 'texto', mime: 'text/srt; charset=utf-8', texto: vttParaSrt(vtt) }) + '/legendas.srt';
+          const b = bilhetes.get(tok); if (b) b.legendaSrt = m.legendaSrt;
+        }
+      }
+    } catch (e) { log(`[Transmitir] Legendas não foram: ${e.message}`); }
+  }
+  m.estilo = s.estilo;
+  s.cliente.aoTerminar = () => { s.terminouSeq = s.seq; };
+  s.autoPausa = false; s.carga = null;
+  await s.cliente.carregar(m);
+  s.carregadoEm = Date.now();
+}
+
+// ---- Legendas embutidas: o ffmpeg lê o filme inteiro em segundo plano; depois recarrega na TV com elas ----
+const legendasProntas = new Map(); // chave -> vtt (sem atraso); guarda as últimas 10
+let extracao = null; // { chave, ac }
+function pararExtracao() {
+  if (extracao) { try { extracao.ac.abort(); } catch {} extracao = null; }
+}
+function extrairLegendasEmSegundoPlano(s, emb) {
+  if (extracao && extracao.chave === emb.chave) return;
+  pararExtracao();
+  const ac = new AbortController();
+  const esta = { chave: emb.chave, ac };
+  extracao = esta;
+  log('[Transmitir] A extrair as legendas embutidas em segundo plano.');
+  Promise.resolve().then(() => emb.extrair(ac.signal)).then(async (vtt) => {
+    if (extracao !== esta) return;
+    extracao = null;
+    if (!vtt || !/-->/.test(vtt)) throw new Error('faixa vazia');
+    legendasProntas.set(emb.chave, vtt);
+    while (legendasProntas.size > 10) legendasProntas.delete(legendasProntas.keys().next().value);
+    // Ainda a transmitir o mesmo vídeo? Recomeça no ponto atual, agora com as legendas
+    if (sessao !== s || !s.fonte.legendaEmbutida || s.fonte.legendaEmbutida.chave !== emb.chave) return;
+    const t = (s.desvio || 0) + (s.cliente.estado().tempo || 0);
+    log('[Transmitir] Legendas embutidas prontas: a recarregar na TV com elas.');
+    s.aviso = '';
+    s.preparar = true;
+    try {
+      for (const b of bilhetes.values()) if (b.processo) { try { b.processo.kill('SIGKILL'); } catch {} }
+      bilhetes.clear();
+      s.seq++;
+      await carregarNoAparelho(s, t, `http://${enderecoLocalPara(s.aparelho.ip)}:${portaLan}/t/`);
+    } finally { s.preparar = false; }
+  }).catch((e) => {
+    if (extracao === esta) extracao = null;
+    if (ac.signal.aborted) return;
+    log(`[Transmitir] Legendas embutidas não foram: ${e.message}`);
+    if (sessao === s) s.aviso = 'Não foi possível tirar as legendas embutidas deste vídeo (ex.: legendas em imagem, PGS/VobSub).';
+  });
+}
+
+async function comando(acao, valor) {
+  if (!sessao) throw new Error('Não há nenhuma transmissão.');
+  const s = sessao;
+  const c = s.cliente;
+  if (acao === 'parar') return parar();
+  if (acao === 'tocar' || acao === 'continuarJa') {
+    // «Continuar já» (ou Play) durante a pausa automática: toca e não volta a pausar nos 90 s seguintes
+    if (s.autoPausa || acao === 'continuarJa') { s.autoPausa = false; s.carga = null; s.continuarAte = Date.now() + 90000; }
+    await c.tocar();
+  } else if (acao === 'pausa') { s.autoPausa = false; s.carga = null; await c.pausar(); }
+  else if (acao === 'volume') await c.volume(Number(valor));
+  else if (acao === 'mudo') await c.mudo(!!valor);
+  else if (acao === 'estiloLegendas') {
+    // Tamanho/cor/fundo mudam na hora no Chromecast; a posição fica para a próxima carga (o painel recarrega)
+    s.estilo = Object.assign({}, s.estilo || {}, valor || {});
+    if (typeof c.estiloLegendas === 'function') await c.estiloLegendas(s.estilo).catch(() => {});
+  }
+  else if (acao === 'saltar') {
+    const t = Math.max(0, Number(valor) || 0);
+    if (s.decisao && s.decisao.vivo) {
+      // Conversão em tempo real: recomeça o fluxo nesse ponto
+      s.preparar = true;
+      try {
+        for (const b of bilhetes.values()) if (b.processo) { try { b.processo.kill('SIGKILL'); } catch {} }
+        bilhetes.clear();
+        const base = `http://${enderecoLocalPara(s.aparelho.ip)}:${portaLan}/t/`;
+        await carregarNoAparelho(s, t, base);
+      } finally { s.preparar = false; }
+    } else await c.saltar(t);
+    s.carregadoEm = Date.now(); s.autoPausa = false; s.carga = null;
+  } else throw new Error('Comando desconhecido.');
+  return estado();
+}
+
+async function parar() {
+  const s = sessao;
+  sessao = null;
+  clearInterval(vigia);
+  clearInterval(vigiaCarga);
+  fecharTampao();
+  pararExtracao();
+  limparBilhetes();
+  if (s) { try { await s.cliente.parar(); } catch {} try { s.cliente.fechar(); } catch {} log(`[Transmitir] Parado (${s.aparelho.nome}).`); }
+  return { ativo: false };
+}
+
+function desligar() {
+  parar().catch(() => {});
+  if (servidorLan) { try { servidorLan.close(); } catch {} servidorLan = null; }
+}
+
+// Ao sair do Teldra, nenhum ffmpeg fica a correr
+process.on('exit', () => { fecharTampao(); for (const b of bilhetes.values()) if (b.processo) { try { b.processo.kill('SIGKILL'); } catch {} } });
+
+module.exports = {
+  configurar, procurar, listaAparelhos, iniciar, comando, parar, estado, desligar,
+  // para os testes
+  _interno: { vigiarCarga, sessaoAtual: () => sessao, tampaoAtual: () => tampaoAtivo, faixaDaPosicao, POSICOES_LEGENDA, estiloCast, corCast, vttComPosicao, perguntaMdns, lerRespostaDns, aparelhosCastDe, aparelhoDlnaDe, codificarMensagem, descodificarMensagem, didl, vttParaSrt, deslocar, tempoUpnp, lerTempoUpnp, enderecoLocalPara, decidir, aparelhos, tratarPedidoLan, novoBilhete, iniciarServidorLan, bilhetes },
+};

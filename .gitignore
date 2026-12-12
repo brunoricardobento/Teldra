@@ -43,3 +43,11 @@ desktop.ini
 
 # Lixo temporário dos fios de trabalho (extrações, cópias de teste, tars, jars): esvazia-se à vontade
 08_Em_curso/_temp/
+
+# Teldra Live CD: ISOs descarregadas do GitHub (o código está no repositório privado teldra-livecd)
+05_Teldra_Live_CD/
+*.iso
+
+# App Android do Teldra: APKs (o código está no repositório privado teldra-android)
+04_Teldra_android/
+*.apk

@@ -753,7 +753,12 @@ class TelegramStorage {
       const pid = full.fullChat && full.fullChat.pinnedMsgId;
       if (pid) {
         const [m] = await this.client.getMessages(peer, { ids: [pid] });
-        if (m && String(m.message || '').includes(marcaTexto)) return false;
+        if (m && String(m.message || '').includes(marcaTexto)) {
+          // Já é o nosso aviso: se estiver noutra língua, edita-o no sítio (não cria outra mensagem)
+          if (String(m.message) === String(texto)) return false;
+          if (m.out !== false) { await this.client.invoke(new Api.messages.EditMessage({ peer, id: pid, message: String(texto) })); return true; }
+          return false;
+        }
       }
     } catch {}
     const msg = await this.client.sendMessage(peer, { message: String(texto), silent: true });
@@ -851,6 +856,7 @@ class TelegramStorage {
           precise: false,
           cdnSupported: false,
         }), sender);
+        this._registarDescarga(r.bytes.length);
         return Buffer.from(r.bytes);
       } catch (e) {
         const m = e.errorMessage || '';
@@ -865,6 +871,25 @@ class TelegramStorage {
     throw new Error('Falha ao baixar trecho');
   }
 
+  // ---------- Velocidade de descarga (aviso dos vídeos pesados e medição nas Definições) ----------
+  _registarDescarga(n) {
+    const agora = Date.now();
+    const j = this._janelaDesc || (this._janelaDesc = []);
+    j.push({ t: agora, n });
+    while (j.length && agora - j[0].t > 15000) j.shift();
+    const bytes = j.reduce((a, x) => a + x.n, 0);
+    const span = (agora - j[0].t) / 1000;
+    // Só conta como medição com uns MB a correr (um pedaço solto não diz nada)
+    if (bytes >= 4 * CHUNK && span >= 2) this._ultimaVel = { mbs: bytes / CHUNK / span, em: agora };
+  }
+  /** MB/s: a medida nas Definições (se houver) e a última vista em leituras contínuas. */
+  velocidadeDescarga() {
+    return { ultima: this._ultimaVel || null };
+  }
+  /**
+   * Medição: lê o mesmo ficheiro com 1, 2, 4 e 8 pedidos de 1 MB em paralelo (cada nível numa zona diferente,
+   * fora da cache), com uma pausa entre níveis. Diz se pedir mais pedaços ao mesmo tempo dá mais velocidade.
+   */
   // ---------- Cache de carregamento (prévias) ----------
   _chavePrev(part) {
     const ref = typeof part === 'object' ? part.chat : null;

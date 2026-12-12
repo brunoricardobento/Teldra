@@ -26,6 +26,7 @@ And it is not just Drive. Teldra brings together in one program things that used
 - **Video and music player** with subtitles, covers and thumbnails, straight from the cloud.
 - **Document editor** and **folder sync** between your PC and the cloud.
 - **Drag between Telegram and Drive**, in the same panel.
+- **Cast to your TV** (Chromecast and DLNA), with subtitles and MP4 conversion for videos the TV cannot play.
 
 ## If you use rclone to sync Drive
 
@@ -77,7 +78,8 @@ The result can be a whole day comparing versions and recovering files by hand, i
 - **TeleDrive-compatible encryption:** the same recovery phrase opens your files on your phone and on your PC. Optional per-drive key.
 - **Real-time Google Drive:** changes made in the browser or on your phone show up within seconds; Google documents appear as shortcuts.
 - **Panel:** Details, Thumbnails and Icons views, with photo thumbnails, video frames, album covers and document previews. Drag and drop (also between Telegram and Drive), area selection, video and music player with subtitles, document editor, open in VLC.
-- **English and Portuguese:** switch the interface language in Settings.
+- **English, Portuguese and Simplified Chinese:** switch the interface language in Settings.
+- **Cast to your TV:** videos, music and photos to Chromecast, Nest or DLNA, with subtitle and audio track choice. Videos the TV cannot play can be converted to MP4 before uploading.
 - **Folder sync** between your PC and a Teldra drive (Mirror or Update), with a preview before uploading.
 
 ## Screenshots
@@ -129,7 +131,7 @@ Teldra grew out of Xerife TeleDisco (see [Origin and credits](#origin-and-credit
 | Encryption | No | Compatible with TeleDrive's, with an optional per-drive key |
 | Player and panel | Thumbnails only in Windows Explorer; no player | Own panel with thumbnails, video player with subtitles, music player with covers |
 | Folder sync | No | Yes (Mirror or Update), with a preview first |
-| Language | Brazilian Portuguese | European Portuguese and English |
+| Language | Brazilian Portuguese | European Portuguese, English and Simplified Chinese |
 
 ## Support the project
 

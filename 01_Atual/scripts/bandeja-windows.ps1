@@ -89,25 +89,25 @@ function Abrir-Painel {
   $script:UltimoAbrir = [DateTime]::UtcNow
 }
 
-# Idioma: o servidor passa TELDRA_IDIOMA (pt ou en); sem ele segue o idioma do Windows.
+# Idioma: o servidor passa TELDRA_IDIOMA (pt, en ou zh); sem ele segue o idioma do Windows.
+# O chines vai em \uXXXX (este ficheiro fica em ASCII, sem BOM) e e descodificado aqui.
 $idi = $env:TELDRA_IDIOMA
-if (-not $idi) { try { $idi = if ((Get-UICulture).Name -like 'pt*') { 'pt' } else { 'en' } } catch { $idi = 'pt' } }
-$EN = ($idi -eq 'en')
-function Txt([string]$pt, [string]$en) { if ($EN) { $en } else { $pt } }
+if (-not $idi) { try { $c = (Get-UICulture).Name; $idi = if ($c -like 'pt*') { 'pt' } elseif ($c -like 'zh*') { 'zh' } else { 'en' } } catch { $idi = 'pt' } }
+function Txt([string]$pt, [string]$en, [string]$zh) { if ($idi -eq 'zh' -and $zh) { [regex]::Unescape($zh) } elseif ($idi -eq 'en' -or $idi -eq 'zh') { $en } else { $pt } }
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-$itAbrir = $menu.Items.Add((Txt 'Abrir painel' 'Open panel'))
+$itAbrir = $menu.Items.Add((Txt 'Abrir painel' 'Open panel' '\u6253\u5f00\u9762\u677f'))
 $itAbrir.Font = New-Object System.Drawing.Font $itAbrir.Font, ([System.Drawing.FontStyle]::Bold)
-$itFechar = $menu.Items.Add((Txt 'Fechar painel' 'Close panel'))
+$itFechar = $menu.Items.Add((Txt 'Fechar painel' 'Close panel' '\u5173\u95ed\u9762\u677f'))
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
-$itReiniciar = $menu.Items.Add((Txt 'Reiniciar o Teldra' 'Restart Teldra'))
-$itSair = $menu.Items.Add((Txt 'Sair do Teldra' 'Quit Teldra'))
-$itSair.ToolTipText = (Txt 'Desmonta os discos virtuais, fecha o painel e desliga o servidor' 'Unmounts the virtual disks, closes the panel and shuts down the server')
+$itReiniciar = $menu.Items.Add((Txt 'Reiniciar o Teldra' 'Restart Teldra' '\u91cd\u542f Teldra'))
+$itSair = $menu.Items.Add((Txt 'Sair do Teldra' 'Quit Teldra' '\u9000\u51fa Teldra'))
+$itSair.ToolTipText = (Txt 'Desmonta os discos virtuais, fecha o painel e desliga o servidor' 'Unmounts the virtual disks, closes the panel and shuts down the server' '\u5378\u8f7d\u865a\u62df\u78c1\u76d8\u3001\u5173\u95ed\u9762\u677f\u5e76\u5173\u95ed\u670d\u52a1\u5668')
 
 $itAbrir.add_Click({ Abrir-Painel })
 $itFechar.add_Click({ Api '/_api/janela/fechar' | Out-Null })
-$itReiniciar.add_Click({ $icone.Text = (Txt 'Teldra (a reiniciar...)' 'Teldra (restarting...)'); Api '/_api/servidor/reiniciar' | Out-Null })
-$itSair.add_Click({ $icone.Text = (Txt 'Teldra (a sair...)' 'Teldra (quitting...)'); Api '/_api/servidor/sair' | Out-Null })
+$itReiniciar.add_Click({ $icone.Text = (Txt 'Teldra (a reiniciar...)' 'Teldra (restarting...)' 'Teldra\uff08\u6b63\u5728\u91cd\u542f...\uff09'); Api '/_api/servidor/reiniciar' | Out-Null })
+$itSair.add_Click({ $icone.Text = (Txt 'Teldra (a sair...)' 'Teldra (quitting...)' 'Teldra\uff08\u6b63\u5728\u9000\u51fa...\uff09'); Api '/_api/servidor/sair' | Out-Null })
 $menu.add_Opening({
   $e = Api '/_api/janela/estado' 'GET'
   $itFechar.Enabled = [bool]($e -and $e.abertas -gt 0)
@@ -133,7 +133,7 @@ $vigia.add_Tick({
     $ficaAqui = (-not $e.aSair) -and ($e.ficaNaBandeja -ne $false)
     if ($script:tinhaJanela -and -not $aberta -and -not $script:avisado -and $ficaAqui) {
       $script:avisado = $true
-      $icone.ShowBalloonTip(4000, 'Teldra', (Txt ('O Teldra continua a funcionar aqui. Clique com o bot' + $a + 'o direito para sair ou voltar a abrir o painel.') 'Teldra keeps running here. Right-click to quit or to open the panel again.'), [System.Windows.Forms.ToolTipIcon]::Info)
+      $icone.ShowBalloonTip(4000, 'Teldra', (Txt ('O Teldra continua a funcionar aqui. Clique com o bot' + $a + 'o direito para sair ou voltar a abrir o painel.') 'Teldra keeps running here. Right-click to quit or to open the panel again.' 'Teldra \u4ecd\u5728\u8fd9\u91cc\u8fd0\u884c\u3002\u53f3\u952e\u5355\u51fb\u53ef\u9000\u51fa\u6216\u91cd\u65b0\u6253\u5f00\u9762\u677f\u3002'), [System.Windows.Forms.ToolTipIcon]::Info)
     }
     $script:tinhaJanela = $aberta
   }

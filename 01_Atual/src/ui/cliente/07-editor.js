@@ -450,6 +450,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (inInput) return;
+  if (!e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && visorImagemAberto()) { e.preventDefault(); visorImagem(e.key === 'ArrowLeft' ? -1 : 1); return; }
   if ((pvOpen || player.minimized) && player.el) {
     if (e.code === 'Space') { e.preventDefault(); playerTogglePlay(); return; }
     if (e.key === 'ArrowLeft') { e.preventDefault(); playerSkip(-5); return; }
@@ -504,7 +505,7 @@ async function openStandalonePopup(mode, popPath) {
   const isImg = ['jpg','jpeg','png','gif','webp','bmp','svg','ico','avif','jfif','tif','tiff','heic','heif'].includes(ext);
   const isFrame = ['pdf','html','htm','xml'].includes(ext);
   const bodyHtml = isImg
-    ? '<img src="' + url + '" alt="' + esc(fname) + '">'
+    ? htmlVisorImagem(popPath)
     : (isFrame
       ? '<iframe src="' + url + '"></iframe>'
       : '<div class="empty"><div style="font-size:52px">📄</div><h3 translate="no">' + esc(fname) + '</h3>'
@@ -515,28 +516,11 @@ async function openStandalonePopup(mode, popPath) {
         + '</div></div>');
   sv.innerHTML = '<div class="sv-hd"><b translate="no" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📄 ' + esc(fname) + '</b>'
     + '<div style="display:flex;gap:8px;align-items:center">'
+    + (isImg ? '<button class="btn sm" data-cast-btn onclick="abrirTransmitir(event)" title="Transmitir para a TV (Chromecast ou DLNA)">' + ICONE_CAST + ' <span>Transmitir</span></button>' : '')
     + '<a class="btn primary sm" href="' + url + '?download=1" download="' + esc(fname) + '">↓ Descarregar</a>'
     + '<button class="btn sm" onclick="window.close()">✕</button>'
     + '</div></div>'
     + '<div class="sv-bd">' + bodyHtml + '</div>';
   sv.classList.add('show');
+  if (isImg) { cast.imgAtual = popPath; filaImagensDaJanela(popPath); }
 }
-
-(async () => {
-  const qp = new URLSearchParams(location.search);
-  const popMode = qp.get('popup');
-  const popPath = qp.get('path');
-  if (popMode && popPath) {
-    await openStandalonePopup(popMode, popPath);
-    return;
-  }
-  bindDropTargets(document.querySelector('.sidebar'));
-  await loadStatus();
-  if (!state.loggedIn) {
-    await loadList();
-    openSettings('account');
-  } else {
-    const initial = decodeURIComponent(location.pathname || '/');
-    await go(initial || '/');
-  }
-})();

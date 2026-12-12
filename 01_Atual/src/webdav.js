@@ -13,7 +13,7 @@ const crypto = require('crypto');
 const { norm, parentOf, baseOf } = require('./index-store');
 const { ehProtegido, mimePorNome, construirMapaPastas } = require('./teledrive');
 const { ehLegenda, converterParaVtt } = require('./subtitles');
-const { encontrarFerramentaMedia, listarFaixasEmbutidas, extrairFaixaEmbutidaVtt, criarStreamAudioFfmpeg, sondarFormato, criarStreamCompat } = require('./media-subs');
+const { encontrarFerramentaMedia, listarFaixasEmbutidas, extrairFaixaEmbutidaVtt, criarStreamAudioFfmpeg, sondarFormato, criarStreamCompat, deslocarVtt } = require('./media-subs');
 const { lerEtiquetasAudio, capaDaPasta } = require('./capas-audio');
 const { gerarMiniatura, videoLigado, miniaturaVideo, miniaturaVideoEmCache } = require('./miniaturas');
 const filaMini = require('./fila-miniaturas');
@@ -24,6 +24,10 @@ const { renderUi } = require('./ui');
 const { decifrarIntervalo, idChave } = require('./cifra');
 const areaTransferencia = require('./area-transferencia');
 const envios = require('./envios');
+const conversao = require('./conversao-video');
+const transmitir = require('./transmitir');
+// Identifica esta execução do servidor: depois de «Reiniciar», o painel só recarrega quando responder o novo
+const ARRANQUE_SERVIDOR = Date.now().toString(36) + '-' + process.pid;
 const cronometro = require('./cronometro');
 const { AsyncLocalStorage } = require('async_hooks');
 
@@ -462,25 +466,26 @@ class DriveServer {
     const err = u.searchParams.get('error');
     const code = u.searchParams.get('code');
     const state = u.searchParams.get('state');
-    // Esta página abre no navegador: fala inglês se o navegador não pedir português.
-    const en = !/^pt/i.test(String(req.headers['accept-language'] || 'pt'));
-    const T = (pt, ing) => (en ? ing : pt);
+    // Esta página abre no navegador: fala português ou chinês se o navegador os pedir, senão inglês.
+    const pedida = String(req.headers['accept-language'] || 'pt');
+    const lingua = /^pt/i.test(pedida) ? 'pt' : /^zh/i.test(pedida) ? 'zh' : 'en';
+    const T = (pt, ing, zh) => (lingua === 'pt' ? pt : lingua === 'zh' && zh ? zh : ing);
     const page = (ok, msg) => {
       res.writeHead(ok ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(`<!doctype html><html lang="${en ? 'en' : 'pt'}"><meta charset="utf-8"><title>Google Drive — Teldra</title>
+      res.end(`<!doctype html><html lang="${lingua === 'zh' ? 'zh-CN' : lingua}"><meta charset="utf-8"><title>Google Drive — Teldra</title>
 <body style="background:#0d1117;color:#e6edf6;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;text-align:center;padding:24px">
 <div style="background:#141b24;border:1px solid #263244;border-radius:14px;padding:26px;max-width:440px">
 <div style="font-size:40px;margin-bottom:8px">${ok ? '✅' : '❌'}</div>
-<h2 style="margin:0 0 8px">${ok ? T('Google Drive ligado!', 'Google Drive connected!') : T('Falha na ligação', 'Connection failed')}</h2>
+<h2 style="margin:0 0 8px">${ok ? T('Google Drive ligado!', 'Google Drive connected!', 'Google Drive 已连接！') : T('Falha na ligação', 'Connection failed', '连接失败')}</h2>
 <p style="color:#8b9bb4;line-height:1.5">${esc(msg)}</p>
-<p style="color:#8b9bb4;font-size:12px">${ok ? T('Esta janela fecha-se sozinha. Se não fechar, pode fechá-la e voltar ao Teldra.', 'This window closes by itself. If it does not, you can close it and go back to Teldra.') : T('Pode fechar esta janela e voltar ao Teldra.', 'You can close this window and go back to Teldra.')}</p>
+<p style="color:#8b9bb4;font-size:12px">${ok ? T('Esta janela fecha-se sozinha. Se não fechar, pode fechá-la e voltar ao Teldra.', 'This window closes by itself. If it does not, you can close it and go back to Teldra.', '此窗口会自动关闭。如果没有关闭，你可以手动关闭它并返回 Teldra。') : T('Pode fechar esta janela e voltar ao Teldra.', 'You can close this window and go back to Teldra.', '你可以关闭此窗口并返回 Teldra。')}</p>
 </div>${ok ? '<script>setTimeout(function(){try{window.close()}catch(e){}},2500)</script>' : ''}</body></html>`);
     };
-    if (err) return page(false, T('Autorização recusada: ', 'Authorisation refused: ') + err);
-    if (!code || !this.ctrl) return page(false, T('Código de autorização ausente.', 'Authorisation code missing.'));
+    if (err) return page(false, T('Autorização recusada: ', 'Authorisation refused: ', '授权被拒绝：') + err);
+    if (!code || !this.ctrl) return page(false, T('Código de autorização ausente.', 'Authorisation code missing.', '缺少授权码。'));
     try {
       const r = await this.ctrl.gdriveCallback(code, state);
-      return page(true, T('Conta ligada: ', 'Account connected: ') + (r.email || 'Google Drive') + T('. O Teldra está a ler os seus ficheiros e o painel atualiza-se sozinho.', '. Teldra is reading your files and the panel will update by itself.'));
+      return page(true, T('Conta ligada: ', 'Account connected: ', '账号已连接：') + (r.email || 'Google Drive') + T('. O Teldra está a ler os seus ficheiros e o painel atualiza-se sozinho.', '. Teldra is reading your files and the panel will update by itself.', '。Teldra 正在读取你的文件，面板会自动更新。'));
     } catch (e) {
       return page(false, e.message || String(e));
     }
@@ -1030,6 +1035,86 @@ class DriveServer {
     };
   }
 
+  // ==================== TRANSMITIR (Chromecast / DLNA) ====================
+  async _transmitir(req, res, p, u) {
+    try {
+      if (p === '/_api/transmitir/aparelhos' && req.method === 'GET') {
+        const ja = transmitir.listaAparelhos();
+        const lista = u.searchParams.get('procurar') === '1' || !ja.length ? await transmitir.procurar() : ja;
+        return this._json(res, 200, { aparelhos: lista, ffmpeg: !!encontrarFerramentaMedia('ffmpeg') });
+      }
+      if (p === '/_api/transmitir/estado' && req.method === 'GET') return this._json(res, 200, transmitir.estado());
+      if (req.method !== 'POST') return this._json(res, 405, { error: 'Método não suportado' });
+      let body = {};
+      try { body = JSON.parse((await this._readBody(req)) || '{}'); } catch {}
+      if (p === '/_api/transmitir/iniciar') {
+        const caminho = norm(body.caminho || '');
+        const node = this.index.get(caminho);
+        if (!node || node.type !== 'file') return this._json(res, 404, { error: 'Ficheiro não encontrado' });
+        const origem = this.criarBilhete(caminho);
+        if (!origem) return this._json(res, 404, { error: 'Ficheiro não encontrado' });
+        const tipo = body.tipo === 'image' ? 'imagem' : String(body.tipo || '');
+        const fonte = { origem, nome: baseOf(node.path), caminho };
+        // Velocidade conhecida do Telegram (medida nas Definições ou vista em leituras contínuas): aviso dos vídeos pesados
+        const ehDrive = (node.parts || []).some((x) => x && x.backend === 'gdrive');
+        const vel = !ehDrive && this.storage && this.storage.velocidadeDescarga ? this.storage.velocidadeDescarga() : null;
+        fonte.velocidade = vel ? Math.max((vel.medida && vel.medida.mbs) || 0, (vel.ultima && Date.now() - vel.ultima.em < 30 * 60 * 1000 && vel.ultima.mbs) || 0) : 0;
+        let titulo = String(body.titulo || '') || baseOf(node.path);
+        let artista = '', album = '';
+        if (tipo === 'audio') {
+          try {
+            const info = await this._etiquetasAudio(node);
+            if (info.titulo) titulo = info.titulo;
+            artista = info.artista || ''; album = info.album || '';
+            if (info.capa) fonte.capaDados = { mime: info.capa.mime, dados: info.capa.dados };
+            else {
+              const nomeCapa = capaDaPasta(this.index.list(parentOf(node.path)).filter((n) => n && n.type === 'file').map((n) => baseOf(n.path)));
+              if (nomeCapa) { fonte.capa = this.criarBilhete(norm(parentOf(node.path) + '/' + nomeCapa)); fonte.capaNome = nomeCapa; }
+            }
+          } catch {}
+        }
+        // Legenda: faixa embutida ({ embutida }), ficheiro da pasta (legendaCaminho, que o painel reencaminha
+        // para o disco certo) ou ficheiro escolhido do PC no leitor (legendaTexto, já em WebVTT)
+        const leg = body.legenda || (body.legendaCaminho ? { caminho: String(body.legendaCaminho) } : (body.legendaTexto ? { texto: String(body.legendaTexto).slice(0, 4e6) } : null));
+        if (tipo === 'video' && leg) {
+          const desvio = Number(body.legendaAtraso || 0) || 0;
+          if (leg.texto) {
+            fonte.legendaNome = String(body.legendaNome || 'Legendas');
+            fonte.legendaVtt = async () => deslocarVtt(leg.texto.startsWith('WEBVTT') ? leg.texto : 'WEBVTT\n\n' + leg.texto, desvio);
+          } else if (leg.caminho) {
+            const ln = this.index.get(norm(leg.caminho));
+            if (ln && ln.type === 'file') {
+              fonte.legendaNome = baseOf(ln.path);
+              fonte.legendaVtt = async () => {
+                const conv = converterParaVtt(await this._lerNoBuffer(ln), baseOf(ln.path), { fps: 23.976, offsetMs: desvio * 1000 });
+                return conv.ok ? conv.vtt : null;
+              };
+            }
+          } else if (Number.isInteger(leg.embutida) && leg.embutida >= 0) {
+            // Embutidas: o ffmpeg tem de ler o filme inteiro. Vai em segundo plano (src/transmitir.js) e o vídeo
+            // começa já sem elas; quando estiverem prontas, recomeça na TV no mesmo ponto, com elas.
+            fonte.legendaNome = String(leg.nome || 'Legendas');
+            const indice = leg.embutida;
+            fonte.legendaEmbutida = {
+              chave: `${node.path}:${node.size || 0}:${node.mtime || 0}#${indice}`,
+              atraso: desvio,
+              extrair: (sinal) => extrairFaixaEmbutidaVtt({
+                videoUrl: origem, authHeader: '', subIndex: indice, offsetSec: 0, sinal, tempoMax: 0, rotulo: 'tv',
+                cacheKey: `${node.path}:${node.size || 0}:${node.mtime || 0}`, cacheDir: path.join(this.tmpDir, '..', 'previas'),
+              }),
+            };
+          }
+        }
+        const r = await transmitir.iniciar({ aparelhoId: String(body.aparelho || ''), tipo, fonte, inicio: Number(body.inicio) || 0, faixaAudio: Number(body.faixaAudio) || 0, titulo, artista, album, estilo: body.legendaEstilo && typeof body.legendaEstilo === 'object' ? body.legendaEstilo : null });
+        return this._json(res, 200, r);
+      }
+      if (p === '/_api/transmitir/comando') return this._json(res, 200, await transmitir.comando(String(body.acao || ''), body.valor));
+      return this._json(res, 404, { error: 'Pedido desconhecido' });
+    } catch (e) {
+      return this._json(res, 400, { error: e.message || String(e) });
+    }
+  }
+
   // ==================== API REST ====================
   /** Pedidos que mudam alguma coisa e demoram mais de 1,5 s ficam no registo, com a origem da demora. */
   async _apiCronometrada(req, res, p, u) {
@@ -1065,6 +1150,10 @@ class DriveServer {
     }
     // Sincronizar pastas do PC com um disco (src/sincronizacao.js).
     if (this.sincronizacao && (p === '/_api/sincronizar-pastas' || p.startsWith('/_api/sincronizar-pastas/'))) return this.sincronizacao.tratarPedido(req, res, p, this);
+    if (p === '/_api/velocidade-telegram' && req.method === 'GET') {
+      const v = this.storage && this.storage.velocidadeDescarga ? this.storage.velocidadeDescarga() : null;
+      return this._json(res, 200, { mbs: v && v.ultima && Date.now() - v.ultima.em < 30 * 60 * 1000 ? v.ultima.mbs : 0 });
+    }
     if (p === '/_api/status' && req.method === 'GET') {
       const td = this._temTelegram() ? this.ponte.resumo() : null;
       const gd = this._temGoogle() ? this.gdrive.resumo() : null;
@@ -1092,6 +1181,7 @@ class DriveServer {
       }
       const mounts = this.metaInfo.mounts || { telegram: this.metaInfo.mount || '', gdrive: '' };
       return this._json(res, 200, {
+        arranque: ARRANQUE_SERVIDOR,
         loggedIn: this._pronto(),
         telegramLoggedIn: this._temTelegram(),
         telegramACarregar: !!this.metaInfo.telegramACarregar,
@@ -1113,6 +1203,7 @@ class DriveServer {
         lixoGdrive: gd?.lixo || 0,
         syncPaused: !!this.metaInfo.syncPaused,
         ffmpegAvailable: !!encontrarFerramentaMedia('ffmpeg'),
+        conversaoVideo: conversao.obterPreferencia(),
         miniVideo: videoLigado(),
         folders,
         discos: this.ctrl && this.ctrl.discosResumo ? this.ctrl.discosResumo() : [],
@@ -1199,6 +1290,9 @@ class DriveServer {
         '/_api/janela/fechar': 'janelaFechar',
         '/_api/servidor/reiniciar': 'servidorReiniciar',
         '/_api/servidor/sair': 'servidorSair',
+        '/_api/quiosque/wifi': 'quiosqueWifiLista',
+        '/_api/quiosque/wifi/ligar': 'quiosqueWifiLigar',
+        '/_api/quiosque/energia': 'quiosqueEnergia',
       };
       const acao = acoesCanais[p];
       if (acao && req.method === 'POST') {
@@ -1587,6 +1681,9 @@ class DriveServer {
       return this._json(res, 200, { ...item, mountPath });
     }
 
+    // ---- Transmitir para a TV (Chromecast e DLNA): src/transmitir.js ----
+    if (p.startsWith('/_api/transmitir/')) return this._transmitir(req, res, p, u);
+
     if (p === '/_api/subtitles' && req.method === 'GET') {
       const videoPath = norm(u.searchParams.get('video') || '');
       const dir = parentOf(videoPath);
@@ -1708,7 +1805,12 @@ class DriveServer {
       const videoUrl = `http://127.0.0.1:${this.port}${hrefOf(vidNode.path, false)}`;
       const authHdr = this.token ? `Bearer ${this.token}` : '';
       const cacheKey = `${vidNode.path}:${vidNode.size || 0}:${vidNode.mtime || 0}`;
+      // O leitor desistiu (fechado, saltou para outro ponto): o ffmpeg para logo e a leitura sai da caixa das transferências
+      const ac = new AbortController();
+      let acabou = false;
+      res.on('close', () => { if (!acabou) ac.abort(); });
       const vtt = await extrairFaixaEmbutidaVtt({
+        sinal: ac.signal,
         videoUrl,
         authHeader: authHdr,
         subIndex: track,
@@ -1718,6 +1820,7 @@ class DriveServer {
         cacheKey,
         cacheDir: path.join(this.tmpDir, '..', 'previas'),
       });
+      acabou = true;
       res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-store' });
       return res.end(vtt);
     }
@@ -1984,12 +2087,49 @@ class DriveServer {
         envios: await envios.panorama().catch(() => null),
         flood: this.storage && typeof this.storage.floodResumo === 'function' ? this.storage.floodResumo() : null,
         montagens: (mt.telegram || '') + '|' + (mt.gdrive || '') + '|' + extrasSig,
+        perguntasConversao: conversao.listaPerguntas(),
       });
     }
 
     if (p === '/_api/conflitos' && req.method === 'POST') {
       const body = JSON.parse((await this._readBody(req)) || '{}');
       return this._json(res, 200, { ok: true, conflitos: this._conflitos(norm(body.destDir || '/'), body.itens) });
+    }
+
+    // Vídeo que a TV não lê: a resposta do painel (converter antes de enviar, ou enviar assim).
+    if (p === '/_api/conversao/responder' && req.method === 'POST') {
+      let body = {};
+      try { body = JSON.parse((await this._readBody(req)) || '{}'); } catch {}
+      const ok = conversao.responder(String(body.id || ''), body.escolha, !!body.todos, !!body.lembrar,
+        body.guardar === undefined ? undefined : !!body.guardar);
+      return this._json(res, ok ? 200 : 404, { ok });
+    }
+
+    // «Converter para MP4»: vídeos que já estão na nuvem. O original vai para a Reciclagem.
+    // Antes do «Converter para MP4»: formato exato e tamanho estimado do MP4 (lê só o início do ficheiro).
+    if (p === '/_api/conversao/estimar' && req.method === 'GET') {
+      const node = this.index.get(norm(u.searchParams.get('path') || ''));
+      if (!node || node.type !== 'file') return this._json(res, 404, { error: 'Vídeo não encontrado' });
+      if (!conversao.disponivel()) return this._json(res, 200, { ok: false });
+      const videoUrl = `http://127.0.0.1:${this.port}${hrefOf(node.path, false)}`;
+      const f = await sondarFormato(videoUrl, this.token ? `Bearer ${this.token}` : '', `${node.path}:${node.size || 0}:${node.mtime || 0}`);
+      if (!f || !f.ok || !f.video) return this._json(res, 200, { ok: false });
+      const streams = [{ codec_type: 'video', codec_name: f.video.codec, profile: f.video.profile, pix_fmt: f.video.pixFmt, height: f.video.height },
+        ...f.audio.map((a) => ({ codec_type: 'audio', codec_name: a.codec }))];
+      const info = conversao.avaliar(streams, baseOf(node.path));
+      info.duracao = f.duration;
+      conversao.completarInfo(info, streams, baseOf(node.path), node.size || 0);
+      return this._json(res, 200, { ok: true, compativel: info.compativel, motivo: info.motivo, formato: info.formato, tamanho: info.tamanho, estimativa: info.estimativa });
+    }
+
+    if (p === '/_api/conversao/converter' && req.method === 'POST') {
+      let body = {};
+      try { body = JSON.parse((await this._readBody(req)) || '{}'); } catch {}
+      if (!conversao.disponivel()) return this._json(res, 400, { error: 'O ffmpeg não está instalado neste PC.' });
+      const caminhos = (Array.isArray(body.paths) ? body.paths : []).map(norm);
+      const guardar = body.guardar === undefined ? conversao.obterGuardar().modo === 'pasta' : !!body.guardar;
+      this._converterExistentes(caminhos, { guardar, leve: !!body.leve }).catch((e) => this.log(`Converter para MP4: ${e.message}`));
+      return this._json(res, 202, { ok: true, total: caminhos.length });
     }
 
     if (p === '/_api/upload' && req.method === 'POST') {
@@ -2043,18 +2183,136 @@ class DriveServer {
     }
     this._untrack(tRecv);
 
+    // Vídeo que a TV e os telemóveis não mostram (Xvid/DivX…): pergunta no painel e converte antes.
+    let caminhoLocal = tmpFile;
+    let convertido = null;
+    let guardarMp4 = false;
+    try {
+      const plano = await this._prepararVideo(tmpFile, destPath, bytes);
+      if (plano) { caminhoLocal = convertido = plano.ficheiro; destPath = plano.destino; bytes = plano.bytes; guardarMp4 = plano.guardar; }
+    } catch (e) {
+      try { fs.rmSync(tmpFile, { force: true }); } catch {}
+      throw e;
+    }
+
     const lbl = backend.kind === 'gdrive' ? 'enviando (Google Drive)' : 'enviando (Telegram td1:)';
     const tUp = this._track(lbl, baseOf(destPath), bytes);
     try {
-      return await backend.b.uploadArquivo({
-        caminhoLocal: tmpFile,
+      const r = await backend.b.uploadArquivo({
+        caminhoLocal,
         caminhoDrive: destPath,
         index: this.index,
         onProgress: (done, total) => { tUp.done = done; tUp.total = total; this.onActivity(); },
       });
+      if (convertido && guardarMp4) { this._guardarMp4(convertido, destPath); convertido = null; }
+      return r;
     } finally {
       this._untrack(tUp);
       try { fs.rmSync(tmpFile, { force: true }); } catch {}
+      if (convertido) try { fs.rmSync(convertido, { force: true }); } catch {}
+    }
+  }
+
+  /**
+   * Antes de enviar um vídeo: se a TV não o consegue mostrar, pergunta (ou segue a
+   * preferência guardada) e converte para MP4. Devolve { ficheiro, destino, bytes } com o
+   * MP4, ou null para enviar o original. Sem ffmpeg não faz nada.
+   */
+  async _prepararVideo(tmpFile, destPath, bytes) {
+    if (!conversao.ehVideoPeloNome(destPath) || !conversao.disponivel()) return null;
+    const info = await conversao.analisar(tmpFile, baseOf(destPath)).catch(() => null);
+    if (!info || info.compativel) return null;
+    const tPerg = this._track('à espera da tua escolha (vídeo ' + info.motivo + ')', baseOf(destPath), 0);
+    let escolha;
+    let guardar = false;
+    try {
+      ({ escolha, guardar } = await conversao.perguntar({ nome: baseOf(destPath), destino: parentOf(destPath), motivo: info.motivo, tamanho: bytes, formato: info.formato || '', estimativa: info.estimativa || null }));
+    } finally { this._untrack(tPerg); }
+    if (escolha !== 'converter') { this.log(`Vídeo enviado como está (${info.motivo}): ${destPath}`); return null; }
+    const mp4 = await this._converterComProgresso(tmpFile, info, baseOf(destPath));
+    if (!mp4) return null;
+    let destino = destPath.replace(/\.[^./]+$/, '') + '.mp4';
+    const ph = this.index.get(destPath);
+    if (ph && ph.placeholder && destino.toLowerCase() !== destPath.toLowerCase()) this.index.remove(destPath);
+    if (destino.toLowerCase() !== destPath.toLowerCase() && this.index.get(destino)) destino = this._nomeLivre(parentOf(destino), baseOf(destino));
+    this.log(`Vídeo convertido para MP4 antes de enviar (${info.motivo}): ${destPath} → ${destino}`);
+    return { ficheiro: mp4, destino, bytes: fs.statSync(mp4).size, guardar: !!guardar };
+  }
+
+  /** Fica com o MP4 convertido neste PC (pasta das Definições), em vez de o apagar. Nunca falha o envio. */
+  _guardarMp4(mp4, destinoNuvem) {
+    try {
+      const alvo = conversao.guardarCopia(mp4, destinoNuvem);
+      this.log(`Cópia do MP4 guardada neste PC: ${alvo}`);
+      return alvo;
+    } catch (e) {
+      this.log(`Não foi possível guardar a cópia do MP4 (${destinoNuvem}): ${e.message}`);
+      try { fs.rmSync(mp4, { force: true }); } catch {}
+      return null;
+    }
+  }
+
+  async _converterComProgresso(ficheiro, info, nome, { leve = false } = {}) {
+    const ctl = new AbortController();
+    const tConv = this._track(leve ? 'a criar a versão leve' : 'a converter para MP4', nome, 100, () => ctl.abort());
+    try {
+      return await conversao.converter(ficheiro, info, {
+        leve,
+        pastaTmp: this.tmpDir,
+        sinal: ctl.signal,
+        onProgresso: (f) => { tConv.done = Math.round(f * 100); this.onActivity(); },
+      });
+    } catch (e) {
+      if (e.code === 'ECANCELED') throw e;
+      this.log(`Conversão para MP4 falhou (${nome}): ${e.message}`);
+      return null;
+    } finally { this._untrack(tConv); }
+  }
+
+  /** «Converter para MP4» nos vídeos que já estão na nuvem: baixa, converte, envia o MP4 e recicla o original (com cópia opcional neste PC). */
+  async _converterExistentes(caminhos, { guardar = false, leve = false } = {}) {
+    for (const p of caminhos) {
+      const node = this.index.get(p);
+      const b = this._backendDe(p);
+      if (!node || node.type !== 'file' || !b) continue;
+      let tmp = null;
+      let mp4 = null;
+      try {
+        tmp = await this._baixarNoParaTemp(node);
+        const info = await conversao.analisar(tmp, baseOf(p));
+        if (!info) continue;
+        mp4 = await this._converterComProgresso(tmp, info, baseOf(p), { leve });
+        if (!mp4) continue;
+        if (leve) {
+          // Versão leve: fica ao lado do original, que se mantém (para ver por streaming numa ligação lenta)
+          let dl = p.replace(/\.[^./]+$/, '') + ' (leve).mp4';
+          if (this.index.get(dl)) dl = this._nomeLivre(parentOf(dl), baseOf(dl));
+          const tUp = this._track(b.kind === 'gdrive' ? 'enviando (Google Drive)' : 'enviando (Telegram td1:)', baseOf(dl), fs.statSync(mp4).size);
+          try {
+            await b.b.uploadArquivo({ caminhoLocal: mp4, caminhoDrive: dl, index: this.index, onProgress: (d, t) => { tUp.done = d; tUp.total = t; this.onActivity(); } });
+          } finally { this._untrack(tUp); }
+          if (guardar) { this._guardarMp4(mp4, dl); mp4 = null; }
+          this.log(`Versão leve criada: ${p} → ${dl}`);
+          continue;
+        }
+        let destino = p.replace(/\.[^./]+$/, '') + '.mp4';
+        const mesmoNome = destino.toLowerCase() === p.toLowerCase();
+        if (mesmoNome) destino = p.replace(/\.[^./]+$/, '') + ' (MP4).mp4';
+        if (this.index.get(destino)) destino = this._nomeLivre(parentOf(destino), baseOf(destino));
+        const tUp = this._track(b.kind === 'gdrive' ? 'enviando (Google Drive)' : 'enviando (Telegram td1:)', baseOf(destino), fs.statSync(mp4).size);
+        try {
+          await b.b.uploadArquivo({ caminhoLocal: mp4, caminhoDrive: destino, index: this.index, onProgress: (d, t) => { tUp.done = d; tUp.total = t; this.onActivity(); } });
+        } finally { this._untrack(tUp); }
+        await b.b.apagar(p, { lixo: true, index: this.index });
+        if (mesmoNome) { try { await b.b.mover(destino, p, { index: this.index }); } catch {} }
+        if (guardar) { this._guardarMp4(mp4, mesmoNome ? p : destino); mp4 = null; }
+        this.log(`Convertido para MP4: ${p} (${info.motivo || 'formato'}) → ${mesmoNome ? p : destino}`);
+      } catch (e) {
+        this.log(`Converter para MP4 falhou (${p}): ${e.message}`);
+      } finally {
+        if (tmp) try { fs.rmSync(tmp, { force: true }); } catch {}
+        if (mp4) try { fs.rmSync(mp4, { force: true }); } catch {}
+      }
     }
   }
 
@@ -2219,7 +2477,8 @@ class DriveServer {
     let aborted = false;
     // Leituras do próprio servidor (miniaturas) não enchem a lista de transferências do painel
     const interno = req.headers['x-teldra-interno'] === '1';
-    const t = interno ? { done: 0, interno: true } : this._track('baixando', baseOf(node.path), isGdoc ? 0 : (end - start + 1), () => {
+    const rotuloTv = req.headers['x-teldra-rotulo'] === 'tv'; // leituras da transmissão para a TV (src/transmitir.js)
+    const t = interno ? { done: 0, interno: true } : this._track(rotuloTv ? 'a transmitir' : 'baixando', baseOf(node.path), isGdoc ? 0 : (end - start + 1), () => {
       aborted = true;
       try { res.destroy(); } catch {}
     });

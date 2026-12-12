@@ -204,10 +204,11 @@
 <div class="miniplayer" id="miniPlayer">
   <div class="mini-cover" id="mpCover" style="display:none"><div class="audio-disc">🎵</div></div>
   <div class="mini-title" id="mpTitle" translate="no">—</div>
+  <div class="mini-cast" id="mpCastInfo" translate="no"></div>
   <div class="p-btns">
-    <button class="p-btn" onclick="playerPrev()" title="Anterior">⏮</button>
+    <button class="p-btn" onpointerdown="segurarSalto(event,-1)" onclick="playerPrev()" title="Anterior">⏮</button>
     <button class="p-btn play" id="mpPlayBtn" onclick="playerTogglePlay()">▶</button>
-    <button class="p-btn" onclick="playerNext()" title="Seguinte">⏭</button>
+    <button class="p-btn" onpointerdown="segurarSalto(event,1)" onclick="playerNext()" title="Seguinte">⏭</button>
     <button class="p-btn" id="mpRepeatBtn" onclick="playerCycleRepeat()" title="Repetir">🔁</button>
     <button class="p-btn" id="mpShuffleBtn" onclick="playerToggleShuffle()" title="Aleatório">🔀</button>
   </div>
@@ -217,6 +218,8 @@
     <span id="mpDur">0:00</span>
   </div>
   <div class="p-btns">
+    <button class="p-btn" id="mpCastBtn" data-cast-btn onclick="abrirTransmitir(event)" title="Transmitir para a TV (Chromecast ou DLNA)"><svg class="ico-cast" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M21 3H3c-1.1 0-2 .9-2 2v3h2V5h18v14h-7v2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM1 18v3h3c0-1.66-1.34-3-3-3zm0-4v2c2.76 0 5 2.24 5 5h2c0-3.87-3.13-7-7-7zm0-4v2c4.97 0 9 4.03 9 9h2c0-6.08-4.93-11-11-11z"/><path class="ico-cast-on" fill="currentColor" d="M19 7H5v1.63c3.96 1.28 7.09 4.41 8.37 8.37H19V7z"/></svg></button>
+    <button class="p-btn mini-cast-parar" onclick="transmitirParar(false)" title="Parar a transmissão">⏹</button>
     <button class="p-btn" onclick="restoreMediaModal()" title="Abrir leitor">⤢</button>
     <button class="p-btn" onclick="stopPlayer()" title="Fechar leitor">✕</button>
   </div>
@@ -234,6 +237,7 @@
       <div style="display:flex;gap:6px;align-items:center">
         <button class="btn sm" id="pvMinBtn" style="display:none" onclick="minimizeMediaModal()" title="Minimizar para continuar a navegar">🗕 Minimizar</button>
         <button class="btn sm" id="pvMaxBtn" style="display:none" onclick="toggleModalMaximize('previewModal')" title="Maximizar / Restaurar janela">🗖</button>
+        <button class="btn sm" id="pvCast" data-cast-btn style="display:none" onclick="abrirTransmitir(event)" title="Transmitir para a TV (Chromecast ou DLNA)"><svg class="ico-cast" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M21 3H3c-1.1 0-2 .9-2 2v3h2V5h18v14h-7v2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM1 18v3h3c0-1.66-1.34-3-3-3zm0-4v2c2.76 0 5 2.24 5 5h2c0-3.87-3.13-7-7-7zm0-4v2c4.97 0 9 4.03 9 9h2c0-6.08-4.93-11-11-11z"/><path class="ico-cast-on" fill="currentColor" d="M19 7H5v1.63c3.96 1.28 7.09 4.41 8.37 8.37H19V7z"/></svg> <span>Transmitir</span></button>
         <button class="btn sm" id="pvSistema" style="display:none" onclick="abrirAtualNoSistema()" title="Abrir no VLC, se houver; senão pelo disco montado, com o programa do sistema">↗ Programa do sistema</button>
         <a class="btn primary sm" id="pvDownload" href="#" download>↓ Descarregar</a>
         <button class="btn sm" onclick="closePreview()">✕</button>
@@ -276,12 +280,15 @@
         </div>
 
         <div class="set-card" id="cardIdioma">
-          <b translate="no">Idioma · Language</b>
-          <label style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px" translate="no">
-            <select id="selIdioma" onchange="mudarIdioma(this.value)">
-              <option value="auto">Automático · Automatic</option>
+          <!-- Ícone universal de idioma (文A) e cada língua no seu próprio nome: reconhece-se sem ler a língua atual -->
+          <b class="idioma-tit"><svg class="ico-idioma" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/></svg> <span>Idioma</span></b>
+          <label class="idioma-esc" translate="no">
+            <svg class="ico-idioma" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/></svg>
+            <select id="selIdioma" onchange="mudarIdioma(this.value)" aria-label="Idioma · Language · 语言" title="Idioma · Language · 语言">
+              <option value="auto">🌐 Auto</option>
               <option value="pt">Português</option>
               <option value="en">English</option>
+              <option value="zh">简体中文</option>
             </select>
           </label>
         </div>
@@ -403,6 +410,24 @@
             </select>
           </div>
           <label class="switch"><input type="checkbox" id="chkMiniVideo" onchange="guardarMiniVideo(this.checked)"><span>Mostrar fotogramas dos vídeos nas Miniaturas (precisa do ffmpeg; feitos em segundo plano e guardados)</span></label>
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <label for="selConversaoVideo" style="font-size:13px">Vídeos que a TV e o Chromecast não mostram (Xvid/DivX em .avi, WMV, MPEG-2…), ao enviar:</label>
+            <select id="selConversaoVideo" onchange="guardarConversaoVideo(this.value)">
+              <option value="perguntar">Perguntar cada vez</option>
+              <option value="converter">Converter sempre para MP4 antes de enviar</option>
+              <option value="assim">Enviar sempre como estão</option>
+            </select>
+            <label for="selConversaoGuardar" style="font-size:13px">Depois de enviar o MP4 convertido, o ficheiro deste PC:</label>
+            <select id="selConversaoGuardar" onchange="guardarConversaoGuardar()">
+              <option value="apagar">Apagar (só fica na nuvem)</option>
+              <option value="pasta">Guardar uma cópia numa pasta deste PC</option>
+            </select>
+            <div id="conversaoPastaBox" style="display:flex;gap:6px;align-items:center">
+              <input type="text" id="txtConversaoPasta" style="flex:1" translate="no" spellcheck="false">
+              <button class="btn" onclick="guardarConversaoGuardar()">Gravar pasta</button>
+            </div>
+            <p style="margin:0;font-size:12px;color:var(--muted,#8b9bb4)">As cópias ficam com as mesmas subpastas da nuvem. Assim não tens de baixar o vídeo convertido do Telegram e podes substituir tu o original no teu PC.</p>
+          </div>
         </div>
       </div>
 
@@ -582,7 +607,7 @@
             </div>
           </div>
           <div><button class="btn primary sm" onclick="saveTelegramRate()">Guardar Limites de Taxa</button></div>
-          <div style="font-size:11.5px;color:var(--muted)">Podes escolher uma bolinha (preenche as caixas) ou escrever valores personalizados nas caixas — ao editar à mão, as bolinhas desselezionam. Ambos os padrões ficam a ≈ 20 pedidos/s (o Telegram trava a ~5/s sustentado, rajadas de ~10). Em FloodWait o Teldra espera o tempo pedido pelo Telegram, retoma com 1 worker e o dobro do intervalo e volta sozinho ao ritmo normal (os workers dobram a cada 2 minutos sem novo FloodWait). A caixa de transferências mostra-o de forma discreta.</div>
+          <div style="font-size:11.5px;color:var(--muted)">Podes escolher um dos dois modos acima (preenche as caixas) ou escrever os teus valores nas caixas; ao escrever à mão, nenhum dos modos fica marcado. Ambos os padrões ficam a ≈ 20 pedidos/s (o Telegram trava a ~5/s sustentado, rajadas de ~10). Em FloodWait o Teldra espera o tempo pedido pelo Telegram, retoma com 1 worker e o dobro do intervalo e volta sozinho ao ritmo normal (os workers dobram a cada 2 minutos sem novo FloodWait). A caixa de transferências mostra-o de forma discreta.</div>
         </div>
 
         <div class="set-card" id="loginCard">
@@ -708,7 +733,7 @@
     <div class="modal-bd">
       <div class="field"><label>Nome do disco</label><input id="canalCriarNome" placeholder="Ex.: Fotos" maxlength="93" oninput="atualizarPreviaCanal()"><div style="font-size:11px;color:var(--muted);text-align:right" id="canalCriarConta">0 / 93</div></div>
       <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><input type="checkbox" id="canalCriarCompat" checked onchange="atualizarPreviaCanal()"> <span><b>Compatível com TeleDrive</b><br><span style="color:var(--muted);font-size:12px">O canal chama-se "TeleDrive …" e também funciona nas apps TeleDrive (Windows e Android). Sem isto, o nome fica livre e o disco só funciona no Teldra (podes ligar a compatibilidade mais tarde).</span></span></label>
-      <div style="font-size:12px;color:var(--muted)">Nome do canal no Telegram: <b id="canalCriarPrevia">TeleDrive</b><br>O fim " (NÃO APAGAR NO TELEGRAM)" protege o canal contra apagamentos por engano e não aparece no Teldra.</div>
+      <div style="font-size:12px;color:var(--muted)">Nome do canal no Telegram: <b id="canalCriarPrevia">TeleDrive</b><br>O aviso no fim do nome («não apagar no Telegram», na língua do Teldra) protege o canal contra apagamentos por engano e não aparece no Teldra.</div>
       <fieldset style="border:0;border-top:1px solid var(--line,#1f2937);margin:4px 0 0;padding:10px 0 0;display:flex;flex-direction:column;gap:8px;font-size:13px">
         <legend style="font-weight:600;padding:0 6px 0 0">Encriptação dos envios</legend>
         <label style="display:flex;gap:8px;align-items:flex-start"><input type="radio" name="canalCriarCifra" value="nao" checked> <span>Desligada</span></label>
@@ -869,6 +894,29 @@
   </div>
 </div>
 
+<!-- Teldra Live: rede Wi-Fi e energia do PC (cliente/15-quiosque.js) -->
+<div class="modal-bg" id="quiosqueModal">
+  <div class="modal">
+    <div class="modal-hd">
+      <h3>Rede e energia</h3>
+      <button class="btn sm" onclick="fecharQuiosque()">✕</button>
+    </div>
+    <div class="modal-bd" style="gap:10px">
+      <div style="display:flex;align-items:center;gap:8px">
+        <b>Rede Wi-Fi</b>
+        <span class="quiosque-estado" id="quiosqueEstado"></span>
+        <button class="btn sm" style="margin-left:auto" onclick="procurarRedesWifi()">Procurar de novo</button>
+      </div>
+      <div class="quiosque-redes" id="quiosqueRedes"></div>
+    </div>
+    <div class="modal-ft">
+      <button class="btn" onclick="fecharQuiosque();reiniciarTeldra()">Reiniciar o Teldra</button>
+      <button class="btn" onclick="energiaDoPc('reiniciar')">Reiniciar o PC</button>
+      <button class="btn danger" onclick="energiaDoPc('desligar')">Desligar o PC</button>
+    </div>
+  </div>
+</div>
+
 <!-- Sincronizar pastas (cliente/12-sincronizacao.js) -->
 <div class="modal-bg" id="syncModal">
   <div class="modal wide sync-modal">
@@ -898,6 +946,28 @@
       <button class="btn" onclick="decidirConflito('saltar')" title="Não envia este ficheiro">Saltar</button>
       <button class="btn" onclick="decidirConflito('manter')" title="Envia com outro nome: «nome (cópia)»">Manter os dois</button>
       <button class="btn primary" onclick="decidirConflito('substituir')" title="O novo troca o que está no disco">Substituir</button>
+    </div>
+  </div>
+</div>
+<div class="modal-bg" id="conversaoModal">
+  <div class="modal" style="max-width:560px">
+    <div class="modal-hd"><h3>Vídeo que a TV não consegue mostrar</h3></div>
+    <div class="modal-bd">
+      <div class="conflito-caixa">
+        <div style="font-weight:600;word-break:break-all" id="conversaoNome" translate="no"></div>
+        <div class="conflito-lado"><span>Formato da imagem</span><b id="conversaoMotivo" translate="no"></b></div>
+        <div class="conflito-lado"><span>Tamanho</span><b id="conversaoTamanho"></b></div>
+      </div>
+      <p style="margin:0;font-size:13px"><b>Converter para MP4 (recomendado)</b>: o Teldra converte o vídeo neste PC para H.264 e envia só o MP4. A TV, o Chromecast e os telemóveis passam a mostrar a imagem. Demora (minutos, conforme o PC) e usa muito o processador; a qualidade fica praticamente igual e o tamanho parecido. O ficheiro original no teu PC não é tocado.</p>
+      <p style="margin:0;font-size:13px"><b>Enviar assim</b>: envia já, sem esperar. No Chromecast só se ouve o som e se veem as legendas (no telemóvel abre pelo VLC do Teldra, que converte na hora e aquece o telemóvel). Podes converter mais tarde com «Converter para MP4», mas aí o vídeo tem de ser baixado e enviado outra vez.</p>
+      <label id="conversaoTodosBox" style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="conversaoTodos"> <span>Fazer o mesmo para os outros vídeos à espera <span id="conversaoTodosN"></span></span></label>
+      <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><input type="checkbox" id="conversaoGuardar"> <span>Guardar também uma cópia do MP4 neste PC, em <b id="conversaoPasta" translate="no" style="word-break:break-all"></b></span></label>
+      <label style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="conversaoLembrar"> <span>Não voltar a perguntar (muda-se nas Definições)</span></label>
+      <p style="margin:0;font-size:12px;color:var(--muted,#8b9bb4)">Sem resposta em 3 minutos, o vídeo é enviado assim.</p>
+    </div>
+    <div class="modal-ft" style="flex-wrap:wrap">
+      <button class="btn" onclick="responderConversao('assim')">Enviar assim</button>
+      <button class="btn primary" onclick="responderConversao('converter')">Converter para MP4</button>
     </div>
   </div>
 </div>

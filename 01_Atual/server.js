@@ -115,8 +115,11 @@ const { MotorCifra } = require('./src/motor-cifra');
 const { lerChaveEmbutida, chaveDoAmbiente } = require('./src/chave-api');
 const { normalizarRate } = require('./src/telegram');
 const { montarComRclone, abrirJanelaApp, encontrarRclone, rotuloVolume, pastaLivreLinux, limparMontagensOrfas } = require('./src/rclone-mount');
-const { abrirJanelaPainel, fecharJanelaPainel, focarJanelaPainel, iniciarBandeja } = require('./src/janela');
+const { abrirJanelaPainel, fecharJanelaPainel, focarJanelaPainel, iniciarBandeja, idiomaBandeja } = require('./src/janela');
 const { encontrarFerramentaMedia, encontrarVlc } = require('./src/media-subs');
+const quiosque = require('./src/quiosque');
+const conversaoVideo = require('./src/conversao-video');
+const transmitir = require('./src/transmitir');
 const miniaturas = require('./src/miniaturas');
 const EXT_MEDIA_SISTEMA = /\.(mp4|m4v|mkv|webm|avi|mov|wmv|flv|mpg|mpeg|ts|m2ts|3gp|ogv|vob|rmvb|rm|mp3|m4a|aac|flac|ogg|oga|opus|wav|wma|mka)$/i;
 const { listarLetrasWindows, estadoArranqueAutomatico, definirArranqueAutomatico } = require('./src/system-settings');
@@ -210,6 +213,9 @@ async function fazerLoginCli(cfg, usarQr) {
 // ==================== SERVIDOR MULTI-NUVEM ====================
 async function iniciarServidor(cfg, opts) {
   // Fotogramas dos vídeos nas Miniaturas: só com ffmpeg; guardados para sempre em dados/miniaturas
+  transmitir.configurar({ log });
+  conversaoVideo.configurar({ preferencia: cfg.conversaoVideo || 'perguntar', aoMudar: (p) => { cfg.conversaoVideo = p; gravarConfig(cfg); } });
+  conversaoVideo.configurarGuardar({ modo: cfg.conversaoGuardar || 'apagar', pasta: cfg.conversaoPasta || '', aoMudar: (g) => { cfg.conversaoGuardar = g.modo; cfg.conversaoPasta = g.pasta; gravarConfig(cfg); } });
   miniaturas.configurarVideo({ ligado: cfg.miniaturasVideo !== false, dir: path.join(DIR, 'miniaturas'), ffmpeg: () => encontrarFerramentaMedia('ffmpeg') });
   // Miniaturas: sem limite por omissão (só o botão «Apagar miniaturas» as remove).
   require('./src/fila-miniaturas').configurar({ dir: path.join(DIR, 'miniaturas'), maxBytes: normalizarConfigCache(cfg.cache).miniaturasMaxMb * 1024 * 1024 });
@@ -256,6 +262,7 @@ async function iniciarServidor(cfg, opts) {
   let server = null;
   // Discos do Telegram: lista vinda do Telegram e montagens extra (uma letra por disco).
   let listaCanais = { discos: [], outros: [], semMarca: [] };
+  canais.definirLingua(idiomaBandeja(cfg.idioma || 'auto')); // língua dos avisos nos discos novos
   const extras = new Map(); // id do canal -> { ponte, index, server, mount, disco }
   // Discos secundários ativos no painel (além do disco de destino): id -> { disco, ponte, index, srv }
   const painel = new Map();
@@ -820,8 +827,10 @@ async function iniciarServidor(cfg, opts) {
       letras,
       palavraApagar: canais.PALAVRA_APAGAR,
       prefixo: canais.PREFIXO,
-      maxNomeCompat: canais.MAX_NOME_COMPAT,
-      maxNomeLivre: canais.MAX_NOME_LIVRE,
+      // Limites e sufixo na língua dos avisos (o sufixo muda de tamanho com a língua)
+      sufixo: canais.LINGUAS[canais.obterLingua()].sufixo,
+      maxNomeCompat: 128 - canais.LINGUAS[canais.obterLingua()].sufixo.length - (canais.PREFIXO.length + 1),
+      maxNomeLivre: 128 - canais.LINGUAS[canais.obterLingua()].sufixo.length,
       marcaTeleDrive: canais.MARCA,
       marcaTeldra: canais.MARCA_TELDRA,
       discos: listaCanais.discos.map((d) => {
@@ -1046,6 +1055,7 @@ async function iniciarServidor(cfg, opts) {
       const pontos = [montagens.telegram && montagens.telegram.ponto, montagens.gdrive && montagens.gdrive.ponto, ...pontosExtras()].filter(Boolean);
       const ponto = pontos.find((p) => p.toLowerCase() === pedido);
       if (!ponto) throw erroCanal('Esse disco não está montado pelo Teldra.', 'ENOENT');
+      if (quiosque.emQuiosque()) throw erroCanal('No Teldra Live não há gestor de ficheiros: use o próprio painel.', 'ENOTSUP');
       const { spawn } = require('child_process');
       const alvo = /^[A-Za-z]:$/.test(ponto) ? ponto + '\\' : ponto;
       const cmd = process.platform === 'win32' ? 'explorer.exe' : (process.platform === 'darwin' ? 'open' : 'xdg-open');
@@ -1318,6 +1328,23 @@ async function iniciarServidor(cfg, opts) {
         await desligar({ manterJanela: true });
       }, 300);
       return { ok: true };
+    },
+    // ---- Modo quiosque (Teldra Live): rede Wi‑Fi e energia do PC a partir do painel ----
+    async quiosqueWifiLista(body = {}) {
+      if (!quiosque.emQuiosque()) throw erroCanal('Só no Teldra Live.', 'EPERM');
+      return quiosque.listarWifi({ procurar: body.procurar !== false });
+    },
+    async quiosqueWifiLigar(body = {}) {
+      if (!quiosque.emQuiosque()) throw erroCanal('Só no Teldra Live.', 'EPERM');
+      const r = await quiosque.ligarWifi({ ssid: body.ssid, senha: body.senha });
+      log(`[Rede] Ligado à rede Wi-Fi «${r.ssid}».`);
+      return r;
+    },
+    async quiosqueEnergia(body = {}) {
+      if (!quiosque.emQuiosque()) throw erroCanal('Só no Teldra Live.', 'EPERM');
+      const acao = body.acao === 'reiniciar' ? 'reboot' : 'poweroff';
+      log(acao === 'reboot' ? 'A reiniciar o PC a pedido do painel...' : 'A desligar o PC a pedido do painel...');
+      return quiosque.energia(acao);
     },
     async servidorSair(body = {}) {
       log(`Pedido para sair do ${TELDRA_NOME} (${body && body.origem ? String(body.origem).slice(0, 40) : 'sem origem'}).`);
@@ -2153,8 +2180,11 @@ async function iniciarServidor(cfg, opts) {
         syncPaused: !!cfg.syncPaused,
         aoFecharJanela: cfg.aoFecharJanela === 'sair' ? 'sair' : 'bandeja',
         miniaturasVideo: cfg.miniaturasVideo !== false,
-        idioma: ['pt', 'en'].includes(cfg.idioma) ? cfg.idioma : 'auto',
+        conversaoVideo: conversaoVideo.obterPreferencia(),
+        conversaoGuardar: conversaoVideo.obterGuardar(),
+        idioma: ['pt', 'en', 'zh'].includes(cfg.idioma) ? cfg.idioma : 'auto',
         bandejaAtiva: !!bandeja,
+        quiosque: quiosque.emQuiosque(),
         componentes: {
           ffmpeg: !!encontrarFerramentaMedia('ffmpeg'), vlc: encontrarVlc() ? encontrarVlc().nome : '',
           winfsp: process.platform === 'win32'
@@ -2172,15 +2202,33 @@ async function iniciarServidor(cfg, opts) {
         cfg.aoFecharJanela = body.aoFecharJanela;
         gravarConfig(cfg);
       }
+      if (['perguntar', 'converter', 'assim'].includes(body.conversaoVideo)) conversaoVideo.definirPreferencia(body.conversaoVideo);
+      if (body.conversaoGuardar && typeof body.conversaoGuardar === 'object') {
+        const g = body.conversaoGuardar;
+        if (typeof g.pasta === 'string' && g.pasta.trim() && !path.isAbsolute(g.pasta.trim())) {
+          throw new Error('A pasta para as cópias do MP4 tem de ser um caminho completo (ex.: C:\\Users\\…\\Videos).');
+        }
+        conversaoVideo.definirGuardar({ modo: g.modo, pasta: typeof g.pasta === 'string' ? g.pasta : undefined });
+      }
       if (typeof body.miniaturasVideo === 'boolean') {
         cfg.miniaturasVideo = body.miniaturasVideo;
         gravarConfig(cfg);
         miniaturas.configurarVideo({ ligado: body.miniaturasVideo });
       }
       // Idioma escolhido no painel: o ícone da bandeja recomeça já no idioma novo.
-      if (['auto', 'pt', 'en'].includes(body.idioma) && body.idioma !== (cfg.idioma || 'auto')) {
+      if (['auto', 'pt', 'en', 'zh'].includes(body.idioma) && body.idioma !== (cfg.idioma || 'auto')) {
+        const linguaAntes = idiomaBandeja(cfg.idioma || 'auto');
         cfg.idioma = body.idioma;
         gravarConfig(cfg);
+        // Avisos dos discos no Telegram (título, descrição, mensagem fixada) passam para a língua nova, em segundo plano
+        const linguaNova = idiomaBandeja(cfg.idioma);
+        canais.definirLingua(linguaNova);
+        if (linguaNova !== linguaAntes && tg) {
+          const tgAgora = tg;
+          canais.mudarLinguaDiscos(tgAgora, linguaNova, { log })
+            .then((r) => { log(`[Discos] Avisos no Telegram em «${linguaNova}» (${r.mudados} título(s) de ${r.discos} disco(s)).`); atualizarListaCanais().catch(() => {}); })
+            .catch((e) => log(`[Discos] Não foi possível mudar a língua dos avisos: ${e.message || e}`));
+        }
         if (bandeja) {
           const antiga = bandeja;
           bandeja = null;
@@ -2574,8 +2622,10 @@ async function iniciarServidor(cfg, opts) {
   if (process.platform === 'win32') {
     setInterval(() => { require('./src/tipos-google').registarNoSistema({ appDir: __dirname, log: () => {} }); }, 2 * 60 * 1000).unref();
   }
-  bandeja = iniciarBandeja(__dirname, log, DIR, cfg.idioma);
-  if (bandeja) log('A pôr o ícone do Teldra na bandeja de notificações...');
+  // No Teldra Live (quiosque) não há bandeja: o painel ocupa o ecrã todo
+  bandeja = quiosque.emQuiosque() ? null : iniciarBandeja(__dirname, log, DIR, cfg.idioma);
+  if (quiosque.emQuiosque()) log('Modo quiosque (Teldra Live): sem bandeja nem gestor de ficheiros.');
+  else if (bandeja) log('A pôr o ícone do Teldra na bandeja de notificações...');
   else log('Sem ícone na bandeja neste sistema.');
   log('Ao fechar o painel: ' + (cfg.aoFecharJanela === 'sair' ? 'sair do Teldra (escolhido nas Definições).' : 'fica na bandeja.'));
 

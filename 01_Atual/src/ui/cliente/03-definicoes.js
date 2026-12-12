@@ -173,7 +173,8 @@ function montarCanalUi(id) {
   if (p === null) return;
   acaoCanal('montar', id, { point: p.trim() || 'auto' });
 }
-const SUFIXO_CANAL = ' (NÃO APAGAR NO TELEGRAM)';
+// O sufixo vem do servidor, na língua do Teldra (src/canais.js LINGUAS)
+function sufixoCanal() { return (canaisUi.dados && canaisUi.dados.sufixo) || ' (NÃO APAGAR NO TELEGRAM)'; }
 function limiteNome(compat) {
   const d = canaisUi.dados || {};
   return compat ? (d.maxNomeCompat || 93) : (d.maxNomeLivre || 103);
@@ -183,7 +184,7 @@ function tituloTelegram(nome, compat) {
   const n = String(nome || '').replace(/\s+/g, ' ').trim();
   let base = n;
   if (compat) base = !n ? 'TeleDrive' : (n.indexOf('TeleDrive') === 0 ? n : 'TeleDrive ' + n);
-  return base ? base + SUFIXO_CANAL : '';
+  return base ? base + sufixoCanal() : '';
 }
 function prepararCampoNome(input, conta, compat) {
   const max = limiteNome(compat);
@@ -260,7 +261,7 @@ function atualizarAvisoAdotar() {
   if (!c) return;
   const compat = document.getElementById('canalAdotarCompat').checked;
   let t = 'No Telegram o canal passa a chamar-se <b>' + escH(compat ? c.tituloNovo : c.tituloNovoSoTeldra) + '</b>'
-    + (compat && c.mudaTitulo ? ', para as apps TeleDrive o reconhecerem' : '') + '. O fim " (NÃO APAGAR NO TELEGRAM)" não aparece no Teldra. ';
+    + (compat && c.mudaTitulo ? ', para as apps TeleDrive o reconhecerem' : '') + '. O aviso no fim do nome não aparece no Teldra. ';
   t += compat ? 'É acrescentada a marca <code>#teledrive-storage</code> e um aviso à descrição. ' : 'É acrescentada a marca <code>#teldra-storage</code> e um aviso à descrição; o disco só funciona no Teldra. ';
   t += 'Também fica fixada no canal uma mensagem a explicar que é um disco. Os ficheiros que já estiverem no canal podem aparecer no disco.';
   document.getElementById('canalAdotarAviso').innerHTML = t;
@@ -846,6 +847,17 @@ async function refreshSettings() {
     document.getElementById(s.aoFecharJanela === 'sair' ? 'radFecharSair' : 'radFecharBandeja').checked = true;
     const cmv = document.getElementById('chkMiniVideo');
     if (cmv) { cmv.checked = s.miniaturasVideo !== false; cmv.disabled = !(s.componentes && s.componentes.ffmpeg); }
+    const scv = document.getElementById('selConversaoVideo');
+    if (scv) { scv.value = s.conversaoVideo || 'perguntar'; scv.disabled = !(s.componentes && s.componentes.ffmpeg); }
+    const scg = document.getElementById('selConversaoGuardar');
+    if (scg) {
+      const g = s.conversaoGuardar || {};
+      scg.value = g.modo === 'pasta' ? 'pasta' : 'apagar';
+      scg.disabled = !(s.componentes && s.componentes.ffmpeg);
+      const tp = document.getElementById('txtConversaoPasta');
+      if (tp && document.activeElement !== tp) tp.value = g.pasta || '';
+      document.getElementById('conversaoPastaBox').style.display = scg.value === 'pasta' ? 'flex' : 'none';
+    }
     document.getElementById('aoFecharHint').textContent = s.bandejaAtiva
       ? 'Na bandeja, clique no ícone para voltar a abrir o painel; o clique direito tem Abrir, Fechar painel, Reiniciar e Sair.'
       : 'Neste sistema não há ícone na bandeja: com «Minimizar», a ' + document.title + ' continua a funcionar e volta a abrir pelo atalho Iniciar-Teldra.';
@@ -1226,6 +1238,24 @@ async function saveAutoMount(target, val) {
   } catch (e) { toast('Erro: ' + e.message); }
 }
 
+async function guardarConversaoVideo(val) {
+  try {
+    await api('/_api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversaoVideo: val }) });
+    toast(val === 'converter' ? 'Os vídeos que a TV não mostra passam a ser convertidos para MP4 antes de enviar.' : val === 'assim' ? 'Os vídeos passam a ir como estão, sem perguntar.' : 'O Teldra pergunta antes de enviar um vídeo que a TV não mostra.');
+  } catch (e) { toast('Erro: ' + e.message, 5000); await refreshSettings(); }
+}
+
+async function guardarConversaoGuardar() {
+  const modo = document.getElementById('selConversaoGuardar').value;
+  const pasta = document.getElementById('txtConversaoPasta').value.trim();
+  document.getElementById('conversaoPastaBox').style.display = modo === 'pasta' ? 'flex' : 'none';
+  try {
+    await api('/_api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversaoGuardar: { modo, pasta } }) });
+    toast(modo === 'pasta' ? 'Os MP4 convertidos ficam também numa pasta deste PC.' : 'Os MP4 convertidos são apagados deste PC depois de enviados.');
+  } catch (e) { toast('Erro: ' + e.message, 5000); }
+  await refreshSettings();
+}
+
 async function guardarMiniVideo(val) {
   try {
     await api('/_api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ miniaturasVideo: !!val }) });
@@ -1468,3 +1498,5 @@ async function saveTelegramRate() {
   } catch (e) { toast('Erro: ' + e.message); }
 }
 
+
+// ---- Definições > Limites de Taxa: medir a velocidade de descarga do Telegram com 1, 2, 4 e 8 pedidos ----

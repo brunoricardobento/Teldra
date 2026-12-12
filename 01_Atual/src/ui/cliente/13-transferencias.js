@@ -243,6 +243,7 @@ async function lerTransferencias() {
       if (op) { op.total = so.total || 0; op.feitos = so.feitos || 0; }
     }
     renderTray(r.active || []);
+    if (typeof mostrarPerguntasConversao === 'function') mostrarPerguntasConversao(r.perguntasConversao || []);
     if (typeof r.montagens === 'string') {
       // Primeira resposta (painel acabado de abrir) ou servidor de volta depois de Reiniciar:
       // relê sempre, porque os discos podem ter montado entretanto.
@@ -256,8 +257,12 @@ async function lerTransferencias() {
     // Acabou um lote: a lista da pasta mostra logo os ficheiros novos.
     if (vigiaTransf.tinhaTrabalho && !temTrabalho) { try { loadList(); } catch (e) {} }
     vigiaTransf.tinhaTrabalho = temTrabalho;
+    vigiaTransf.falhas = 0;
   } catch (e) {
     vigiaTransf.montagens = undefined; // servidor em baixo (ex.: Reiniciar): ao voltar, o estado dos discos é relido
+    // Servidor sem responder: as leituras dele já não existem; não deixar linhas «baixando» congeladas no painel
+    vigiaTransf.falhas = (vigiaTransf.falhas || 0) + 1;
+    if (vigiaTransf.falhas >= 3) { if (state.status) state.status.active = []; try { renderTray([]); } catch (e2) {} }
   } finally { vigiaTransf.ocupado = false; vigiaTransf.ultimo = Date.now(); }
 }
 setInterval(function () {

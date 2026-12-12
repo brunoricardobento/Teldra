@@ -33,12 +33,21 @@ function ligarJanelaViva() {
 async function esperarServidorEVoltar() {
   mostrarAvisoServidor('⟳', 'A reiniciar o servidor…', 'A desmontar e voltar a montar os discos. O painel volta sozinho dentro de segundos.');
   try { if (_ligacaoJanela) _ligacaoJanela.close(); } catch {}
-  await new Promise(function (r) { setTimeout(r, 2500); });
-  for (let i = 0; i < 90; i++) {
+  // O servidor antigo continua a responder enquanto desmonta os discos (num PC ocupado, vários segundos).
+  // Recarregar nessa altura dava «127.0.0.1 recusou-se a ligar» quando ele fechava: só se recarrega
+  // quando responder o servidor NOVO (outro «arranque»).
+  let antigo = null, respondeu = false, caiu = false;
+  try { const r0 = await fetch('/_api/status', { cache: 'no-store' }); if (r0.ok) { respondeu = true; antigo = (await r0.json()).arranque || null; } } catch {}
+  await new Promise(function (r) { setTimeout(r, 1500); });
+  for (let i = 0; i < 120; i++) {
     try {
       const r = await fetch('/_api/status', { cache: 'no-store' });
-      if (r.ok) { location.reload(); return; }
-    } catch {}
+      if (r.ok) {
+        const d = await r.json().catch(function () { return {}; });
+        // Sem «arranque» (versão antiga ainda a correr): espera que o antigo caia pelo menos uma vez
+        if (antigo ? (d.arranque && d.arranque !== antigo) : (!respondeu || caiu)) { location.reload(); return; }
+      } else caiu = true;
+    } catch { caiu = true; }
     await new Promise(function (r) { setTimeout(r, 1000); });
   }
   mostrarAvisoServidor('⚠️', 'O servidor não voltou', 'Abra o Teldra pelo atalho Iniciar-Teldra. Os detalhes ficam em dados/servidor-err.log.');

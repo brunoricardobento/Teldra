@@ -33,7 +33,7 @@ function fakeStorage(inicial) {
     fixados: {},
     async fixarAviso(ref, texto, marca) {
       const atual = this.fixados[ref.id];
-      if (atual && atual.includes(marca)) return false;
+      if (atual && atual.includes(marca) && atual === texto) return false;
       this.fixados[ref.id] = texto;
       return true;
     },
@@ -416,6 +416,43 @@ t('Telegram > Dispositivos mostra o Teldra com a versão e o sistema reais (não
   assert.strictEqual(d.appVersion, pkg.version);
   assert.ok(/^(Windows|Linux|macOS|\w+) /.test(d.systemVersion), d.systemVersion);
   assert.ok(!/Xerife|TeleDisco/i.test(JSON.stringify(d)));
+});
+
+t('Língua dos avisos: reconhece o sufixo em pt/en/zh; mudar a língua reescreve título, descrição e fixada (prefixo e marcas intactos)', async () => {
+  for (const l of ['pt', 'en', 'zh']) {
+    const suf = canais.LINGUAS[l].sufixo;
+    assert.strictEqual(canais.nomeDeTitulo('TeleDrive Fotos' + suf), 'Fotos', l);
+    assert.strictEqual(canais.semSufixo('Arquivo' + suf), 'Arquivo', l);
+  }
+  const P = canais.LINGUAS.pt, E = canais.LINGUAS.en, Z = canais.LINGUAS.zh;
+  const s = fakeStorage([
+    { id: '1', title: 'TeleDrive' + P.sufixo, about: '#teledrive-storage\n' + P.aviso },
+    { id: '2', title: 'TeleDrive Fotos' + P.sufixo, about: 'As minhas fotos\n#teledrive-storage\n' + P.aviso },
+    { id: '3', title: 'Só meu' + P.sufixo, about: '#teldra-storage\n' + P.aviso },
+    { id: '4', title: 'TeleDrive ' + 'x'.repeat(98) + P.sufixo, about: '#teledrive-storage' },
+  ]);
+  for (const id of ['1', '2', '3']) s.fixados[id] = canais.textoFixado('pt');
+  const r = await canais.mudarLinguaDiscos(s, 'en', { pausaMs: 0 });
+  assert.strictEqual(r.discos, 4);
+  assert.strictEqual(s.chans[0].title, 'TeleDrive' + E.sufixo);
+  assert.strictEqual(s.chans[1].title, 'TeleDrive Fotos' + E.sufixo);
+  assert.strictEqual(s.chans[1].about, 'As minhas fotos\n#teledrive-storage\n' + E.aviso, 'texto do utilizador e marca ficam, aviso troca');
+  assert.strictEqual(s.chans[2].title, 'Só meu' + E.sufixo);
+  assert.ok(s.chans[2].about.includes('#teldra-storage') && !s.chans[2].about.includes(P.aviso));
+  assert.ok(s.chans[3].title.length <= 128 && s.chans[3].title.startsWith('TeleDrive ') && s.chans[3].title.endsWith(E.sufixo), 'nome comprido encurtado');
+  assert.strictEqual(s.fixados['2'], canais.textoFixado('en'));
+  assert.ok(s.fixados['2'].includes(canais.MARCA_AVISO_FIXADO));
+  const lista = await canais.listarCanais(s);
+  const nomes = lista.discos.map((d) => d.nome);
+  assert.ok(['Fotos', 'Só meu', 'TeleDrive'].every((n) => nomes.includes(n)) && nomes.some((n) => n.startsWith('xxx')), 'o Teldra mostra os nomes sem o aviso: ' + nomes)
+  await canais.mudarLinguaDiscos(s, 'zh', { pausaMs: 0 });
+  assert.strictEqual(s.chans[1].title, 'TeleDrive Fotos' + Z.sufixo);
+  assert.ok(s.chans[1].about.endsWith(Z.aviso) && !s.chans[1].about.includes(E.aviso));
+  // Discos novos na língua escolhida
+  const c = await canais.criarCanal(s, 'Música');
+  assert.strictEqual(c.title, 'TeleDrive Música' + Z.sufixo);
+  assert.strictEqual(c.nome, 'Música');
+  canais.definirLingua('pt');
 });
 
 (async () => {

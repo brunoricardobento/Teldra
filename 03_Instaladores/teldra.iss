@@ -41,57 +41,82 @@ UsedUserAreasWarning=no
 ShowLanguageDialog=auto
 
 [Languages]
-; O instalador escolhe sozinho pelo idioma do Windows (português ou inglês) e deixa mudar no início
+; O instalador escolhe sozinho pelo idioma do Windows (português, inglês ou chinês simplificado) e deixa mudar no início.
+; O ChineseSimplified.isl vai em idiomas\ (oficial do Inno Setup 6.5+), para compilar também em versões mais antigas.
 Name: "pt"; MessagesFile: "compiler:Languages\Portuguese.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "zh"; MessagesFile: "idiomas\ChineseSimplified.isl"
 
 [CustomMessages]
 pt.TipoCompleta=Completa (recomendada)
 en.TipoCompleta=Full (recommended)
+zh.TipoCompleta=完整安装（推荐）
 pt.TipoMinima=Mínima (só o Teldra)
 en.TipoMinima=Minimal (Teldra only)
+zh.TipoMinima=最小安装（仅 Teldra）
 pt.TipoEscolher=Escolher os componentes
 en.TipoEscolher=Choose the components
+zh.TipoEscolher=选择组件
 pt.CompPrincipal=Teldra (obrigatório)
 en.CompPrincipal=Teldra (required)
+zh.CompPrincipal=Teldra（必需）
 pt.CompWinFsp=WinFsp (necessário para os discos no Explorador; sem ele só há o painel). Se foi o Teldra a instalá-lo, sai com a desinstalação do Teldra.
 en.CompWinFsp=WinFsp (needed for the disks in File Explorer; without it there is only the panel). If Teldra installed it, it is removed when Teldra is uninstalled.
+zh.CompWinFsp=WinFsp（在资源管理器中显示磁盘所必需；没有它只能使用面板）。如果是由 Teldra 安装的，卸载 Teldra 时会一并移除。
 pt.CompWinFspJa=WinFsp: já instalado neste PC (fica como está)
 en.CompWinFspJa=WinFsp: already installed on this PC (left as it is)
+zh.CompWinFspJa=WinFsp：此电脑上已安装（保持不变）
 pt.CompFfmpeg=FFmpeg (legendas embutidas, troca de áudio e vídeos que o navegador não lê). Sem ele, essas funções ficam desligadas.
 en.CompFfmpeg=FFmpeg (embedded subtitles, audio track switching and videos the browser cannot read). Without it, those features are off.
+zh.CompFfmpeg=FFmpeg（内嵌字幕、切换音轨以及浏览器无法读取的视频）。没有它，这些功能将关闭。
 pt.CompSoTeldra=Modo só Teldra (opcional). Útil para PCs dedicados só ao Teldra, em que o resto do sistema não deve ter internet: atalhos no menu Iniciar cortam a internet a tudo (incluindo o Windows Update) menos ao Teldra. Fica desligado até o ligares.
 en.CompSoTeldra=Teldra-only mode (optional). Useful for PCs dedicated to Teldra, where the rest of the system should not have internet: Start menu shortcuts cut the internet to everything (including Windows Update) except Teldra. It stays off until you turn it on.
+zh.CompSoTeldra=仅 Teldra 模式（可选）。适用于专门运行 Teldra 的电脑，其余系统不应联网：开始菜单中的快捷方式会切断除 Teldra 以外所有程序（包括 Windows 更新）的网络。在你开启之前保持关闭。
 pt.TarefaAtalho=Criar atalho no Ambiente de Trabalho
 en.TarefaAtalho=Create a desktop shortcut
+zh.TarefaAtalho=在桌面创建快捷方式
 pt.GrupoAtalhos=Atalhos:
 en.GrupoAtalhos=Shortcuts:
+zh.GrupoAtalhos=快捷方式：
 pt.IconeParar=Parar o Teldra
 en.IconeParar=Stop Teldra
+zh.IconeParar=停止 Teldra
 pt.IconeLigarSo=Ligar modo só Teldra
 en.IconeLigarSo=Turn on Teldra-only mode
+zh.IconeLigarSo=开启仅 Teldra 模式
 pt.IconeLigarSoNota=Corta a internet a todos os programas menos ao Teldra
 en.IconeLigarSoNota=Cuts the internet to every program except Teldra
+zh.IconeLigarSoNota=切断除 Teldra 以外所有程序的网络
 pt.IconeDesligarSo=Desligar modo só Teldra
 en.IconeDesligarSo=Turn off Teldra-only mode
+zh.IconeDesligarSo=关闭仅 Teldra 模式
 pt.IconeDesligarSoNota=Repõe a internet para todos os programas
 en.IconeDesligarSoNota=Restores the internet for every program
+zh.IconeDesligarSoNota=恢复所有程序的网络
 pt.EstadoWinFsp=A instalar o WinFsp (necessário para o disco)...
 en.EstadoWinFsp=Installing WinFsp (needed for the disk)...
+zh.EstadoWinFsp=正在安装 WinFsp（磁盘所必需）...
 pt.EstadoPreparar=A preparar o primeiro arranque do Teldra (pode demorar um minuto)...
 en.EstadoPreparar=Preparing Teldra's first start (may take a minute)...
+zh.EstadoPreparar=正在准备 Teldra 的首次启动（可能需要一分钟）...
 pt.AbrirAgora=Abrir o Teldra agora
 en.AbrirAgora=Open Teldra now
+zh.AbrirAgora=立即打开 Teldra
 pt.PerguntaWinFsp=Remover também o WinFsp?
 en.PerguntaWinFsp=Also remove WinFsp?
+zh.PerguntaWinFsp=同时移除 WinFsp？
 pt.PerguntaWinFspNota=O WinFsp já estava neste PC antes do Teldra e outros programas podem precisar dele.
 en.PerguntaWinFspNota=WinFsp was already on this PC before Teldra and other programs may need it.
+zh.PerguntaWinFspNota=在安装 Teldra 之前，此电脑上就已有 WinFsp，其他程序可能需要它。
 pt.PerguntaDados=Apagar também os dados do Teldra neste PC?
 en.PerguntaDados=Also delete Teldra's data on this PC?
+zh.PerguntaDados=同时删除此电脑上的 Teldra 数据？
 pt.PerguntaDadosNota=São as sessões do Telegram, a ligação ao Google Drive, as definições e a cache, em:
 en.PerguntaDadosNota=These are the Telegram sessions, the Google Drive connection, the settings and the cache, in:
+zh.PerguntaDadosNota=包括 Telegram 会话、Google Drive 连接、设置和缓存，位于：
 pt.PerguntaDadosFim=Os ficheiros guardados na nuvem não são apagados. Se escolher Não, voltam a ser usados se reinstalar.
 en.PerguntaDadosFim=Files stored in the cloud are not deleted. If you choose No, they are used again if you reinstall.
+zh.PerguntaDadosFim=保存在云端的文件不会被删除。如果选择“否”，重新安装后会再次使用这些数据。
 
 [Types]
 Name: "completa"; Description: "{cm:TipoCompleta}"
@@ -160,6 +185,10 @@ Filename: "msiexec.exe"; Parameters: "/i ""{app}\vendor\winfsp.msi"" /qn /norest
 ; ficheiros de node_modules com a barra do instalador, e não com a consola preta do primeiro arranque
 Filename: "{app}\node\node.exe"; Parameters: """{app}\scripts\preparar-arranque.js"""; WorkingDir: "{app}"; StatusMsg: "{cm:EstadoPreparar}"; Flags: runhidden waituntilterminated
 Filename: "{app}\vendor\rclone.exe"; Parameters: "version"; WorkingDir: "{app}"; StatusMsg: "{cm:EstadoPreparar}"; Flags: runhidden waituntilterminated
+; Transmitir para a TV (Chromecast/DLNA): a TV vai buscar o ficheiro ao Teldra (porta 8390), por isso o node.exe
+; tem de receber ligações na rede privada. Apaga primeiro a regra antiga (reinstalação) para não duplicar.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Teldra - transmitir para a TV"""; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Teldra - transmitir para a TV"" dir=in action=allow program=""{app}\node\node.exe"" enable=yes profile=private,domain"; StatusMsg: "{cm:EstadoPreparar}"; Flags: runhidden waituntilterminated
 ; runasoriginaluser: arranca como o utilizador que abriu o instalador, nunca como administrador
 ; (dados em %LOCALAPPDATA% certo e discos visíveis no Explorador)
 Filename: "{app}\Iniciar-Teldra-Windows.bat"; WorkingDir: "{app}"; Description: "{cm:AbrirAgora}"; Flags: postinstall nowait skipifsilent shellexec runasoriginaluser
@@ -168,6 +197,7 @@ Filename: "{app}\Iniciar-Teldra-Windows.bat"; WorkingDir: "{app}"; Description: 
 ; Se o modo só Teldra estiver ligado, repõe a Firewall antes de tirar os ficheiros
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\modo-so-teldra.ps1"" -Desligar -Silencioso"; Flags: runhidden waituntilterminated; RunOnceId: "ModoSoTeldra"
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\parar-windows.ps1"""; Flags: runhidden waituntilterminated; RunOnceId: "PararTeldra"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Teldra - transmitir para a TV"""; Flags: runhidden waituntilterminated; RunOnceId: "FirewallTransmitir"
 
 [UninstallDelete]
 ; Atalho do arranque automático criado pela própria app (Definições)

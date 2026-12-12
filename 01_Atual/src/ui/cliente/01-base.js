@@ -284,7 +284,7 @@ const apiPendentes = new Map();
 let apiSeq = 0;
 async function api(url, opts = {}) {
   url = rotaDisco(url, opts);
-  const fundo = /\/_api\/(transferencias|status)\b/.test(url);
+  const fundo = /\/_api\/(transferencias|status|transmitir\/estado)\b/.test(url);
   const id = ++apiSeq;
   if (!fundo) apiPendentes.set(id, Date.now());
   let r, txt;

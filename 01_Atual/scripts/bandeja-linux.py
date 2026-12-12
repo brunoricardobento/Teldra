@@ -77,22 +77,24 @@ def abrir(*_):
     _ultimo_abrir[0] = time.monotonic()
 
 
-# Idioma: o servidor passa TELDRA_IDIOMA (pt ou en); sem ele segue o LANG do sistema.
-_idi = os.environ.get('TELDRA_IDIOMA') or ('pt' if (os.environ.get('LC_ALL') or os.environ.get('LC_MESSAGES') or os.environ.get('LANG') or '').lower().startswith('pt') else 'en')
-EN = _idi == 'en'
+# Idioma: o servidor passa TELDRA_IDIOMA (pt, en ou zh); sem ele segue o LANG do sistema.
+_lang = (os.environ.get('LC_ALL') or os.environ.get('LC_MESSAGES') or os.environ.get('LANG') or '').lower()
+_idi = os.environ.get('TELDRA_IDIOMA') or ('pt' if _lang.startswith('pt') else 'zh' if _lang.startswith('zh') else 'en')
 
 
-def txt(pt, en):
-    return en if EN else pt
+def txt(pt, en, zh=None):
+    if _idi == 'zh' and zh:
+        return zh
+    return pt if _idi == 'pt' else en
 
 
 menu = Gtk.Menu()
 for texto, fn in [
-    (txt('Abrir painel', 'Open panel'), abrir),
-    (txt('Fechar painel', 'Close panel'), lambda *_: api('/_api/janela/fechar')),
+    (txt('Abrir painel', 'Open panel', '打开面板'), abrir),
+    (txt('Fechar painel', 'Close panel', '关闭面板'), lambda *_: api('/_api/janela/fechar')),
     (None, None),
-    (txt('Reiniciar o Teldra', 'Restart Teldra'), lambda *_: api('/_api/servidor/reiniciar')),
-    (txt('Sair do Teldra', 'Quit Teldra'), lambda *_: api('/_api/servidor/sair')),
+    (txt('Reiniciar o Teldra', 'Restart Teldra', '重启 Teldra'), lambda *_: api('/_api/servidor/reiniciar')),
+    (txt('Sair do Teldra', 'Quit Teldra', '退出 Teldra'), lambda *_: api('/_api/servidor/sair')),
 ]:
     if texto is None:
         menu.append(Gtk.SeparatorMenuItem())

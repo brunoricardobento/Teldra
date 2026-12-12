@@ -26,6 +26,7 @@ E não é só o Drive. O Teldra junta num só programa coisas que antes pediam v
 - **Leitor de vídeo e de música** com legendas, capas e miniaturas, direto da nuvem.
 - **Editor de documentos** e **sincronização de pastas** do PC com a nuvem.
 - **Arrastar entre o Telegram e o Drive**, no mesmo painel.
+- **Transmitir para a TV** (Chromecast e DLNA), com legendas e conversão para MP4 dos vídeos que a TV não lê.
 
 ## Se usas o rclone para sincronizar o Drive
 
@@ -77,7 +78,8 @@ O resultado pode ser um dia inteiro a comparar versões e a recuperar ficheiros 
 - **Encriptação compatível com o TeleDrive:** a mesma frase de recuperação abre os ficheiros no telemóvel e no PC. Chave opcional própria por disco.
 - **Google Drive em tempo real:** alterações feitas no navegador ou no telemóvel aparecem em segundos; documentos da Google aparecem como atalhos.
 - **Painel:** vistas Detalhes, Miniaturas e Ícones, com miniaturas de fotografias, fotogramas de vídeos, capas de música e pré-visualização de documentos. Arrastar e largar (também entre o Telegram e o Drive), seleção por área, leitor de vídeo e música com legendas, editor de documentos, abrir no VLC.
-- **Português e inglês:** a interface muda de língua nas Definições.
+- **Português, inglês e chinês simplificado:** a interface muda de língua nas Definições.
+- **Transmitir para a TV:** vídeos, música e fotografias para Chromecast, Nest ou DLNA, com escolha de legendas e faixa de áudio. Os vídeos que a TV não lê podem ser convertidos para MP4 antes de enviar.
 - **Sincronizar pastas** do PC com um disco do Teldra (Espelho ou Atualizar), com comparação antes de enviar.
 
 O guia completo está em [01_Atual/GUIA-DE-USO.md](01_Atual/GUIA-DE-USO.md).
@@ -131,7 +133,7 @@ O Teldra nasceu do Xerife TeleDisco (ver [Origem e créditos](#origem-e-crédito
 | Encriptação | Não | Compatível com a do TeleDrive, com chave opcional por disco |
 | Leitor e painel | Miniaturas só no Explorador do Windows; sem leitor | Painel próprio com miniaturas, leitor de vídeo com legendas e de música com capas |
 | Sincronizar pastas | Não | Sim (Espelho ou Atualizar), com comparação antes |
-| Língua | Português do Brasil | Português de Portugal e inglês |
+| Língua | Português do Brasil | Português de Portugal, inglês e chinês simplificado |
 
 ## Apoiar o projeto
 

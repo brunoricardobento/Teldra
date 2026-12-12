@@ -227,6 +227,9 @@ async function extrairFaixaEmbutidaVtt({
   durSec = 0,
   cacheKey = '',
   cacheDir = '',
+  sinal = null,       // AbortSignal: quem pediu desistiu (leitor fechado, transmissão parada) → mata o ffmpeg
+  tempoMax = 180000,  // 0 = sem limite (a faixa inteira de um filme pode demorar minutos)
+  rotulo = '',        // 'tv': a leitura aparece como «a transmitir» na caixa das transferências
 }) {
   const ffmpeg = encontrarFerramentaMedia('ffmpeg');
   if (!ffmpeg) {
@@ -248,7 +251,8 @@ async function extrairFaixaEmbutidaVtt({
   }
 
   const args = ['-v', 'error'];
-  if (authHeader) args.push('-headers', `Authorization: ${authHeader}\r\n`);
+  const cab = (authHeader ? `Authorization: ${authHeader}\r\n` : '') + (rotulo ? `X-Teldra-Rotulo: ${rotulo}\r\n` : '');
+  if (cab) args.push('-headers', cab);
   if (ss > 0) args.push('-ss', String(ss));
   args.push('-i', videoUrl, '-vn', '-an', '-dn', '-map', `0:s:${Number(subIndex) || 0}`);
   if (dur > 0) args.push('-t', String(dur));
@@ -257,11 +261,13 @@ async function extrairFaixaEmbutidaVtt({
   const { code, stdout, stderr } = await new Promise((resolve) => {
     const cp = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let out = '', err = '';
-    const t = setTimeout(() => { try { cp.kill(); } catch {} resolve({ code: -1, stdout: out, stderr: 'Timeout a extrair legenda embutida.' }); }, 180000);
-    t.unref?.();
+    const t = tempoMax > 0 ? setTimeout(() => { try { cp.kill(); } catch {} resolve({ code: -1, stdout: out, stderr: 'Timeout a extrair legenda embutida.' }); }, tempoMax) : null;
+    t?.unref?.();
+    const parar = () => { try { cp.kill('SIGKILL'); } catch {} };
+    if (sinal) { if (sinal.aborted) parar(); else sinal.addEventListener('abort', parar, { once: true }); }
     cp.stdout.on('data', (d) => { out += d.toString('utf8'); });
     cp.stderr.on('data', (d) => { err += d.toString('utf8'); });
-    cp.on('exit', (c) => { clearTimeout(t); resolve({ code: c, stdout: out, stderr: err }); });
+    cp.on('exit', (c) => { clearTimeout(t); if (sinal) sinal.removeEventListener('abort', parar); resolve({ code: sinal && sinal.aborted ? -2 : c, stdout: out, stderr: sinal && sinal.aborted ? 'Cancelado' : err }); });
     cp.on('error', (e) => { clearTimeout(t); resolve({ code: -1, stdout: '', stderr: e.message }); });
   });
 

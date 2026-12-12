@@ -324,6 +324,16 @@
   .vid-mini-dock.show{display:block}
   .vid-mini-dock.vid-pip-host{display:block;right:-9999px;bottom:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;border:none;box-shadow:none}
   .vid-mini-dock .player-stage{border-radius:0}
+  .vid-mini-dock.canto{bottom:18px;width:360px;cursor:pointer}
+  .vid-mini-dock.canto .player-stage > :not(video){display:none!important}
+  .vid-mini-dock .canto-ctl{position:absolute;inset:0;z-index:20;background:transparent;transition:background .15s}
+  .vid-mini-dock.ctl .canto-ctl{background:rgba(0,0,0,.45)}
+  .canto-btn{position:absolute;display:none;border:none;border-radius:50%;width:38px;height:38px;background:rgba(15,23,42,.75);color:#fff;font-size:17px;cursor:pointer;align-items:center;justify-content:center}
+  .vid-mini-dock.ctl .canto-btn{display:flex}
+  .canto-btn:hover{background:rgba(37,99,235,.9)}
+  .canto-pp{top:8px;left:8px;font-size:20px}
+  .canto-fechar{top:8px;right:8px}
+  .canto-abrir{top:50%;left:50%;transform:translate(-50%,-50%);width:46px;height:46px;font-size:21px}
   .vid-mini-dock .player-stage video{max-height:175px}
   .move-grp-hd{display:flex;align-items:center;gap:7px;padding:8px 10px;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;background:var(--bg2);border:1px solid var(--border);margin-top:4px}
   .move-grp-hd:hover{background:var(--hover)}
@@ -526,3 +536,87 @@
 
 .cifra-interruptor.pendente{border-color:#b45309;background:rgba(180,83,9,.15);color:#fcd34d}
 .cifra-interruptor.pendente .cifra-trilho{background:#b45309}
+
+/* Teldra Live (modo quiosque): rede Wi-Fi e energia do PC (cliente/15-quiosque.js) */
+.quiosque-estado{font-size:12px;color:var(--muted)}
+.quiosque-estado.ok{color:var(--ok, #3fb950)}
+.quiosque-redes{display:flex;flex-direction:column;gap:4px;max-height:50vh;overflow:auto}
+.quiosque-rede{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.quiosque-rede:hover{background:var(--bg3)}
+.quiosque-rede.ligada{border-color:var(--accent, #4f8cff)}
+.quiosque-sinal{font-family:monospace;width:4ch;color:var(--muted)}
+.quiosque-nome{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.quiosque-info{font-size:12px;color:var(--muted)}
+.quiosque-vazio{padding:14px;color:var(--muted);font-size:13px}
+
+/* ---- Transmitir para a TV (17-transmitir.js) ---- */
+.cast-pop{position:fixed;z-index:400;width:330px;max-height:70vh;overflow:auto;background:var(--bg3);border:1px solid var(--border);border-radius:12px;padding:8px;box-shadow:0 16px 36px rgba(0,0,0,.6);display:flex;flex-direction:column;gap:4px}
+.cast-pop-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px 6px}
+.cast-pop-now{display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:9px;background:rgba(59,158,255,.12);font-size:13px}
+.cast-pop-msg{padding:8px;color:var(--muted);font-size:12.5px;line-height:1.45}
+.cast-pop-msg.small{font-size:11.5px;padding:4px 8px}
+.cast-dev{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:8px;border-radius:9px;border:1px solid transparent;background:transparent;color:var(--text);cursor:pointer}
+.cast-dev:hover{background:var(--hover)}
+.cast-dev.on{border-color:var(--accent)}
+.cast-ico{font-size:20px}
+.cast-nm{flex:1;display:flex;flex-direction:column;min-width:0}
+.cast-nm small{color:var(--muted);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cast-ok{color:var(--accent);font-weight:700}
+[data-cast-btn].cast-on{background:rgba(59,158,255,.22);border-color:var(--accent);color:#fff}
+.cast-capa{position:absolute;inset:0;z-index:3;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:radial-gradient(circle at 50% 40%,#1b2a44,#05080e 75%);color:var(--text);font-size:15px;text-align:center;padding:16px}
+.cast-capa-ico{font-size:52px}
+.cast-capa-est{font-size:12.5px;color:var(--muted);min-height:1em}
+.cast-capa.barra{position:sticky;top:0;inset:auto;flex-direction:row;flex-wrap:wrap;justify-content:space-between;background:rgba(20,27,36,.95);border:1px solid var(--accent);border-radius:10px;padding:8px 12px;margin-bottom:8px;font-size:13.5px}
+.cast-capa.som{inset:auto 0 0 0;flex-direction:row;flex-wrap:wrap;gap:8px 12px;padding:10px;background:rgba(5,8,14,.88);font-size:13.5px}
+.cast-capa.som .cast-capa-ico{font-size:20px}
+.cast-capa-btns{display:flex;gap:6px;flex-wrap:wrap}
+/* Ícone Cast transparente (como nos telemóveis) e palco com altura durante a transmissão */
+.ico-cast{display:inline-block;vertical-align:-4px}
+.ico-cast .ico-cast-on{opacity:0}
+[data-cast-btn].cast-on .ico-cast .ico-cast-on{opacity:1}
+.cast-ico-btn{background:transparent !important;border-color:transparent !important;padding:4px 6px}
+.cast-ico-btn:hover{background:rgba(255,255,255,.12) !important}
+.cast-ico-btn.cast-on{color:var(--accent);background:transparent !important;border-color:transparent !important}
+.player-stage.casting{min-height:min(52vh,420px)}
+.player-stage.casting video{visibility:hidden;position:absolute;inset:0}
+.cast-capa .btn{flex-shrink:0}
+.cast-escolhas{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;font-size:12.5px;color:var(--muted)}
+.cast-escolhas label{display:flex;align-items:center;gap:6px}
+.cast-escolhas select{max-width:220px}
+  /* Transmitir: minileitor com o nome da TV e ⏹; barra «A transmitir para…» quando o leitor está fechado */
+  .mini-cast{display:none;font-size:12px;color:var(--accent,#5aa9ff);white-space:nowrap}
+  .mini-cast-parar{display:none}
+  .miniplayer.casting .mini-cast,.miniplayer.casting .mini-cast-parar{display:inline-flex}
+  .vid-mini-dock:has(.player-stage.casting){display:none!important}
+  .cast-bar{position:fixed;left:var(--lateral,268px);right:0;bottom:0;z-index:74;display:flex;align-items:center;gap:12px;padding:8px 18px;background:rgba(20,27,36,.97);backdrop-filter:blur(8px);border-top:1px solid var(--border);box-shadow:0 -8px 28px rgba(0,0,0,.45)}
+  body.lateral-escondida .cast-bar{left:0}
+  .miniplayer.show~.cast-bar{bottom:64px}
+  .content.has-castbar{padding-bottom:70px}
+  .cast-bar-ico{color:var(--accent,#5aa9ff);display:inline-flex}
+  .cast-bar-ico .ico-cast-on{opacity:1}
+  .cast-bar-txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+  .cast-bar-txt>b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .cast-bar-txt>span{font-size:12px;color:var(--muted,#9aa7b5)}
+  .cast-bar-parar{color:#ff6b6b}
+  /* Visor de imagens: ‹ › por cima da imagem e contador */
+  .img-visor{position:relative;display:flex;align-items:center;justify-content:center;width:100%;height:100%;min-height:200px}
+  .img-nav{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:64px;border:0;border-radius:10px;background:rgba(0,0,0,.35);color:#fff;font-size:34px;line-height:1;cursor:pointer;opacity:.55;transition:opacity .15s}
+  .img-nav:hover{opacity:1;background:rgba(0,0,0,.55)}
+  .img-nav.esq{left:8px}.img-nav.dir{right:8px}
+  .img-visor.so-uma .img-nav{display:none}
+  .img-contador{position:absolute;right:10px;bottom:8px;font-size:12px;padding:2px 8px;border-radius:10px;background:rgba(0,0,0,.45);color:#fff}
+  .img-contador:empty{display:none}
+  @media (max-width:860px){.cast-bar{left:0}}
+  /* Idioma: ícone 文A grande e reconhecível, junto ao título e ao seletor */
+  .idioma-tit{display:flex;align-items:center;gap:8px}
+  .idioma-esc{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px}
+  .ico-idioma{color:var(--accent,#5aa9ff);flex:none}
+  .player-stage.casting .vid-win-pp{display:none}
+  /* Vídeos pesados: faixas «A carregar… X%», aviso e versão leve, por cima do leitor ou na capa da TV */
+  .carga-faixa{position:absolute;left:50%;transform:translateX(-50%);z-index:6;display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;max-width:min(92%,640px);padding:7px 12px;border-radius:10px;background:rgba(10,14,20,.88);border:1px solid var(--border);color:#fff;font-size:12.5px;box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  .carga-faixa.carga-carga{top:42%}
+  .carga-faixa.carga-pesado{top:10px}
+  .carga-faixa.carga-leve{top:56px}
+  .cast-capa .carga-faixa{position:static;transform:none;margin-top:6px}
+  #pvBody{position:relative}
+  .cast-bar-carga{font-size:12px;color:var(--accent,#5aa9ff);white-space:nowrap}

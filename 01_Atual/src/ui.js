@@ -6,6 +6,7 @@
  *   estilos.css        o CSS todo
  *   pagina.html        o corpo da página (barra lateral, listagem, janelas)
  *   idiomas/en.json    os textos em inglês (ver cliente/00-idioma.js)
+ *   idiomas/zh.json    os textos em chinês simplificado (mesmas chaves que en.json)
  *   cliente/NN-*.js    o JavaScript do navegador, por assunto, juntado por ordem
  *                      numa única <script> (os testes validam a sintaxe dessa tag).
  * Nos três, {{APP_NOME}}, {{APP_VERSAO}}, {{APP_DESCRICAO}} e {{APP_SO}} são
@@ -39,11 +40,11 @@ function scriptCliente() {
     .join('');
 }
 
-// Textos em inglês (chave = texto em português). Ver cliente/00-idioma.js.
-function dicionarioIngles() {
+// Textos em inglês e em chinês simplificado (chave = texto em português). Ver cliente/00-idioma.js.
+function dicionario(ficheiro) {
   try {
     // Tudo o que não é ASCII vai como \uXXXX: o dicionário não repete textos da página à letra.
-    return JSON.stringify(JSON.parse(ler('idiomas/en.json')))
+    return JSON.stringify(JSON.parse(ler(ficheiro)))
       .replace(/[<\u007f-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
   } catch {
     return '{}';
@@ -65,7 +66,8 @@ function renderUi() {
 <title>{{APP_NOME}}</title>
 <style>
 ${ler('estilos.css')}</style>${ler('pagina.html')}<script>
-const I18N_EN = ${dicionarioIngles()};
+const I18N_EN = ${dicionario('idiomas/en.json')};
+const I18N_ZH = ${dicionario('idiomas/zh.json')};
 ${scriptCliente()}</script>
 </body>
 </html>`;

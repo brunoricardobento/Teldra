@@ -303,7 +303,7 @@ async function run() {
       console.log('  [PASS] Vídeo não lido: escolha guardada sem aviso, texto neutro e medição da conversão');
       const leitor = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'cliente', '05-leitor.js'), 'utf8');
       assert.ok(leitor.includes("if (item.category === 'audio' && player.kind === 'audio' && player.minimized)"), 'música nova com o leitor minimizado fica minimizada');
-      assert.ok(leitor.includes('function playerStopVideo() { closePreview(); }'), 'o Stop fecha o leitor');
+      assert.ok(leitor.includes('function playerStopVideo() { if (transmitirAtivo()) return stopPlayer({ pararTv: true }); closePreview(); }'), 'o Stop fecha o leitor (e, a transmitir, para a TV)');
       console.log('  [PASS] Leitor: Stop fecha; música nova com o leitor minimizado não o maximiza');
       assert.ok(leitor.includes('function videoSoNoSistema(') && leitor.includes('if (videoSoNoSistema(it)) return abrirNoSistema(it.path, { media: true });'), '.rmvb abre logo no programa do sistema');
       const wd = fs.readFileSync(path.join(__dirname, '..', 'src', 'webdav.js'), 'utf8');

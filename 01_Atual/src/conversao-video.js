@@ -1,0 +1,333 @@
+'use strict';
+/**
+ * Vídeos que o Chromecast, as TVs e os telemóveis não conseguem mostrar (Xvid/DivX em
+ * .avi, WMV, MPEG-2…): deteção com o ffprobe e conversão para MP4 (H.264 + AAC) com o
+ * ffmpeg, antes de enviar (pergunta no painel) ou depois («Converter para MP4»).
+ *
+ * Sem ffmpeg/ffprobe (ex.: PCs fracos sem o componente) não se pergunta nada e os
+ * ficheiros vão como estão.
+ */
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const { spawn, spawnSync } = require('child_process');
+const { encontrarFerramentaMedia } = require('./media-subs');
+
+const EXT_VIDEO = new Set(['avi', 'divx', 'xvid', 'wmv', 'asf', 'flv', 'mpg', 'mpeg', 'vob', 'rm', 'rmvb', '3gp', 'ts', 'm2ts', 'mts', 'ogv', 'mkv', 'mp4', 'm4v', 'mov', 'webm']);
+// Recetor do Chromecast (incluindo o v2): imagem H.264 (até High@4.1, 8 bits) ou VP8; som AAC, MP3, Opus, Vorbis, FLAC.
+const VIDEO_OK = new Set(['h264', 'vp8']);
+const AUDIO_OK = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac']);
+const CONTENTOR_OK = new Set(['mp4', 'm4v', 'webm', 'mkv', 'mov']);
+const NOMES_CODEC = {
+  mpeg4: 'Xvid/DivX (MPEG-4 Part 2)', msmpeg4v3: 'DivX 3', msmpeg4v2: 'MS-MPEG4', wmv1: 'WMV', wmv2: 'WMV', wmv3: 'WMV 9', vc1: 'VC-1',
+  mpeg2video: 'MPEG-2', mpeg1video: 'MPEG-1', h263: 'H.263', flv1: 'Flash Video', rv40: 'RealVideo', rv30: 'RealVideo',
+  hevc: 'H.265/HEVC', vp9: 'VP9', av1: 'AV1', theora: 'Theora', h264: 'H.264',
+};
+
+let preferencia = 'perguntar'; // perguntar | converter | assim
+let aoMudarPreferencia = null;
+function configurar({ preferencia: p, aoMudar } = {}) {
+  if (['perguntar', 'converter', 'assim'].includes(p)) preferencia = p;
+  if (typeof aoMudar === 'function') aoMudarPreferencia = aoMudar;
+}
+function obterPreferencia() { return preferencia; }
+function definirPreferencia(p) {
+  if (!['perguntar', 'converter', 'assim'].includes(p)) return;
+  preferencia = p;
+  if (aoMudarPreferencia) try { aoMudarPreferencia(p); } catch {}
+}
+
+// Ficar com o MP4 convertido neste PC: 'apagar' (por omissão) ou 'pasta' (cópia numa pasta
+// escolhida, com as mesmas subpastas da nuvem), para não ter de o baixar outra vez.
+const PASTA_MP4_PADRAO = path.join(os.homedir(), 'Videos', 'Teldra convertidos');
+let guardarMp4 = 'apagar';
+let pastaMp4 = '';
+let aoMudarGuardar = null;
+function configurarGuardar({ modo, pasta, aoMudar } = {}) {
+  if (['apagar', 'pasta'].includes(modo)) guardarMp4 = modo;
+  if (typeof pasta === 'string') pastaMp4 = pasta.trim();
+  if (typeof aoMudar === 'function') aoMudarGuardar = aoMudar;
+}
+function obterGuardar() { return { modo: guardarMp4, pasta: pastaMp4 || PASTA_MP4_PADRAO, padrao: PASTA_MP4_PADRAO }; }
+function definirGuardar({ modo, pasta } = {}) {
+  if (['apagar', 'pasta'].includes(modo)) guardarMp4 = modo;
+  if (typeof pasta === 'string') pastaMp4 = pasta.trim() === PASTA_MP4_PADRAO ? '' : pasta.trim();
+  if (aoMudarGuardar) try { aoMudarGuardar({ modo: guardarMp4, pasta: pastaMp4 }); } catch {}
+}
+
+const INVALIDOS = /[<>:"|?*\x00-\x1f]/g;
+/**
+ * Move o MP4 convertido para a pasta escolhida, em <pasta>/<pastas da nuvem>/<nome>.mp4.
+ * Se já existir um ficheiro com esse nome, junta « (2)», « (3)»… Devolve o caminho final.
+ */
+function guardarCopia(mp4, destinoNuvem, pasta = obterGuardar().pasta) {
+  const partes = String(destinoNuvem || '').split('/').filter(Boolean)
+    .map((x) => x.replace(INVALIDOS, '_').replace(/[. ]+$/, '') || '_');
+  const nome = partes.pop() || path.basename(mp4);
+  const dir = path.join(pasta, ...partes);
+  fs.mkdirSync(dir, { recursive: true });
+  const base = nome.replace(/\.[^.]+$/, '');
+  const extensao = path.extname(nome) || '.mp4';
+  let alvo = path.join(dir, nome);
+  for (let i = 2; fs.existsSync(alvo); i++) alvo = path.join(dir, `${base} (${i})${extensao}`);
+  try { fs.renameSync(mp4, alvo); } catch (e) {
+    if (e.code !== 'EXDEV') throw e;
+    fs.copyFileSync(mp4, alvo);
+    try { fs.rmSync(mp4, { force: true }); } catch {}
+  }
+  return alvo;
+}
+
+function ext(nome) { return String(nome || '').split('.').pop().toLowerCase(); }
+function ehVideoPeloNome(nome) { return EXT_VIDEO.has(ext(nome)); }
+function disponivel() { return !!(encontrarFerramentaMedia('ffprobe') && encontrarFerramentaMedia('ffmpeg')); }
+
+/**
+ * Decide se a TV consegue mostrar o vídeo, pelas faixas do ffprobe.
+ * Devolve { compativel, motivo, video, audio, copiarAudio }.
+ */
+function avaliar(streams, nome) {
+  const v = (streams || []).find((s) => s.codec_type === 'video' && !(s.disposition && s.disposition.attached_pic));
+  const a = (streams || []).filter((s) => s.codec_type === 'audio');
+  if (!v) return { compativel: true, motivo: '', video: null, audio: a.map((x) => x.codec_name) };
+  const codec = String(v.codec_name || '').toLowerCase();
+  const audio = a.map((x) => String(x.codec_name || '').toLowerCase());
+  const problemas = [];
+  if (!VIDEO_OK.has(codec)) problemas.push(NOMES_CODEC[codec] || codec || 'desconhecido');
+  else if (codec === 'h264') {
+    const prof = String(v.profile || '').toLowerCase();
+    if (/high 10|4:2:2|4:4:4/.test(prof) || /10le|12le/.test(String(v.pix_fmt || ''))) problemas.push('H.264 10 bits');
+    else if (Number(v.level) > 42) problemas.push('H.264 nível ' + (Number(v.level) / 10));
+  }
+  if (!CONTENTOR_OK.has(ext(nome)) && !problemas.length) problemas.push('contentor .' + ext(nome));
+  const copiarAudio = audio.length > 0 && ['aac', 'mp3'].includes(audio[0]);
+  return { compativel: problemas.length === 0, motivo: problemas.join(', '), video: codec, audio, copiarAudio };
+}
+
+// ------------------------------------------------------- formato exato e tamanho estimado
+
+const NOMES_CURTOS = {
+  hevc: 'HEVC (H.265)', h264: 'H.264', av1: 'AV1', vp9: 'VP9', vp8: 'VP8', mpeg4: 'Xvid/DivX', msmpeg4v3: 'DivX 3',
+  msmpeg4v2: 'MS-MPEG4', wmv1: 'WMV', wmv2: 'WMV', wmv3: 'WMV 9', vc1: 'VC-1', mpeg2video: 'MPEG-2', mpeg1video: 'MPEG-1',
+  h263: 'H.263', flv1: 'Flash Video', rv40: 'RealVideo', rv30: 'RealVideo', theora: 'Theora',
+};
+// Quanto o H.264 (com as definições da conversão) precisa a mais ou a menos do que o original, para a mesma qualidade
+// (medido: HEVC 1,17 GB → MP4 1,44 GB com a placa gráfica).
+const FATOR_H264 = { hevc: 1.25, av1: 1.4, vp9: 1.2, h264: 1.0, vp8: 1.0, mpeg4: 0.85, msmpeg4v3: 0.85, msmpeg4v2: 0.85,
+  wmv1: 0.9, wmv2: 0.9, wmv3: 0.9, vc1: 0.9, mpeg2video: 0.6, mpeg1video: 0.7, h263: 0.9, flv1: 0.9, rv40: 0.9, rv30: 0.9, theora: 0.9 };
+// Som típico de cada codec (bits/s), para separar o som da imagem no tamanho do original.
+const SOM_BPS = { aac: 160e3, mp3: 192e3, opus: 128e3, vorbis: 160e3, ac3: 448e3, eac3: 640e3, dts: 1509e3, truehd: 3000e3, flac: 900e3, pcm_s16le: 1411e3 };
+const COMPRIME_MELHOR = new Set(['hevc', 'av1', 'vp9']);
+
+function bitsDe(pixFmt, profile, bitsRaw) {
+  const b = Number(bitsRaw) || 0;
+  if (b >= 10) return b;
+  const m = /p(\d{2})(le|be)/.exec(String(pixFmt || ''));
+  if (m) return Number(m[1]);
+  if (/main 10|high 10/i.test(String(profile || ''))) return 10;
+  return 8;
+}
+
+/**
+ * Formato exato, sem palavras de nenhuma língua (para o painel traduzir à volta):
+ * «HEVC (H.265) · 10 bits · 1080p · MKV».
+ */
+function descrever({ codec, pixFmt, profile, bitsRaw, altura, contentor }) {
+  const c = String(codec || '').toLowerCase();
+  const partes = [NOMES_CURTOS[c] || (c ? c.toUpperCase() : '?')];
+  const bits = bitsDe(pixFmt, profile, bitsRaw);
+  if (bits !== 8) partes.push(bits + ' bits');
+  if (altura) partes.push((altura >= 2000 ? '4K' : altura + 'p'));
+  if (contentor) partes.push(String(contentor).toUpperCase());
+  return partes.join(' · ');
+}
+
+/**
+ * Tamanho aproximado do MP4 depois da conversão (imagem H.264 com qualidade constante + som).
+ * Devolve { bytes, maior, comprimeMelhor } ou null sem duração/tamanho.
+ */
+function estimarTamanho({ codec, altura, duracao, tamanho, audio = [], copiarAudio = false }) {
+  const d = Number(duracao) || 0;
+  const t = Number(tamanho) || 0;
+  if (d <= 0 || t <= 0) return null;
+  const c = String(codec || '').toLowerCase();
+  const somOrig = audio.reduce((s, a) => s + (SOM_BPS[String(a).toLowerCase()] || 192e3), 0);
+  const total = t * 8 / d;
+  const imagemOrig = Math.max(total * 0.3, total - somOrig);
+  let imagem = imagemOrig * (FATOR_H264[c] || 1.0);
+  const h = Number(altura) || 1080;
+  const teto = h <= 480 ? 2.5e6 : h <= 720 ? 5e6 : h <= 1080 ? 9e6 : h <= 1440 ? 16e6 : 30e6;
+  // A qualidade constante não passa muito do que a resolução pede (mas o teto nunca encolhe abaixo do original).
+  imagem = Math.min(imagem, Math.max(teto, imagemOrig));
+  const som = audio.length === 0 ? 0 : (copiarAudio ? (SOM_BPS[String(audio[0]).toLowerCase()] || 160e3) : 192e3);
+  const bytes = Math.round((imagem + som) * d / 8 * 1.01);
+  return { bytes, maior: bytes > t * 1.05, comprimeMelhor: COMPRIME_MELHOR.has(c) };
+}
+
+function sondar(ficheiro) {
+  const ffprobe = encontrarFerramentaMedia('ffprobe');
+  if (!ffprobe) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const cp = spawn(ffprobe, ['-v', 'quiet', '-print_format', 'json', '-show_streams', '-show_format', ficheiro], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    let buf = '';
+    const t = setTimeout(() => { try { cp.kill(); } catch {} resolve(null); }, 30000);
+    cp.stdout.on('data', (d) => { buf += d.toString('utf8'); });
+    cp.on('exit', () => { clearTimeout(t); try { resolve(JSON.parse(buf)); } catch { resolve(null); } });
+    cp.on('error', () => { clearTimeout(t); resolve(null); });
+  });
+}
+
+/** Junta a [info] o formato exato e a estimativa do MP4 (r.formato, r.estimativa). */
+function completarInfo(r, streams, nome, tamanho) {
+  const v = (streams || []).find((x) => x.codec_type === 'video' && !(x.disposition && x.disposition.attached_pic));
+  if (!v) return r;
+  r.formato = descrever({ codec: v.codec_name, pixFmt: v.pix_fmt, profile: v.profile, bitsRaw: v.bits_per_raw_sample, altura: v.height, contentor: ext(nome) });
+  r.tamanho = tamanho || 0;
+  r.estimativa = estimarTamanho({ codec: v.codec_name, altura: v.height, duracao: r.duracao, tamanho, audio: r.audio || [], copiarAudio: r.copiarAudio });
+  return r;
+}
+
+/** Analisa um ficheiro local. Devolve null se não for vídeo ou não houver ffprobe. */
+async function analisar(ficheiro, nome) {
+  if (!ehVideoPeloNome(nome || ficheiro) || !disponivel()) return null;
+  const j = await sondar(ficheiro);
+  if (!j || !Array.isArray(j.streams)) return null;
+  const r = avaliar(j.streams, nome || ficheiro);
+  r.duracao = Number(j.format && j.format.duration) || 0;
+  completarInfo(r, j.streams, nome || ficheiro, (() => { try { return fs.statSync(ficheiro).size; } catch { return 0; } })());
+  return r;
+}
+
+// Codificadores H.264 por ordem de preferência: placa gráfica (rápido) e depois o processador.
+let _codificadores = null;
+function codificadores() {
+  if (_codificadores) return _codificadores;
+  const lista = [];
+  try {
+    const out = spawnSync(encontrarFerramentaMedia('ffmpeg'), ['-hide_banner', '-encoders'], { encoding: 'utf8', windowsHide: true, timeout: 10000 }).stdout || '';
+    for (const c of ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_videotoolbox', 'h264_vaapi']) if (out.includes(' ' + c + ' ')) lista.push(c);
+  } catch {}
+  lista.push('libx264');
+  _codificadores = lista;
+  return lista;
+}
+
+function argsVideo(cod) {
+  switch (cod) {
+    case 'h264_nvenc': return ['-c:v', 'h264_nvenc', '-preset', 'p5', '-cq', '23', '-profile:v', 'high', '-pix_fmt', 'yuv420p'];
+    case 'h264_qsv': return ['-c:v', 'h264_qsv', '-global_quality', '23', '-profile:v', 'high', '-pix_fmt', 'nv12'];
+    case 'h264_amf': return ['-c:v', 'h264_amf', '-quality', 'balanced', '-rc', 'cqp', '-qp_i', '22', '-qp_p', '24', '-profile:v', 'high', '-pix_fmt', 'yuv420p'];
+    case 'h264_videotoolbox': return ['-c:v', 'h264_videotoolbox', '-q:v', '60', '-profile:v', 'high', '-pix_fmt', 'yuv420p'];
+    case 'h264_vaapi': return ['-vaapi_device', '/dev/dri/renderD128', '-vf', 'format=nv12,hwupload', '-c:v', 'h264_vaapi', '-qp', '23'];
+    default: return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-profile:v', 'high', '-level', '4.1', '-pix_fmt', 'yuv420p'];
+  }
+}
+
+/** Versão leve (para streaming numa ligação lenta): ~5 Mbps, picos de 6, no máximo 1080p. */
+function argsVideoLeve(cod) {
+  const taxa = ['-b:v', '5M', '-maxrate', '6M', '-bufsize', '12M'];
+  const escala = ['-vf', "scale='min(1920,iw)':-2"];
+  switch (cod) {
+    case 'h264_nvenc': return [...escala, '-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', ...taxa, '-profile:v', 'high', '-pix_fmt', 'yuv420p'];
+    case 'h264_qsv': return [...escala, '-c:v', 'h264_qsv', ...taxa, '-profile:v', 'high', '-pix_fmt', 'nv12'];
+    case 'h264_amf': return [...escala, '-c:v', 'h264_amf', '-quality', 'balanced', '-rc', 'vbr_peak', ...taxa, '-profile:v', 'high', '-pix_fmt', 'yuv420p'];
+    case 'h264_videotoolbox': return [...escala, '-c:v', 'h264_videotoolbox', ...taxa, '-profile:v', 'high', '-pix_fmt', 'yuv420p'];
+    case 'h264_vaapi': return ['-vaapi_device', '/dev/dri/renderD128', '-vf', "scale='min(1920,iw)':-2,format=nv12,hwupload", '-c:v', 'h264_vaapi', ...taxa];
+    default: return [...escala, '-c:v', 'libx264', '-preset', 'veryfast', ...taxa, '-profile:v', 'high', '-level', '4.1', '-pix_fmt', 'yuv420p'];
+  }
+}
+
+function correrFfmpeg(args, duracao, onProgresso, sinal) {
+  return new Promise((resolve, reject) => {
+    const cp = spawn(encontrarFerramentaMedia('ffmpeg'), args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let erro = '';
+    let resto = '';
+    const parar = () => { try { cp.kill(); } catch {} };
+    if (sinal) { if (sinal.aborted) parar(); else sinal.addEventListener('abort', parar, { once: true }); }
+    cp.stdout.on('data', (d) => {
+      resto += d.toString('utf8');
+      const linhas = resto.split('\n'); resto = linhas.pop();
+      for (const l of linhas) {
+        const m = /^out_time_(?:us|ms)=(\d+)/.exec(l.trim());
+        if (m && duracao > 0 && onProgresso) onProgresso(Math.min(0.99, Number(m[1]) / 1e6 / duracao));
+      }
+    });
+    cp.stderr.on('data', (d) => { erro = (erro + d.toString('utf8')).slice(-2000); });
+    cp.on('error', reject);
+    cp.on('exit', (code) => {
+      if (sinal && sinal.aborted) return reject(Object.assign(new Error('Conversão cancelada'), { code: 'ECANCELED' }));
+      if (code === 0) resolve();
+      else reject(new Error('ffmpeg terminou com o código ' + code + ': ' + erro.split('\n').filter(Boolean).slice(-2).join(' ')));
+    });
+  });
+}
+
+/**
+ * Converte [entrada] para MP4 (H.264 + AAC, ou o som copiado se já for AAC/MP3),
+ * com as legendas de texto embutidas passadas para mov_text. Devolve o caminho do MP4.
+ */
+async function converter(entrada, info, { onProgresso, sinal, pastaTmp, leve = false } = {}) {
+  const saida = path.join(pastaTmp || path.dirname(entrada), 'conv-' + crypto.randomBytes(6).toString('hex') + '.mp4');
+  const duracao = (info && info.duracao) || 0;
+  let ultimoErro = null;
+  const montar = (cod, legendas) => ['-hide_banner', '-nostdin', '-y', '-i', entrada,
+    '-map', '0:v:0', '-map', '0:a?', ...(legendas ? ['-map', '0:s?'] : []),
+    ...(leve ? argsVideoLeve(cod) : argsVideo(cod)),
+    ...(info && info.copiarAudio && !leve ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', leve ? '160k' : '192k', '-ac', '2']),
+    ...(legendas ? ['-c:s', 'mov_text'] : ['-sn']),
+    '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', saida];
+  for (const cod of codificadores()) {
+    // Primeiro com as legendas de texto embutidas; se não passarem para mov_text (imagens), sem elas.
+    for (const legendas of [true, false]) {
+      try {
+        await correrFfmpeg(montar(cod, legendas), duracao, onProgresso, sinal);
+        return saida;
+      } catch (e) {
+        try { fs.rmSync(saida, { force: true }); } catch {}
+        if (e.code === 'ECANCELED') throw e;
+        ultimoErro = e;
+      }
+    }
+    if (cod !== 'libx264') _codificadores = codificadores().filter((c) => c !== cod); // a placa gráfica falhou: não voltar a tentar
+  }
+  throw ultimoErro || new Error('Não foi possível converter');
+}
+
+// ------------------------------------------------------------------ perguntas no painel
+
+const perguntas = new Map();
+const ESPERA_MS = 3 * 60 * 1000;
+
+/**
+ * Pergunta no painel o que fazer com um vídeo que a TV não lê. Resolve com
+ * { escolha: 'converter' | 'assim', guardar } (guardar = ficar com uma cópia do MP4 neste PC).
+ * Sem resposta em 3 min (painel fechado), envia assim.
+ */
+function perguntar({ nome, destino, motivo, tamanho, formato = '', estimativa = null }) {
+  const guardarPadrao = guardarMp4 === 'pasta';
+  if (preferencia !== 'perguntar') return Promise.resolve({ escolha: preferencia, guardar: guardarPadrao });
+  return new Promise((resolve) => {
+    const id = crypto.randomBytes(4).toString('hex');
+    const t = setTimeout(() => { if (perguntas.delete(id)) resolve({ escolha: 'assim', guardar: false }); }, ESPERA_MS);
+    perguntas.set(id, { id, nome, destino, motivo, tamanho, formato, estimativa, desde: Date.now(), resolve: (r) => { clearTimeout(t); resolve(r); } });
+  });
+}
+function responder(id, escolha, todos = false, lembrar = false, guardar = guardarMp4 === 'pasta') {
+  const alvo = todos ? [...perguntas.values()] : [perguntas.get(id)].filter(Boolean);
+  if (!alvo.length || !['converter', 'assim'].includes(escolha)) return false;
+  if (lembrar) definirPreferencia(escolha);
+  for (const p of alvo) { perguntas.delete(p.id); p.resolve({ escolha, guardar: !!guardar }); }
+  return true;
+}
+function listaPerguntas() {
+  const g = obterGuardar();
+  return [...perguntas.values()].map(({ resolve, ...r }) => ({ ...r, guardar: g.modo === 'pasta', pastaMp4: g.pasta }));
+}
+
+module.exports = {
+  configurar, obterPreferencia, definirPreferencia,
+  ehVideoPeloNome, disponivel, avaliar, analisar, descrever, estimarTamanho, completarInfo, converter, codificadores, argsVideo, argsVideoLeve,
+  perguntar, responder, listaPerguntas,
+  configurarGuardar, obterGuardar, definirGuardar, guardarCopia, PASTA_MP4_PADRAO,
+};

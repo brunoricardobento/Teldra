@@ -13,8 +13,11 @@ async function openItem(idx) {
 /** Vídeos que nenhum navegador lê (RealMedia): são vídeo na lista, mas abrem sempre no VLC / programa do sistema. */
 function videoSoNoSistema(it) { return !!it && it.type === 'file' && /\.(rmvb|rm)$/i.test(it.name || it.path || ''); }
 
-async function startMediaPlayer(item) {
+async function startMediaPlayer(item, opcoes) {
   if (videoSoNoSistema(item)) return abrirNoSistema(item.path, { media: true });
+  // Durante uma transmissão, abrir um vídeo ou uma música manda-o para a TV (como no YouTube/Spotify).
+  // Para ver no PC ao mesmo tempo: «Reproduzir neste PC» no clique direito (opcoes.local). Decisão do Bruno, 11/12.
+  if (!(opcoes && opcoes.local) && typeof transmitirAdotarParaAbrir === 'function') await transmitirAdotarParaAbrir(item);
   // Leitor de música minimizado: outra música do painel toca nele e fica minimizado (pedido do Bruno, 06/12)
   if (item.category === 'audio' && player.kind === 'audio' && player.minimized) {
     const lista = state.items.filter(x => x.type === 'file' && x.category === 'audio');
@@ -28,7 +31,7 @@ async function startMediaPlayer(item) {
     const oldV = dock.querySelector('video');
     if (oldV) { oldV.pause(); oldV.removeAttribute('src'); oldV.load?.(); }
     clearVideoTracks();
-    dock.classList.remove('show');
+    dock.classList.remove('show', 'canto', 'ctl');
     dock.innerHTML = '';
   }
   const kind = item.category;
@@ -56,6 +59,8 @@ function renderPlayerModal() {
   document.getElementById('pvMinBtn').style.display = player.kind === 'audio' ? '' : 'none';
   document.getElementById('pvMaxBtn').style.display = player.kind === 'audio' ? '' : 'none';
   document.getElementById('pvSistema').style.display = '';
+  // O Cast do vídeo e da música está nos controlos (ícone): o «Transmitir» do cabeçalho fica só nas fotos
+  document.getElementById('pvCast').style.display = 'none';
   const dl = document.getElementById('pvDownload');
   dl.href = url + '?download=1'; dl.setAttribute('download', it.name);
 
@@ -103,16 +108,17 @@ function renderPlayerModal() {
       + '<div class="vid-overlay" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" onmousemove="pingVideoOverlay()">'
       + '<div class="p-seek"><span id="ovCur">0:00</span><input type="range" id="ovSeek" min="0" max="1000" value="0" oninput="playerSeekInput(this.value)"><span id="ovDur">0:00</span></div>'
       + '<div class="vid-ov-row"><div class="p-btns">'
-      + '<button class="vid-ov-btn" onclick="playerPrev()" title="Anterior (P)">⏮ Anterior</button>'
+      + '<button class="vid-ov-btn" onpointerdown="segurarSalto(event,-1)" onclick="playerPrev()" title="Anterior (P) · premido: recuar">⏮ Anterior</button>'
       + '<button class="vid-ov-btn" id="ovPlayBtn" onclick="playerTogglePlay()" title="Play/Pause (Espaço)">▶ Play</button>'
       + '<button class="vid-ov-btn stop-red" onclick="playerStopVideo()" title="Parar e fechar o leitor">⏹ Stop</button>'
-      + '<button class="vid-ov-btn" onclick="playerNext()" title="Seguinte (N)">Seguinte ⏭</button>'
+      + '<button class="vid-ov-btn" onpointerdown="segurarSalto(event,1)" onclick="playerNext()" title="Seguinte (N) · premido: avançar">Seguinte ⏭</button>'
       + '</div><div class="p-btns">'
       + '<button class="vid-ov-btn" id="ovMuteBtn" onclick="playerToggleMute()" title="Silenciar (M)">🔊</button>'
       + '<input type="range" id="ovVol" min="0" max="1" step="0.05" value="1" style="width:76px;accent-color:var(--accent)" oninput="playerSetVol(this.value)">'
       + '<select class="vid-ov-sel" id="ovSpeed" onchange="playerSetSpeed(this.value)" title="Velocidade"><option value="0.75">0.75x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select>'
       + '<button class="vid-ov-btn" id="btnCcOvToggle" onclick="toggleCcMenu(event)" title="Legendas (CC)">💬 CC</button>'
       + '<button class="vid-ov-btn" onclick="playerPiP()" title="Picture-in-Picture (liberta o painel)">⧉ PiP</button>'
+      + '<button class="vid-ov-btn cast-ico-btn" data-cast-btn onclick="abrirTransmitir(event)" title="Transmitir para a TV (Chromecast ou DLNA)">' + ICONE_CAST + '</button>'
       + '<button class="vid-ov-btn" onclick="playerFullscreen()" title="Ecrã inteiro (F / duplo clique)">⛶</button>'
       + '</div></div></div></div>'
     : '<div class="player-stage"><div class="audio-art"><div class="audio-cover" id="audCover"><div class="audio-disc">🎵</div></div><div style="font-size:17px;font-weight:600" id="audName" translate="no">' + esc(it.name) + '</div><div class="aud-artist" id="audArtist" translate="no"></div><div style="font-size:12px;color:var(--muted)" id="audMeta">' + fmtBytes(it.size) + ' · Faixa ' + (player.index + 1) + ' de ' + player.playlist.length + '</div></div></div>';
@@ -120,10 +126,10 @@ function renderPlayerModal() {
   const controlsHtml = '<div class="p-controls">'
     + '<div class="p-seek"><span id="pCur">0:00</span><input type="range" id="pSeek" min="0" max="1000" value="0" oninput="playerSeekInput(this.value)"><span id="pDur">0:00</span></div>'
     + '<div class="p-row"><div class="p-btns">'
-    + '<button class="p-btn" onclick="playerPrev()" title="Anterior (P)">⏮ Anterior</button>'
+    + '<button class="p-btn" onpointerdown="segurarSalto(event,-1)" onclick="playerPrev()" title="Anterior (P) · premido: recuar">⏮ Anterior</button>'
     + '<button class="p-btn play" id="pPlayBtn" onclick="playerTogglePlay()" title="Play/Pause (Espaço)">▶ Play</button>'
     + '<button class="p-btn stop-red" onclick="playerStopVideo()" title="Parar e fechar o leitor">⏹ Stop</button>'
-    + '<button class="p-btn" onclick="playerNext()" title="Seguinte (N)">Seguinte ⏭</button>'
+    + '<button class="p-btn" onpointerdown="segurarSalto(event,1)" onclick="playerNext()" title="Seguinte (N) · premido: avançar">Seguinte ⏭</button>'
     + '<button class="p-btn ' + (player.repeat !== 'off' ? 'on' : '') + '" id="pRepeatBtn" onclick="playerCycleRepeat()" title="Repetir"></button>'
     + '<button class="p-btn ' + (player.shuffle ? 'on' : '') + '" id="pShuffleBtn" onclick="playerToggleShuffle()" title="Aleatório">🔀</button>'
     + '</div><div class="p-btns">'
@@ -133,6 +139,8 @@ function renderPlayerModal() {
     + (player.playlist.length > 1 ? '<button class="p-btn" onclick="togglePlaylist()">📃 Lista (' + player.playlist.length + ')</button>' : '')
     + (player.kind === 'video' ? '<button class="p-btn" id="btnCcToggle" onclick="toggleCcMenu(event)" title="Legendas (CC)">💬 CC</button>' : '')
     + (player.kind === 'video' ? '<button class="p-btn" onclick="playerPiP()" title="Picture-in-Picture (liberta o painel)">⧉ PiP</button>' : '')
+    // Ordem: … Cast e, sempre o último à direita, o ecrã inteiro (como nos controlos por cima do vídeo)
+    + '<button class="p-btn cast-ico-btn" data-cast-btn onclick="abrirTransmitir(event)" title="Transmitir para a TV (Chromecast ou DLNA)">' + ICONE_CAST + '</button>'
     + (player.kind === 'video' ? '<button class="p-btn" onclick="playerFullscreen()" title="Ecrã inteiro (F)">⛶</button>' : '')
     + '</div></div></div>';
 
@@ -148,6 +156,7 @@ function renderPlayerModal() {
   document.getElementById('previewModal').classList.add('show');
   updateRepeatShuffleBtns();
   if (player.kind === 'audio') pintarCapaAudio(it, player.audInfoPath === it.path ? player.audInfo : null);
+  if (typeof transmitirAtivo === 'function' && transmitirAtivo()) desenharCapaTransmitir();
 }
 
 // ---- Capa e etiquetas da música (servidor: /_api/audio-info e /_api/audio-capa) ----
@@ -203,6 +212,12 @@ async function loadCurrentMedia() {
   if (dl) { dl.href = url + '?download=1'; dl.setAttribute('download', it.name); }
   document.querySelectorAll('#plBox .pl-item').forEach((row, i) => row.classList.toggle('now', i === player.index));
 
+  // A transmitir para a TV: o item novo vai para a TV e o PC não toca (17-transmitir.js)
+  if (typeof transmitirAtivo === 'function' && transmitirAtivo()) {
+    if (player.kind === 'audio') carregarCapaAudio(it);
+    else { const mc = document.getElementById('mpCover'); if (mc) mc.style.display = 'none'; }
+    return transmitirItemAtual(it);
+  }
   player.compat = null;
   if (el.src !== location.origin + url) el.src = url;
   el.playbackRate = player.speed;
@@ -239,9 +254,11 @@ function bindMediaEvents(el) {
     setVal('ovVol', el.muted ? 0 : el.volume);
   };
   ['timeupdate','loadedmetadata','play','pause','volumechange'].forEach(ev => el.addEventListener(ev, syncUi));
+  el.addEventListener('play', atualizarCantoPP); el.addEventListener('pause', atualizarCantoPP);
   if (el.tagName === 'VIDEO') {
     el.addEventListener('enterpictureinpicture', () => {
       if (player.kind !== 'video') return;
+      if (player.pipDoCanto) return; // veio do canto: o canto fica onde está e volta a mostrar-se no fim
       player.minimized = true;
       if (player.ccOpen) toggleCcMenu(null, false);
       closeVideoCtx();
@@ -259,6 +276,7 @@ function bindMediaEvents(el) {
       updateRepeatShuffleBtns();
     });
     el.addEventListener('leavepictureinpicture', () => {
+      if (player.pipDoCanto) { player.pipDoCanto = false; return; } // volta ao canto do painel
       if (player.kind === 'video' && player.minimized) restoreMediaModal();
     });
   }
@@ -388,15 +406,17 @@ function showVideoHud(txt) {
   clearTimeout(_hudHideTimer);
   _hudHideTimer = setTimeout(() => h.classList.remove('show'), 1100);
 }
-function playerTogglePlay() { if (player.el) { if (player.el.paused) { player.el.play().catch(() => {}); showVideoHud('▶ Play'); } else { player.el.pause(); showVideoHud('⏸ Pause'); } } }
+function playerTogglePlay() { if (transmitirAtivo()) return transmitirTocarPausa(); if (player.el) { if (player.el.paused) { player.el.play().catch(() => {}); showVideoHud('▶ Play'); } else { player.el.pause(); showVideoHud('⏸ Pause'); } } }
 // O Stop para e fecha o leitor, tal como o ✕ (pedido do Bruno, 05/12).
-function playerStopVideo() { closePreview(); }
-function playerSkip(delta) { if (player.compat && player.el && player.el.id === 'vidEl') { videoCompatSaltar(videoCompatTempo(player.el) + delta); showVideoHud((delta > 0 ? '+' : '') + delta + 's'); return; } if (player.el) { player.el.currentTime = Math.max(0, Math.min(player.el.duration || 0, (player.el.currentTime || 0) + delta)); showVideoHud((delta > 0 ? '+' : '') + delta + 's'); } }
-function playerSeekInput(val) { if (player.compat && player.el && player.el.id === 'vidEl') { videoCompatSaltar((Number(val) / 1000) * videoCompatDuracao(player.el)); return; } if (player.el && player.el.duration) player.el.currentTime = (Number(val) / 1000) * player.el.duration; }
-function playerSetVol(v) { if (player.el) { player.el.volume = Math.max(0, Math.min(1, Number(v))); player.el.muted = false; showVideoHud('🔊 ' + Math.round(player.el.volume * 100) + '%'); } }
-function playerStepVol(delta) { if (player.el) { const nv = Math.max(0, Math.min(1, (player.el.muted ? 0 : player.el.volume) + delta)); player.el.volume = nv; player.el.muted = nv === 0; showVideoHud((nv === 0 ? '🔇 ' : '🔊 ') + Math.round(nv * 100) + '%'); } }
-function playerToggleMute() { if (player.el) { player.el.muted = !player.el.muted; showVideoHud(player.el.muted ? '🔇 Mudo' : ('🔊 ' + Math.round(player.el.volume * 100) + '%')); } }
+// A transmitir, o ⏹ para também a TV (o ✕ não: fecha o leitor e a TV continua).
+function playerStopVideo() { if (transmitirAtivo()) return stopPlayer({ pararTv: true }); closePreview(); }
+function playerSkip(delta) { if (transmitirAtivo()) { showVideoHud((delta > 0 ? '+' : '') + delta + 's'); return transmitirSaltar(cast.tempo + delta); } if (player.compat && player.el && player.el.id === 'vidEl') { videoCompatSaltar(videoCompatTempo(player.el) + delta); showVideoHud((delta > 0 ? '+' : '') + delta + 's'); return; } if (player.el) { player.el.currentTime = Math.max(0, Math.min(player.el.duration || 0, (player.el.currentTime || 0) + delta)); showVideoHud((delta > 0 ? '+' : '') + delta + 's'); } }
+function playerSeekInput(val) { if (transmitirAtivo()) return transmitirSaltarFracao(Number(val) / 1000); if (player.compat && player.el && player.el.id === 'vidEl') { videoCompatSaltar((Number(val) / 1000) * videoCompatDuracao(player.el)); return; } if (player.el && player.el.duration) player.el.currentTime = (Number(val) / 1000) * player.el.duration; }
+function playerSetVol(v) { if (transmitirAtivo()) return transmitirVolume(v); if (player.el) { player.el.volume = Math.max(0, Math.min(1, Number(v))); player.el.muted = false; showVideoHud('🔊 ' + Math.round(player.el.volume * 100) + '%'); } }
+function playerStepVol(delta) { if (transmitirAtivo()) return transmitirVolume((cast.mudo ? 0 : cast.volume) + delta); if (player.el) { const nv = Math.max(0, Math.min(1, (player.el.muted ? 0 : player.el.volume) + delta)); player.el.volume = nv; player.el.muted = nv === 0; showVideoHud((nv === 0 ? '🔇 ' : '🔊 ') + Math.round(nv * 100) + '%'); } }
+function playerToggleMute() { if (transmitirAtivo()) { showVideoHud(cast.mudo ? '🔊' : '🔇 Mudo'); return transmitirComando('mudo', !cast.mudo); } if (player.el) { player.el.muted = !player.el.muted; showVideoHud(player.el.muted ? '🔇 Mudo' : ('🔊 ' + Math.round(player.el.volume * 100) + '%')); } }
 function playerSetSpeed(v) {
+  if (transmitirAtivo()) return;
   player.speed = Number(v);
   if (player.el) player.el.playbackRate = player.speed;
   for (const sid of ['pSpeed', 'ovSpeed']) { const sx = document.getElementById(sid); if (sx) sx.value = String(player.speed); }
@@ -407,7 +427,43 @@ function playerFullscreen() {
   if (document.fullscreenElement) document.exitFullscreen(); else st.requestFullscreen?.();
 }
 function playerJump(i) { if (i >= 0 && i < player.playlist.length) { player.index = i; loadCurrentMedia(); } }
+// ---- Anterior/Seguinte premidos: recuar/avançar rápido (pedido do Bruno, 11/12, igual na app Android) ----
+// Clique curto = faixa anterior/seguinte como sempre. Premido > 0,45 s = salta de 5 s em 5 s, cada vez mais depressa
+// (10, 20, 30 s). Na TV e nos vídeos convertidos junta os saltos e só salta uma vez ao largar (cada salto recarrega).
+const saltoHold = { timer: 0, intervalo: 0, ativo: false, dir: 0, inicio: 0, pendente: 0, usado: 0 };
+function saltoSegurado() { if (Date.now() < saltoHold.usado) { saltoHold.usado = 0; return true; } return false; }
+function segurarSalto(ev, dir) {
+  if (ev.button !== undefined && ev.button !== 0) return;
+  pararSalto(false);
+  const alvo = ev.currentTarget;
+  Object.assign(saltoHold, { dir, ativo: false, pendente: 0, inicio: Date.now() });
+  const largar = () => { alvo.removeEventListener('pointerup', largar); alvo.removeEventListener('pointerleave', largar); alvo.removeEventListener('pointercancel', largar); pararSalto(true); };
+  alvo.addEventListener('pointerup', largar); alvo.addEventListener('pointerleave', largar); alvo.addEventListener('pointercancel', largar);
+  saltoHold.timer = setTimeout(() => {
+    if (!player.el && !transmitirAtivo()) return;
+    saltoHold.ativo = true;
+    const passo = () => {
+      const seg = (Date.now() - saltoHold.inicio) / 1000;
+      const d = saltoHold.dir * (seg < 2 ? 5 : seg < 4 ? 10 : seg < 7 ? 20 : 30);
+      const juntar = transmitirAtivo() || (player.compat && player.el && player.el.id === 'vidEl');
+      if (juntar) { saltoHold.pendente += d; showVideoHud((saltoHold.dir > 0 ? '⏩ +' : '⏪ ') + saltoHold.pendente + 's'); }
+      else if (player.el) { player.el.currentTime = Math.max(0, Math.min((player.el.duration || 0) - 0.5, (player.el.currentTime || 0) + d)); showVideoHud((saltoHold.dir > 0 ? '⏩ ' : '⏪ ') + fmtTempoSalto(player.el.currentTime)); }
+    };
+    passo();
+    saltoHold.intervalo = setInterval(passo, 300);
+  }, 450);
+}
+function pararSalto(aplicar) {
+  clearTimeout(saltoHold.timer); clearInterval(saltoHold.intervalo);
+  if (saltoHold.ativo) {
+    saltoHold.usado = Date.now() + 500; // o clique que vem a seguir ao largar não muda de faixa
+    if (aplicar && saltoHold.pendente) playerSkip(saltoHold.pendente);
+  }
+  saltoHold.ativo = false; saltoHold.pendente = 0;
+}
+function fmtTempoSalto(t) { t = Math.max(0, Math.floor(t || 0)); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = t % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); }
 function playerPrev() {
+  if (saltoSegurado()) return;
   if (!player.playlist.length) return;
   if (player.el && player.el.currentTime > 4) { player.el.currentTime = 0; return; }
   player.index = (player.shuffle && player.playlist.length > 1)
@@ -416,6 +472,7 @@ function playerPrev() {
   loadCurrentMedia();
 }
 function playerNext(fromEnded = false) {
+  if (!fromEnded && saltoSegurado()) return;
   if (!player.playlist.length) return;
   if (player.shuffle && player.playlist.length > 1) {
     let nxt = player.index;
@@ -468,9 +525,77 @@ function minimizeMediaModal() {
   document.getElementById('content').classList.add('has-mini');
   updateRepeatShuffleBtns();
 }
+// ---- Vídeo encolhido no canto (estilo YouTube): toque mostra ⏯ (cima, esquerda), ✕ (cima, direita) e ⤢ (centro) ----
+function encolherVideoCanto() {
+  minimizeMediaModal();
+  const dock = document.getElementById('videoMiniDock');
+  if (!dock || !dock.querySelector('#videoStage')) return;
+  dock.classList.add('canto');
+  // Sem a barra do minileitor: os comandos ficam na própria janela pequena
+  document.getElementById('miniPlayer').classList.remove('show');
+  document.getElementById('content').classList.remove('has-mini');
+  let c = dock.querySelector('.canto-ctl');
+  if (!c) {
+    c = document.createElement('div');
+    c.className = 'canto-ctl';
+    c.innerHTML = '<button class="canto-btn canto-pp" title="' + esc(i18n('Reproduzir/Pausa')) + '"></button>'
+      + '<button class="canto-btn canto-fechar" title="' + esc(i18n('Fechar leitor')) + '">✕</button>'
+      + '<button class="canto-btn canto-abrir" title="' + esc(i18n('Abrir leitor')) + '">⤢</button>';
+    c.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const b = e.target.closest('.canto-btn');
+      if (!b) { mostrarCantoCtl(true); return; }
+      if (b.classList.contains('canto-pp')) { playerTogglePlay(); mostrarCantoCtl(true); }
+      else if (b.classList.contains('canto-fechar')) stopPlayer();
+      else if (b.classList.contains('canto-abrir')) restoreMediaModal();
+    });
+    c.addEventListener('dblclick', (e) => { e.stopPropagation(); restoreMediaModal(); });
+    c.addEventListener('mousemove', () => mostrarCantoCtl(true));
+  }
+  dock.appendChild(c);
+  atualizarCantoPP();
+  mostrarCantoCtl(true);
+}
+let cantoTimer = 0;
+function mostrarCantoCtl(sim) {
+  const dock = document.getElementById('videoMiniDock');
+  if (!dock) return;
+  dock.classList.toggle('ctl', !!sim);
+  clearTimeout(cantoTimer);
+  if (sim) cantoTimer = setTimeout(() => dock.classList.remove('ctl'), 3500);
+  atualizarCantoPP();
+}
+function atualizarCantoPP() {
+  const b = document.querySelector('#videoMiniDock .canto-pp');
+  if (b && player.el) b.textContent = player.el.paused ? '▶' : '⏸';
+}
+function largarCanto() {
+  const dock = document.getElementById('videoMiniDock');
+  if (!dock) return;
+  dock.classList.remove('canto', 'ctl');
+  const c = dock.querySelector('.canto-ctl');
+  if (c) c.remove();
+}
+// Janela do Teldra minimizada (ou noutro separador) com o vídeo no canto: passa para o PiP do sistema, que fica
+// por cima de tudo. O navegador pode recusar sem um clique; nesse caso o vídeo continua no canto do painel.
+document.addEventListener('visibilitychange', () => {
+  const dock = document.getElementById('videoMiniDock');
+  if (document.hidden && dock && dock.classList.contains('canto') && player.el && !player.el.paused && !document.pictureInPictureElement && player.el.requestPictureInPicture) {
+    player.pipDoCanto = true;
+    player.el.requestPictureInPicture().catch(() => { player.pipDoCanto = false; });
+  }
+});
+try {
+  navigator.mediaSession && navigator.mediaSession.setActionHandler('enterpictureinpicture', () => {
+    if (player.el && player.kind === 'video' && player.el.requestPictureInPicture) { player.pipDoCanto = !!player.minimized; player.el.requestPictureInPicture().catch(() => {}); }
+  });
+} catch {}
+
 function restoreMediaModal() {
   if (player.kind !== 'audio' && player.kind !== 'video') return;
   player.minimized = false;
+  player.pipDoCanto = false;
+  largarCanto();
   document.getElementById('miniPlayer').classList.remove('show');
   document.getElementById('content').classList.remove('has-mini');
   if (player.kind === 'video') {
@@ -491,7 +616,15 @@ function restoreMediaModal() {
   }
   if (player.el) player.el.dispatchEvent(new Event('timeupdate'));
 }
-function stopPlayer() {
+function stopPlayer(opcoes) {
+  // Fechar o leitor (ou a foto) no ✕ não para a TV: fica a barra «A transmitir para…» (pedido do Bruno, 11/12).
+  // Só o ⏹ (pararTv) para a transmissão.
+  if (typeof transmitirAtivo === 'function' && transmitirAtivo()) {
+    if (opcoes && opcoes.pararTv) transmitirParar(false); else transmitirLargar();
+  }
+  if (typeof cast === 'object') cast.imgAtual = '';
+  largarCanto();
+  player.pipDoCanto = false;
   if (typeof videoCompatPararMedicao === 'function') videoCompatPararMedicao();
   if (player.ccOpen) toggleCcMenu(null, false);
   closeVideoCtx();
@@ -521,6 +654,7 @@ async function discoverSubtitles(videoPath) {
   if (!sel) return;
   player.currentVideoPath = videoPath;
   player.activeAudio = '';
+  player.localSubVtt = ''; player.localSubName = ''; // a legenda escolhida do PC só vale para o vídeo em que foi escolhida
   sel.innerHTML = '<option value="">A detetar faixas...</option>';
   try {
     const r = await api('/_api/subtitles?video=' + encodeURIComponent(videoPath));
@@ -543,15 +677,18 @@ async function discoverSubtitles(videoPath) {
     sel.innerHTML = html;
     const pref = subChoicePref();
     const prefEmb = pref.startsWith('emb:') ? player.embeddedSubs.find(e => !e.isBitmap && e.label === pref.slice(4)) : null;
-    const autoExt = player.subtitles.find(s => s.match && s.ext !== '.idx');
+    // Regra do Bruno (11/12): um só ficheiro de legenda na pasta do vídeo = escolhido sozinho, seja qual for o nome;
+    // dois ou mais = nada automático, escolhe o utilizador. (Igual na app Android.)
+    const externos = legendasExternasUnicas(player.subtitles);
+    const autoExt = externos.length === 1 ? externos[0] : null;
     if (pref === 'off') {
       sel.value = '';
-    } else if (prefEmb) {
-      sel.value = 'embedded:' + prefEmb.subIndex;
-      await selectSubtitle(sel.value);
     } else if (autoExt) {
       sel.value = autoExt.path;
       await selectSubtitle(autoExt.path);
+    } else if (prefEmb && externos.length === 0) {
+      sel.value = 'embedded:' + prefEmb.subIndex;
+      await selectSubtitle(sel.value);
     } else if (player.embeddedSubs.length || player.audioTracks.length) {
       toast('Detetadas ' + player.embeddedSubs.length + ' legenda(s) e ' + player.audioTracks.length + ' faixa(s) de áudio (botão direito no vídeo para Áudio/CC)', 4200);
     }
@@ -559,9 +696,12 @@ async function discoverSubtitles(videoPath) {
     sel.innerHTML = '<option value="">Desligadas</option>';
     console.error(e);
   }
+  // A transmitir: a capa passa a mostrar as faixas de som e as legendas deste vídeo
+  if (transmitirAtivo() && !cast.aEscolherLegendas) desenharCapaTransmitir();
 }
 
 function selectAudioTrack(val) {
+  if (transmitirAtivo()) { player.activeAudio = val; return transmitirRecarregar(); }
   const v = document.getElementById('vidEl');
   if (!v || !player.currentVideoPath) return;
   const cur = v.currentTime || 0;
@@ -777,8 +917,26 @@ function rememberSubChoice(val) {
   }
   try { if (pref) localStorage.setItem('tdd_sub_choice', pref); else localStorage.removeItem('tdd_sub_choice'); } catch {}
 }
+/** Ficheiros de legenda da pasta, contando o par .idx + .sub (VobSub) como um só e sem as legendas em imagem. */
+function legendasExternasUnicas(lista) {
+  const idx = new Set((lista || []).filter(s => s.ext === '.idx').map(s => s.name.replace(/\.idx$/i, '').toLowerCase()));
+  return (lista || []).filter(s => s.ext !== '.idx' && !(s.ext === '.sub' && idx.has(s.name.replace(/\.sub$/i, '').toLowerCase())));
+}
+/** O menu das legendas mostra sempre a que está ativa (interna, da pasta ou escolhida do PC). */
+function sincronizarMenuLegendas(val) {
+  const sel = document.getElementById('subSelect');
+  if (!sel) return;
+  if (val && val.startsWith('local:') && player.localSubName) {
+    let grupo = sel.querySelector('optgroup[data-local]');
+    if (!grupo) { grupo = document.createElement('optgroup'); grupo.label = '💻 Do PC'; grupo.dataset.local = '1'; sel.appendChild(grupo); }
+    grupo.innerHTML = '<option translate="no" value="' + esc('local:' + player.localSubName) + '">' + esc(player.localSubName) + '</option>';
+  }
+  if ([...sel.options].some(o => o.value === (val || ''))) sel.value = val || '';
+}
 async function selectSubtitle(subVal) {
   player.activeSubPath = subVal || '';
+  sincronizarMenuLegendas(player.activeSubPath);
+  if (transmitirAtivo()) return transmitirRecarregar();
   clearVideoTracks();
   const v = document.getElementById('vidEl');
   if (!v || !subVal) return;
@@ -788,6 +946,10 @@ async function selectSubtitle(subVal) {
       const meta = (player.embeddedSubs || []).find(e => e.subIndex === idx);
       const label = meta ? meta.label : ('Faixa embutida #' + (idx + 1));
       await loadEmbeddedProgressive(idx, label, v.currentTime || 0);
+      return;
+    }
+    if (subVal.startsWith('local:')) {
+      if (player.localSubVtt) loadStaticVttIntoTrack(v, player.localSubVtt, player.localSubName);
       return;
     }
     const label = subVal.split('/').pop();
@@ -808,6 +970,7 @@ function setSubOffset(val) {
   const n = Number(String(val).replace(',', '.'));
   player.subOffset = Math.round(Math.max(-600, Math.min(600, isFinite(n) ? n : 0)) * 10) / 10;
   try { localStorage.setItem('tdd_sub_offset', String(player.subOffset)); } catch {}
+  if (typeof transmitirLegendasRecarregar === 'function') transmitirLegendasRecarregar(); // o atraso vai no ficheiro da TV
   const inp = document.getElementById('subOffInp');
   if (inp) inp.value = player.subOffset.toFixed(1);
   if (player.subTrackObj && player.subTrackObj.cues) {
@@ -825,6 +988,7 @@ function resetSubOffset() { setSubOffset(0); }
 function applySubSizeRem(rem) {
   player.subSizeRem = Math.round(Math.max(1.75, Math.min(6, Number(rem) || 2.75)) * 100) / 100;
   try { localStorage.setItem('tdd_sub_size_rem', String(player.subSizeRem)); } catch {}
+  if (typeof transmitirEstiloLegendas === 'function') transmitirEstiloLegendas();
   document.documentElement.style.setProperty('--cue-size', player.subSizeRem + 'rem');
   const lbl = document.getElementById('subSizeLbl');
   if (lbl) lbl.textContent = player.subSizeRem + 'rem';
@@ -836,6 +1000,7 @@ function setSubLine(val) {
   const n = Math.round(Number(String(val).replace(',', '.')));
   player.subLine = Math.max(12, Math.min(94, isFinite(n) ? n : 88));
   try { localStorage.setItem('tdd_sub_line', String(player.subLine)); } catch {}
+  if (typeof transmitirEstiloLegendas === 'function') transmitirEstiloLegendas(); // no Chromecast troca só a faixa (sem recarregar)
   const inp = document.getElementById('subLineInp');
   if (inp) inp.value = player.subLine;
   if (player.subTrackObj && player.subTrackObj.cues) {
@@ -858,12 +1023,14 @@ function resetSubPrefs() {
 function setSubColor(c) {
   player.subColor = c;
   try { localStorage.setItem('tdd_sub_color', c); } catch {}
+  if (typeof transmitirEstiloLegendas === 'function') transmitirEstiloLegendas();
   document.documentElement.style.setProperty('--cue-color', c);
   document.querySelectorAll('#ccPopover [data-sc]').forEach(el => el.classList.toggle('active', el.dataset.sc === c));
 }
 function setSubBg(bg) {
   player.subBg = bg;
   try { localStorage.setItem('tdd_sub_bg', bg); } catch {}
+  if (typeof transmitirEstiloLegendas === 'function') transmitirEstiloLegendas();
   document.documentElement.style.setProperty('--cue-bg', bg);
   document.querySelectorAll('#ccPopover [data-sb]').forEach(el => el.classList.toggle('active', el.dataset.sb === bg));
 }
@@ -904,11 +1071,22 @@ async function loadLocalSubtitle(file) {
     }
   }
   player.activeSubPath = 'local:' + file.name;
+  player.localSubVtt = vtt; player.localSubName = file.name;
+  sincronizarMenuLegendas(player.activeSubPath);
+  if (transmitirAtivo()) { transmitirRecarregar(); return; } // vai também para a TV
   loadStaticVttIntoTrack(v, vtt, file.name);
   toast('Legenda local carregada: ' + file.name);
 }
 
 function closePreview() {
+  // ✕ do leitor a transmitir: encolhe para o minileitor (a fila continua a passar para a TV)
+  if (transmitirAtivo() && (player.kind === 'audio' || player.kind === 'video') && !player.minimized) return minimizeMediaModal();
+  // Regra do Bruno (11/12), igual na app Android: música a tocar → ✕ encolhe para o minileitor (só o ⏹ ou o ✕ do
+  // minileitor a param); música parada → fecha. Vídeo no ecrã → fecha (para continuar a ver há o PiP).
+  if (player.kind === 'audio' && !player.minimized && player.el && !player.el.paused && !player.el.ended) return minimizeMediaModal();
+  // Pedido do Bruno (11/12 21:44, como no YouTube): ✕ num vídeo encolhe-o para uma janela pequena no canto inferior
+  // direito (substitui a regra das 17:05 em que fechava). O ✕ da janela pequena é que fecha.
+  if (player.kind === 'video' && !player.minimized && player.el && !player.el.ended) return encolherVideoCanto();
   stopPlayer();
 }
 function closeModal(id) { document.getElementById(id).classList.remove('show'); }

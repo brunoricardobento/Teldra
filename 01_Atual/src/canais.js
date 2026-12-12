@@ -21,21 +21,61 @@ const PALAVRA_APAGAR = 'APAGAR';
 // Proteção contra apagamento por engano no próprio Telegram. O sufixo fica só no título do
 // Telegram: o Teldra nunca o mostra. O TeleDrive continua a reconhecer o canal, porque o
 // título continua a começar por "TeleDrive".
-const SUFIXO = ' (NÃO APAGAR NO TELEGRAM)';
+//
+// Os avisos (sufixo do título, descrição e mensagem fixada) são escritos na língua do Teldra (pt, en, zh). Pedido do
+// Bruno (11/12): mudam sozinhos só ao criar o disco e quando o utilizador muda a língua nas Definições; nunca no
+// arranque, para dois aparelhos em línguas diferentes não andarem a trocá-los. O Teldra reconhece-os em todas.
+const MARCA_AVISO_FIXADO = '#teldra-aviso';
+const LINGUAS = {
+  pt: {
+    sufixo: ' (NÃO APAGAR NO TELEGRAM)',
+    aviso: '⚠️ Este canal é um disco (Teldra/TeleDrive). Não o apagues nem apagues as mensagens: os ficheiros desaparecem para sempre.',
+    fixado: [
+      '📌 Este canal é um DISCO de armazenamento (Teldra / TeleDrive).',
+      'Cada mensagem com ficheiro é um ficheiro guardado no disco.',
+      '',
+      '⚠️ NÃO APAGUES este canal nem as mensagens dele: os ficheiros perdem-se para sempre.',
+      'Para gerir o disco usa o Teldra ou o TeleDrive.',
+    ],
+  },
+  en: {
+    sufixo: ' (DO NOT DELETE IN TELEGRAM)',
+    aviso: '⚠️ This channel is a drive (Teldra/TeleDrive). Do not delete it or its messages: the files would be lost forever.',
+    fixado: [
+      '📌 This channel is a storage DRIVE (Teldra / TeleDrive).',
+      'Each message with a file is a file stored on the drive.',
+      '',
+      '⚠️ DO NOT DELETE this channel or its messages: the files would be lost forever.',
+      'To manage the drive, use Teldra or TeleDrive.',
+    ],
+  },
+  zh: {
+    sufixo: '（请勿在 Telegram 中删除）',
+    aviso: '⚠️ 此频道是一个磁盘（Teldra/TeleDrive）。请勿删除它或其中的消息：文件将永久丢失。',
+    fixado: [
+      '📌 此频道是一个存储磁盘（Teldra / TeleDrive）。',
+      '每条带文件的消息就是磁盘中保存的一个文件。',
+      '',
+      '⚠️ 请勿删除此频道或其中的消息：文件将永久丢失。',
+      '请使用 Teldra 或 TeleDrive 管理此磁盘。',
+    ],
+  },
+};
+let linguaAtual = 'pt';
+function lingua(l) { return LINGUAS[l] ? l : linguaAtual; }
+/** Língua dos avisos nos discos novos (a do Teldra). */
+function definirLingua(l) { if (LINGUAS[l]) linguaAtual = l; return linguaAtual; }
+function obterLingua() { return linguaAtual; }
+const textoFixado = (l) => [...LINGUAS[lingua(l)].fixado, '', MARCA_AVISO_FIXADO].join('\n');
+const SUFIXOS = Object.values(LINGUAS).map((x) => x.sufixo);
+const AVISOS = Object.values(LINGUAS).map((x) => x.aviso);
+// Constantes em português (compatibilidade com o código e os testes antigos)
+const SUFIXO = LINGUAS.pt.sufixo;
 const LIMITE_TITULO = 128;
 const MAX_NOME_LIVRE = LIMITE_TITULO - SUFIXO.length;          // nome inteiro, sem prefixo
 const MAX_NOME_COMPAT = MAX_NOME_LIVRE - (PREFIXO.length + 1); // depois de "TeleDrive "
-const AVISO_DESCRICAO = '⚠️ Este canal é um disco (Teldra/TeleDrive). Não o apagues nem apagues as mensagens: os ficheiros desaparecem para sempre.';
-const MARCA_AVISO_FIXADO = '#teldra-aviso';
-const TEXTO_FIXADO = [
-  '📌 Este canal é um DISCO de armazenamento (Teldra / TeleDrive).',
-  'Cada mensagem com ficheiro é um ficheiro guardado no disco.',
-  '',
-  '⚠️ NÃO APAGUES este canal nem as mensagens dele: os ficheiros perdem-se para sempre.',
-  'Para gerir o disco usa o Teldra ou o TeleDrive.',
-  '',
-  MARCA_AVISO_FIXADO,
-].join('\n');
+const AVISO_DESCRICAO = LINGUAS.pt.aviso;
+const TEXTO_FIXADO = textoFixado('pt');
 const LIMITE_DESCRICAO = 255;
 
 function ehTituloDisco(titulo) {
@@ -46,7 +86,8 @@ function ehTituloDisco(titulo) {
 /** Tira o sufixo de proteção (só existe no Telegram). */
 function semSufixo(titulo) {
   const t = String(titulo || '');
-  return t.endsWith(SUFIXO) ? t.slice(0, -SUFIXO.length).trim() : t;
+  const suf = SUFIXOS.find((x) => t.endsWith(x)) || SUFIXOS.find((x) => t.endsWith(x.trim()));
+  return suf ? t.slice(0, -(t.endsWith(suf) ? suf.length : suf.trim().length)).trim() : t;
 }
 
 function limparNome(nome) {
@@ -59,17 +100,19 @@ function limparNome(nome) {
  *   só Teldra:  "Fotos" -> "Fotos (NÃO APAGAR NO TELEGRAM)"
  * Recusa nomes que passem do limite de 128 caracteres do Telegram (ou corta, com truncar).
  */
-function tituloDeNome(nome, compativel = true, { truncar = false } = {}) {
+function tituloDeNome(nome, compativel = true, { truncar = false, lingua: l } = {}) {
   const n = limparNome(nome);
+  const suf = LINGUAS[lingua(l)].sufixo;
+  const maxLivre = LIMITE_TITULO - suf.length;
   let base = compativel ? (!n ? PREFIXO : (ehTituloDisco(n) ? n : `${PREFIXO} ${n}`)) : n;
   if (!base) return '';
-  if (base.length > MAX_NOME_LIVRE) {
+  if (base.length > maxLivre) {
     if (!truncar) {
-      throw erro(`O nome é demasiado comprido: no máximo ${compativel ? MAX_NOME_COMPAT : MAX_NOME_LIVRE} caracteres.`);
+      throw erro(`O nome é demasiado comprido: no máximo ${compativel ? maxLivre - (PREFIXO.length + 1) : maxLivre} caracteres.`);
     }
-    base = base.slice(0, MAX_NOME_LIVRE).trim();
+    base = base.slice(0, maxLivre).trim();
   }
-  return base + SUFIXO;
+  return base + suf;
 }
 
 /** Título do Telegram -> nome mostrado no Teldra (sem prefixo nem sufixo). */
@@ -95,25 +138,50 @@ function aboutComMarca(about, marca = MARCA) {
 }
 
 /** Descrição com a marca e o aviso, sem passar do limite do Telegram (255). */
-function aboutProtegido(about, marca = MARCA) {
-  let cur = aboutComMarca(about, marca);
-  if (!cur.includes(AVISO_DESCRICAO)) cur = `${cur}\n${AVISO_DESCRICAO}`;
+function aboutProtegido(about, marca = MARCA, l) {
+  const aviso = LINGUAS[lingua(l)].aviso;
+  // Tira o aviso noutra língua (se houver) e põe o desta
+  let base = String(about || '');
+  for (const a of AVISOS) if (a !== aviso) base = base.split(a).join('');
+  base = base.replace(/\n{2,}/g, '\n').trim();
+  let cur = aboutComMarca(base, marca);
+  if (!cur.includes(aviso)) cur = `${cur}\n${aviso}`;
   if (cur.length <= LIMITE_DESCRICAO) return cur;
   // Não cabe: fica só o essencial (as marcas que já lá estavam e o aviso).
   const marcas = [MARCA, MARCA_TELDRA].filter((m) => m === marca || String(about || '').includes(m));
-  return `${marcas.join('\n')}\n${AVISO_DESCRICAO}`.slice(0, LIMITE_DESCRICAO);
+  return `${marcas.join('\n')}\n${aviso}`.slice(0, LIMITE_DESCRICAO);
 }
 
 /** Escreve o aviso na descrição e fixa a mensagem explicativa no canal. Falhas não são fatais. */
-async function protegerCanal(storage, ref, marca) {
+async function protegerCanal(storage, ref, marca, l) {
   try {
     const about = await storage.descricaoCanal(ref);
-    const novo = aboutProtegido(about, marca);
+    const novo = aboutProtegido(about, marca, l);
     if (novo !== about) await storage.definirDescricaoCanal(ref, novo);
   } catch {}
   try {
-    if (storage.fixarAviso) await storage.fixarAviso(ref, TEXTO_FIXADO, MARCA_AVISO_FIXADO);
+    if (storage.fixarAviso) await storage.fixarAviso(ref, textoFixado(l), MARCA_AVISO_FIXADO);
   } catch {}
+}
+
+/**
+ * Reescreve os avisos de todos os discos na língua dada (título, descrição, mensagem fixada).
+ * Só quando o utilizador muda a língua do Teldra. O prefixo «TeleDrive» e as marcas ficam intactos.
+ */
+async function mudarLinguaDiscos(storage, l, { log = () => {}, pausaMs = 1500 } = {}) {
+  definirLingua(l);
+  const { discos } = await listarCanais(storage);
+  let mudados = 0;
+  for (const d of discos) {
+    try {
+      const compativel = d.compativel !== false;
+      const titulo = tituloDeNome(compativel ? nomeDeTitulo(d.title) : semSufixo(d.title), compativel, { truncar: true, lingua: l });
+      if (titulo && titulo !== d.title) { await storage.renomearCanal(d, titulo); mudados++; }
+      await protegerCanal(storage, d, compativel ? MARCA : MARCA_TELDRA, l);
+    } catch (e) { log(`[Discos] Avisos de «${d.nome}» não mudaram de língua: ${e.message || e}`); }
+    if (pausaMs) await new Promise((r) => setTimeout(r, pausaMs)); // calma com o Telegram (FloodWait)
+  }
+  return { discos: discos.length, mudados };
 }
 
 function confirmacaoValida(texto) {
@@ -247,7 +315,8 @@ async function apagarCanal(storage, ref, { confirmacao, totalDiscos }) {
 module.exports = {
   decidirArranque,
   PREFIXO, MARCA, MARCA_TELDRA, PALAVRA_APAGAR, temMarcaTeldra, tornarCompativel,
-  SUFIXO, MAX_NOME_LIVRE, MAX_NOME_COMPAT, AVISO_DESCRICAO, TEXTO_FIXADO, MARCA_AVISO_FIXADO,
+  SUFIXO, SUFIXOS, LINGUAS, MAX_NOME_LIVRE, MAX_NOME_COMPAT, AVISO_DESCRICAO, TEXTO_FIXADO, MARCA_AVISO_FIXADO,
+  definirLingua, obterLingua, textoFixado, mudarLinguaDiscos,
   semSufixo, aboutProtegido, protegerCanal,
   ehTituloDisco, tituloDeNome, nomeDeTitulo, temMarca, aboutComMarca, confirmacaoValida,
   listarCanais, escolherAtivo, criarCanal, renomearCanal, adotarCanal, marcarCanal, apagarCanal,
