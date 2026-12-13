@@ -263,21 +263,169 @@ function correrFfmpeg(args, duracao, onProgresso, sinal) {
   });
 }
 
+// ------------------------------------------- sincronização: MP4 nativo do Teldra
+
+/** Formato nativo do Teldra (máxima compatibilidade com o painel e o Chromecast). */
+const FORMATO_NATIVO = 'MP4 · H.264 8 bits + AAC';
+
+/**
+ * O que é preciso para o vídeo ficar no formato nativo do Teldra (MP4 com H.264 8 bits + AAC/MP3):
+ *   'nada'      já é MP4 compatível;
+ *   'remux'     a imagem já é H.264 compatível: só muda de contentor (segundos, sem perda);
+ *   'converter' conversão completa da imagem (placa gráfica, se houver).
+ * Devolve { acao, motivo, copiarAudio, video, audio }.
+ */
+function decidirMp4(streams, nome) {
+  const r = avaliar(streams, nome);
+  if (!r.video) return { ...r, acao: 'nada' };
+  const e = ext(nome);
+  const ehMp4 = e === 'mp4' || e === 'm4v';
+  const somOk = !r.audio.length || ['aac', 'mp3'].includes(r.audio[0]);
+  const imagemOk = r.video === 'h264' && (r.compativel || /^contentor /.test(r.motivo));
+  if (imagemOk && ehMp4 && somOk) return { ...r, acao: 'nada', motivo: '' };
+  if (imagemOk) return { ...r, acao: 'remux', motivo: r.compativel ? 'contentor .' + e : r.motivo };
+  return { ...r, acao: 'converter' };
+}
+
+/** Analisa um ficheiro local para a sincronização. Devolve null se não for vídeo ou não houver ffprobe. */
+async function analisarParaMp4(ficheiro, nome) {
+  if (!ehVideoPeloNome(nome || ficheiro) || !disponivel()) return null;
+  const j = await sondar(ficheiro);
+  if (!j || !Array.isArray(j.streams)) return null;
+  const r = decidirMp4(j.streams, nome || ficheiro);
+  r.duracao = Number(j.format && j.format.duration) || 0;
+  const tamanho = (() => { try { return fs.statSync(ficheiro).size; } catch { return 0; } })();
+  completarInfo(r, j.streams, nome || ficheiro, tamanho);
+  if (r.acao === 'remux') r.estimativa = { bytes: tamanho, maior: false, comprimeMelhor: false };
+  return r;
+}
+
+/** Segundos que a conversão deve levar (aproximado): placa gráfica ~4× o tempo real, processador ~1,5×; mudar de contentor ~200 MB/s. */
+function estimarSegundos(info) {
+  if (!info || info.acao === 'nada') return 0;
+  if (info.acao === 'remux') return Math.max(2, (info.tamanho || 0) / 200e6);
+  const temPlaca = codificadores().some((c) => c !== 'libx264');
+  return Math.max(5, (info.duracao || 0) / (temPlaca ? 4 : 1.5));
+}
+
+/**
+ * Confirma que o MP4 ficou bem: tem imagem H.264 e a mesma duração do original (±1 %, no mínimo 2 s).
+ * Devolve { ok, motivo }.
+ */
+async function verificarMp4(mp4, duracaoOriginal) {
+  const j = await sondar(mp4);
+  if (!j || !Array.isArray(j.streams)) return { ok: false, motivo: 'o ffprobe não conseguiu ler o MP4' };
+  const v = j.streams.find((s) => s.codec_type === 'video');
+  if (!v || String(v.codec_name).toLowerCase() !== 'h264') return { ok: false, motivo: 'o MP4 não tem imagem H.264' };
+  const d = Number(j.format && j.format.duration) || 0;
+  const o = Number(duracaoOriginal) || 0;
+  if (o > 0 && Math.abs(d - o) > Math.max(2, o * 0.01)) return { ok: false, motivo: `duração diferente (${Math.round(d)} s em vez de ${Math.round(o)} s)` };
+  return { ok: true, motivo: '' };
+}
+
+const PASTA_CONVERSAO = '.teldra-conversao';
+const FOLGA_ESPACO = 512 * 1024 * 1024;
+
+/** Raiz do disco (ponto de montagem) onde está [ficheiro]: sobe enquanto o dispositivo for o mesmo. */
+function raizDoDisco(ficheiro) {
+  let atual = path.resolve(path.dirname(ficheiro));
+  let dev;
+  try { dev = fs.statSync(atual).dev; } catch { return null; }
+  for (;;) {
+    const cima = path.dirname(atual);
+    if (cima === atual) return atual;
+    let st; try { st = fs.statSync(cima); } catch { return atual; }
+    if (st.dev !== dev) return atual;
+    atual = cima;
+  }
+}
+
+function espacoLivre(pasta) {
+  try { const s = fs.statfsSync(pasta); return Number(s.bavail) * Number(s.bsize); } catch { return Infinity; }
+}
+
+/**
+ * Pasta temporária para converter [original]: «.teldra-conversao» (oculta) na raiz do disco do original,
+ * para o MP4 ficar no mesmo disco e chegar à pasta do original por um simples renomear.
+ * Sem espaço (precisa de [bytesPrevistos] + 10 % + 512 MB) ou sem escrita nesse disco, devolve [alternativa]
+ * (a pasta temporária do Teldra) com o motivo. Devolve { pasta, noDiscoDoOriginal, motivo }.
+ */
+function pastaTemporariaPara(original, bytesPrevistos, alternativa) {
+  const raiz = raizDoDisco(original);
+  const cair = (motivo) => { fs.mkdirSync(alternativa, { recursive: true }); return { pasta: alternativa, noDiscoDoOriginal: false, motivo }; };
+  if (!raiz) return cair('não encontrei o disco do original');
+  const pasta = path.join(raiz, PASTA_CONVERSAO);
+  const precisa = Math.round((Number(bytesPrevistos) || 0) * 1.1) + FOLGA_ESPACO;
+  const livre = espacoLivre(raiz);
+  if (livre < precisa) return cair(`sem espaço no disco do original (${Math.round(livre / 1e9 * 10) / 10} GB livres)`);
+  try {
+    const nova = !fs.existsSync(pasta);
+    fs.mkdirSync(pasta, { recursive: true });
+    const sonda = path.join(pasta, '.escrita-' + crypto.randomBytes(3).toString('hex'));
+    fs.writeFileSync(sonda, '');
+    fs.rmSync(sonda, { force: true });
+    if (nova && process.platform === 'win32') {
+      try { require('child_process').execFile('attrib', ['+h', pasta], { windowsHide: true }, () => {}); } catch {}
+    }
+  } catch (e) { return cair('sem escrita no disco do original (' + (e.code || e.message) + ')'); }
+  return { pasta, noDiscoDoOriginal: true, motivo: '' };
+}
+
+/** Apaga uma pasta «.teldra-conversao» (só se o nome for mesmo esse, por segurança). */
+function limparPastaConversao(pasta) {
+  if (!pasta || path.basename(pasta) !== PASTA_CONVERSAO) return false;
+  try { fs.rmSync(pasta, { recursive: true, force: true }); return true; } catch { return false; }
+}
+
+/** Move um ficheiro (renomear no mesmo disco; copiar e apagar entre discos). */
+function moverFicheiro(de, para) {
+  fs.mkdirSync(path.dirname(para), { recursive: true });
+  try { fs.renameSync(de, para); } catch (e) {
+    if (e.code !== 'EXDEV') throw e;
+    fs.copyFileSync(de, para);
+    try { fs.rmSync(de, { force: true }); } catch {}
+  }
+  return para;
+}
+
+/**
+ * Manda um ficheiro do PC para a Reciclagem do sistema (Windows: Reciclagem; Linux: Lixo com o gio).
+ * Nunca apaga de vez: se não conseguir, o ficheiro fica onde está e a promessa rejeita.
+ */
+function paraReciclagemDoPc(ficheiro) {
+  const { execFile } = require('child_process');
+  return new Promise((resolve, reject) => {
+    const fim = (e) => (e ? reject(e) : (fs.existsSync(ficheiro) ? reject(new Error('o ficheiro continua no sítio')) : resolve()));
+    if (process.platform === 'win32') {
+      // Caminho passado por variável de ambiente (sem problemas de aspas nem acentos). Só ASCII no script (PowerShell 5.1).
+      const ps = 'Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:TELDRA_RECICLAR, \'OnlyErrorDialogs\', \'SendToRecycleBin\')';
+      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps],
+        { windowsHide: true, timeout: 60000, env: { ...process.env, TELDRA_RECICLAR: ficheiro } }, (e) => fim(e));
+    } else {
+      execFile('gio', ['trash', ficheiro], { timeout: 60000 }, (e) => {
+        if (e && e.code === 'ENOENT') return execFile('trash-put', [ficheiro], { timeout: 60000 }, (e2) => fim(e2));
+        fim(e);
+      });
+    }
+  });
+}
+
 /**
  * Converte [entrada] para MP4 (H.264 + AAC, ou o som copiado se já for AAC/MP3),
  * com as legendas de texto embutidas passadas para mov_text. Devolve o caminho do MP4.
+ * Com remux, a imagem H.264 é copiada tal como está (só muda o contentor e, se preciso, o som).
  */
-async function converter(entrada, info, { onProgresso, sinal, pastaTmp, leve = false } = {}) {
+async function converter(entrada, info, { onProgresso, sinal, pastaTmp, leve = false, remux = false } = {}) {
   const saida = path.join(pastaTmp || path.dirname(entrada), 'conv-' + crypto.randomBytes(6).toString('hex') + '.mp4');
   const duracao = (info && info.duracao) || 0;
   let ultimoErro = null;
   const montar = (cod, legendas) => ['-hide_banner', '-nostdin', '-y', '-i', entrada,
     '-map', '0:v:0', '-map', '0:a?', ...(legendas ? ['-map', '0:s?'] : []),
-    ...(leve ? argsVideoLeve(cod) : argsVideo(cod)),
+    ...(remux ? ['-c:v', 'copy'] : leve ? argsVideoLeve(cod) : argsVideo(cod)),
     ...(info && info.copiarAudio && !leve ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', leve ? '160k' : '192k', '-ac', '2']),
     ...(legendas ? ['-c:s', 'mov_text'] : ['-sn']),
     '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', saida];
-  for (const cod of codificadores()) {
+  for (const cod of (remux ? ['copy'] : codificadores())) {
     // Primeiro com as legendas de texto embutidas; se não passarem para mov_text (imagens), sem elas.
     for (const legendas of [true, false]) {
       try {
@@ -289,7 +437,7 @@ async function converter(entrada, info, { onProgresso, sinal, pastaTmp, leve = f
         ultimoErro = e;
       }
     }
-    if (cod !== 'libx264') _codificadores = codificadores().filter((c) => c !== cod); // a placa gráfica falhou: não voltar a tentar
+    if (cod !== 'libx264' && cod !== 'copy') _codificadores = codificadores().filter((c) => c !== cod); // a placa gráfica falhou: não voltar a tentar
   }
   throw ultimoErro || new Error('Não foi possível converter');
 }
@@ -330,4 +478,6 @@ module.exports = {
   ehVideoPeloNome, disponivel, avaliar, analisar, descrever, estimarTamanho, completarInfo, converter, codificadores, argsVideo, argsVideoLeve,
   perguntar, responder, listaPerguntas,
   configurarGuardar, obterGuardar, definirGuardar, guardarCopia, PASTA_MP4_PADRAO,
+  FORMATO_NATIVO, decidirMp4, analisarParaMp4, estimarSegundos, verificarMp4,
+  PASTA_CONVERSAO, raizDoDisco, pastaTemporariaPara, limparPastaConversao, moverFicheiro, paraReciclagemDoPc,
 };

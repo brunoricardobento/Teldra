@@ -10,6 +10,7 @@ const { CustomFile } = require('telegram/client/uploads');
 const { computeCheck } = require('telegram/Password');
 const { Previas } = require('./previas');
 const cronometro = require('./cronometro');
+const velocimetro = require('./velocimetro');
 
 // O gramJS transforma FLOOD_WAIT_X e FLOOD_PREMIUM_WAIT_X no mesmo FloodWaitError e perde a diferença.
 // FLOOD_PREMIUM_WAIT = limite de velocidade das contas sem Premium (depois de dezenas de GB enviados):
@@ -225,7 +226,9 @@ class TelegramStorage {
         cronometro.estat.rpcN++;
         cronometro.estat.tipos[tipo] = (cronometro.estat.tipos[tipo] || 0) + 1;
         try {
-          return await s.send(req, ...rest);
+          const r = await s.send(req, ...rest);
+          velocimetro.enviado(req.bytes ? req.bytes.length : 0); // bandeja: velocidade de envio
+          return r;
         } catch (e) {
           const m = String((e && (e.errorMessage || e.message)) || '');
           const mw = /FLOOD_(?:PREMIUM_)?WAIT_(\d+)/.exec(m);
@@ -793,6 +796,39 @@ class TelegramStorage {
     return (msgs || []).filter((m) => m && m.media).map((msg) => ({ msg, info: infoMidia(msg) }));
   }
 
+  /**
+   * Avisos em tempo real do Telegram sobre os canais (apagar, editar legenda, mensagem nova), para os
+   * apagamentos e mudanças feitos noutro aparelho chegarem ao PC sem reler o canal. Um só vigia por ligação.
+   * aoEvento({ tipo: 'apagadas', canalId, ids } | { tipo: 'editada'|'nova', canalId, id, legenda, info })
+   */
+  vigiarCanais(aoEvento) {
+    this._aoEventoCanal = aoEvento;
+    if (this._vigiaCanais) return;
+    this._vigiaCanais = (u) => {
+      try {
+        const f = this._aoEventoCanal;
+        if (!f || !u) return;
+        if (u instanceof Api.UpdateDeleteChannelMessages) {
+          f({ tipo: 'apagadas', canalId: String(u.channelId), ids: (u.messages || []).map(Number) });
+          return;
+        }
+        const nova = u instanceof Api.UpdateNewChannelMessage;
+        if (!nova && !(u instanceof Api.UpdateEditChannelMessage)) return;
+        const msg = u.message;
+        const canalId = msg && msg.peerId && msg.peerId.channelId;
+        if (!msg || canalId === undefined || canalId === null || !msg.id) return;
+        f({ tipo: nova ? 'nova' : 'editada', canalId: String(canalId), id: Number(msg.id), legenda: msg.message || '', info: msg.media ? infoMidia(msg) : null });
+      } catch {}
+    };
+    this.client.addEventHandler(this._vigiaCanais);
+  }
+
+  /** Mensagens com ficheiro cujo texto ou nome tem `texto` (pesquisa do Telegram, 1 pedido), no formato de varrerCanal. */
+  async procurarNoCanal(ref, texto, limite = 20) {
+    const msgs = await this.client.getMessages(this._peerDe(ref), { search: String(texto), limit: limite });
+    return (msgs || []).filter((m) => m && m.media).map((msg) => ({ msg, info: infoMidia(msg) }));
+  }
+
   /** `esperaSeg` = pausa entre páginas de 100 mensagens (1 s; a releitura em segundo plano usa mais). */
   async *varrerCanal(ref, minId, esperaSeg = 1) {
     for await (const msg of this.client.iterMessages(this._peerDe(ref), { minId: minId || 0, waitTime: esperaSeg })) {
@@ -826,7 +862,9 @@ class TelegramStorage {
     if (!fresh && c && Date.now() - c.at < 30 * 60 * 1000) return c.msg;
     const [msg] = await this.client.getMessages(this._peerDe(ref), { ids: [msgId] });
     if (!msg || !msg.media || !(msg.media.document || msg.media.photo)) {
-      throw Object.assign(new Error(`Mensagem ${msgId} não encontrada (foi apagada no Telegram?)`), { code: 'ENOENT' });
+      // Apagada noutro aparelho: avisa quem gere o índice para o ficheiro deixar de aparecer.
+      if ((!msg || msg.className === 'MessageEmpty') && typeof this.aoSumirMensagem === 'function') { try { this.aoSumirMensagem(ref, msgId); } catch {} }
+      throw Object.assign(new Error(`Mensagem ${msgId} não encontrada (foi apagada no Telegram?)`), { code: 'ENOENT', msgId });
     }
     this._msgCache.set(ck, { msg, at: Date.now() });
     return msg;
@@ -857,6 +895,7 @@ class TelegramStorage {
           cdnSupported: false,
         }), sender);
         this._registarDescarga(r.bytes.length);
+        velocimetro.recebido(r.bytes.length); // bandeja: velocidade de receção
         return Buffer.from(r.bytes);
       } catch (e) {
         const m = e.errorMessage || '';

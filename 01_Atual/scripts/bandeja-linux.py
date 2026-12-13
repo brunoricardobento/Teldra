@@ -77,15 +77,80 @@ def abrir(*_):
     _ultimo_abrir[0] = time.monotonic()
 
 
-# Idioma: o servidor passa TELDRA_IDIOMA (pt, en ou zh); sem ele segue o LANG do sistema.
+# Idioma: o servidor passa TELDRA_IDIOMA (pt, pt-BR, en, zh, es, it, id ou ru); sem ele segue o LANG do sistema.
 _lang = (os.environ.get('LC_ALL') or os.environ.get('LC_MESSAGES') or os.environ.get('LANG') or '').lower()
-_idi = os.environ.get('TELDRA_IDIOMA') or ('pt' if _lang.startswith('pt') else 'zh' if _lang.startswith('zh') else 'en')
+_idi = os.environ.get('TELDRA_IDIOMA') or (
+    'pt-BR' if _lang.startswith('pt_br') or _lang.startswith('pt-br') else 'pt' if _lang.startswith('pt')
+    else _lang[:2] if _lang[:2] in ('zh', 'es', 'it', 'id', 'ru') else 'en')
+
+# Outras línguas (es, it, id, ru e pt-BR), pela frase inglesa.
+_TX = {
+    "Paused by Telegram": {
+        "es": "Pausa pedida por Telegram",
+        "it": "Pausa richiesta da Telegram",
+        "id": "Dijeda atas permintaan Telegram",
+        "ru": "Пауза по запросу Telegram"
+    },
+    "Open panel": {
+        "es": "Abrir panel",
+        "it": "Apri pannello",
+        "id": "Buka panel",
+        "ru": "Открыть панель"
+    },
+    "Close panel": {
+        "es": "Cerrar panel",
+        "it": "Chiudi pannello",
+        "id": "Tutup panel",
+        "ru": "Закрыть панель"
+    },
+    "Restart Teldra": {
+        "es": "Reiniciar Teldra",
+        "it": "Riavvia Teldra",
+        "id": "Mulai ulang Teldra",
+        "ru": "Перезапустить Teldra"
+    },
+    "Quit Teldra": {
+        "es": "Salir de Teldra",
+        "it": "Esci da Teldra",
+        "id": "Keluar dari Teldra",
+        "ru": "Выйти из Teldra"
+    },
+    "Unmounts the virtual disks, closes the panel and shuts down the server": {
+        "es": "Desmonta los discos virtuales, cierra el panel y apaga el servidor",
+        "it": "Smonta i dischi virtuali, chiude il pannello e spegne il server",
+        "id": "Melepas disk virtual, menutup panel, dan mematikan server",
+        "ru": "Отключает виртуальные диски, закрывает панель и останавливает сервер"
+    },
+    "Teldra (restarting...)": {
+        "es": "Teldra (reiniciando...)",
+        "it": "Teldra (riavvio...)",
+        "id": "Teldra (memulai ulang...)",
+        "ru": "Teldra (перезапуск...)",
+        "pt-BR": "Teldra (reiniciando...)"
+    },
+    "Teldra (quitting...)": {
+        "es": "Teldra (saliendo...)",
+        "it": "Teldra (uscita...)",
+        "id": "Teldra (keluar...)",
+        "ru": "Teldra (выход...)",
+        "pt-BR": "Teldra (saindo...)"
+    },
+    "Teldra keeps running here. Right-click to quit or to open the panel again.": {
+        "es": "Teldra sigue funcionando aquí. Haz clic derecho para salir o volver a abrir el panel.",
+        "it": "Teldra continua a funzionare qui. Fai clic destro per uscire o riaprire il pannello.",
+        "id": "Teldra tetap berjalan di sini. Klik kanan untuk keluar atau membuka panel lagi.",
+        "ru": "Teldra продолжает работать здесь. Щёлкните правой кнопкой, чтобы выйти или снова открыть панель.",
+        "pt-BR": "O Teldra continua funcionando aqui. Clique com o botão direito para sair ou abrir o painel de novo."
+    }
+}
 
 
 def txt(pt, en, zh=None):
     if _idi == 'zh' and zh:
         return zh
-    return pt if _idi == 'pt' else en
+    if _idi in _TX.get(en, {}):
+        return _TX[en][_idi]
+    return pt if _idi in ('pt', 'pt-BR') else en
 
 
 menu = Gtk.Menu()
@@ -120,12 +185,78 @@ else:
     icone.connect('popup-menu', lambda i, b, t: menu.popup(None, None, Gtk.StatusIcon.position_menu, i, b, t))
 
 
+# Velocidade (como num programa de torrent): o servidor manda-a em /_api/janela/estado. A dica mostra
+# ↑ envio e ↓ rececao; o icone passa a setas de rede; no Cinnamon (XApp) a velocidade fica tambem ao
+# lado do icone, no painel. Sem transferencias volta tudo ao normal.
+ICONES = {'': ICONE, 'up': 'network-transmit', 'down': 'network-receive', 'both': 'network-transmit-receive'}
+_estado = {'modo': '', 'dica': 'Teldra', 'rotulo': ''}
+
+
+def fmt_vel(bps):
+    bps = float(bps or 0)
+    if bps < 1024:
+        return '%d B/s' % bps
+    if bps < 1048576:
+        return '%d KB/s' % round(bps / 1024)
+    v = '%.1f' % (bps / 1048576)
+    return (v.replace('.', ',') if _idi in ('pt', 'pt-BR', 'es', 'it', 'id', 'ru') else v) + ' MB/s'
+
+
+def por_icone(nome):
+    try:
+        if XApp is not None:
+            icone.set_icon_name(nome)
+        else:
+            icone.set_from_icon_name(nome)
+    except Exception:
+        pass
+
+
+def mostrar_velocidade(v):
+    modo, dica, rotulo = '', 'Teldra', ''
+    if v:
+        up, down = bool(v.get('ativoEnvio')), bool(v.get('ativoRececao'))
+        modo = 'both' if up and down else 'up' if up else 'down' if down else ''
+        partes = []
+        if up or (v.get('pausaTelegram') and not down):
+            partes.append('↑ ' + fmt_vel(v.get('envio')))
+        if down:
+            partes.append('↓ ' + fmt_vel(v.get('rececao')))
+        if partes:
+            rotulo = '  '.join(partes)
+            dica = 'Teldra\n' + '  ·  '.join(partes)
+        if v.get('pausaTelegram'):
+            modo = modo or 'up'
+            dica += '\n' + txt('Pausa pedida pelo Telegram', 'Paused by Telegram', '按 Telegram 要求暂停')
+    if dica != _estado['dica']:
+        _estado['dica'] = dica
+        icone.set_tooltip_text(dica)
+    if rotulo != _estado['rotulo'] and XApp is not None:
+        _estado['rotulo'] = rotulo
+        try:
+            icone.set_label(rotulo)
+        except Exception:
+            pass
+    if modo != _estado['modo']:
+        _estado['modo'] = modo
+        por_icone(ICONES[modo])
+
+
 def vigiar():
     if not vivo():
         Gtk.main_quit()
         return False
+    # Pedido curto (1,5 s no maximo), para o menu nao encravar se o servidor demorar.
+    try:
+        req = urllib.request.Request(BASE + '/_api/janela/estado', headers=CAB, method='GET')
+        with urllib.request.urlopen(req, timeout=1.5) as r:
+            e = json.loads(r.read().decode('utf-8') or '{}')
+        if not e.get('aSair'):
+            mostrar_velocidade(e.get('velocidade'))
+    except Exception:
+        pass
     return True
 
 
-GLib.timeout_add_seconds(2, vigiar)
+GLib.timeout_add(1000, vigiar)
 Gtk.main()

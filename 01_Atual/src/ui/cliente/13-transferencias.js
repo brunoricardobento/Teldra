@@ -253,6 +253,19 @@ async function lerTransferencias() {
       }
       vigiaTransf.montagens = r.montagens;
     }
+    // Releitura do canal em segundo plano: o botão «Sincronizar agora» mostra que está a verificar.
+    const bSinc = document.getElementById('btnSincronizarAgora');
+    if (bSinc && bSinc.disabled !== !!r.releitura) {
+      bSinc.disabled = !!r.releitura;
+      bSinc.textContent = r.releitura ? '⟳ A verificar…' : '⟳ Sincronizar agora';
+    }
+    // O índice do servidor mudou (apagado ou mudado noutro aparelho, releitura do canal): volta a listar,
+    // exceto enquanto se escreve um nome (fica para a volta seguinte).
+    if (typeof r.versaoIndice === 'number' && vigiaTransf.versaoIndice !== r.versaoIndice) {
+      const aEscrever = document.activeElement && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName);
+      if (vigiaTransf.versaoIndice === undefined) vigiaTransf.versaoIndice = r.versaoIndice;
+      else if (!aEscrever) { vigiaTransf.versaoIndice = r.versaoIndice; try { loadList(); } catch (e) {} }
+    }
     const temTrabalho = !!((r.active && r.active.length) || (state.operacoes && state.operacoes.length) || (r.envios && !r.envios.terminado) || state.pendingUpload || (state.filaPainel && state.filaPainel.length));
     // Acabou um lote: a lista da pasta mostra logo os ficheiros novos.
     if (vigiaTransf.tinhaTrabalho && !temTrabalho) { try { loadList(); } catch (e) {} }

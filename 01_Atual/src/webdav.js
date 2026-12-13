@@ -20,7 +20,8 @@ const filaMini = require('./fila-miniaturas');
 /** Pedidos que não contam como «o painel está a ser usado» (perguntas periódicas e as próprias miniaturas). */
 const PEDIDOS_DE_FUNDO = /^\/_api\/(miniatura|audio-capa|transferencias|status|janela)\b/;
 const { tipoDocumento, lerDocumento, gerarDocumento, criarDocumentoVazio } = require('./office-editor');
-const { renderUi } = require('./ui');
+const { renderUi, dicionarioJs } = require('./ui');
+const { linguaDe } = require('./idiomas');
 const { decifrarIntervalo, idChave } = require('./cifra');
 const areaTransferencia = require('./area-transferencia');
 const envios = require('./envios');
@@ -343,6 +344,15 @@ class DriveServer {
       return this._handle(req, res);
     }
 
+    // Dicionário da língua do painel (textos públicos da interface, sem dados): /_idioma/<l>.js
+    if (p.startsWith('/_idioma/') && (req.method === 'GET' || req.method === 'HEAD')) {
+      const m = /^\/_idioma\/([A-Za-z-]{2,5})\.js$/.exec(p);
+      const js = m && dicionarioJs(m[1]);
+      if (!js) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end(); }
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' });
+      return res.end(req.method === 'HEAD' ? '' : js);
+    }
+
     // Callback OAuth 2.0 da Google (autenticado via parâmetro CSRF `state` aleatório)
     if (p === '/_api/gdrive/oauth/callback' && req.method === 'GET') {
       return this._handleGdriveOAuthCallback(req, res, u);
@@ -466,10 +476,21 @@ class DriveServer {
     const err = u.searchParams.get('error');
     const code = u.searchParams.get('code');
     const state = u.searchParams.get('state');
-    // Esta página abre no navegador: fala português ou chinês se o navegador os pedir, senão inglês.
-    const pedida = String(req.headers['accept-language'] || 'pt');
-    const lingua = /^pt/i.test(pedida) ? 'pt' : /^zh/i.test(pedida) ? 'zh' : 'en';
-    const T = (pt, ing, zh) => (lingua === 'pt' ? pt : lingua === 'zh' && zh ? zh : ing);
+    // Esta página abre no navegador: fala a língua que o navegador pedir (uma das 8 do Teldra), senão inglês.
+    const lingua = linguaDe(String(req.headers['accept-language'] || 'pt').split(',')[0]);
+    // Outras línguas (es, it, id, ru e pt-BR), pela frase inglesa; o pt-BR usa o PT onde não houver.
+    const OUTRAS = {
+      "Google Drive connected!": { es: "¡Google Drive conectado!", it: "Google Drive collegato!", id: "Google Drive terhubung!", ru: "Google Drive подключён!", 'pt-BR': "Google Drive conectado!" },
+      "Connection failed": { es: "Error de conexión", it: "Connessione non riuscita", id: "Koneksi gagal", ru: "Не удалось подключиться", 'pt-BR': "Falha na conexão" },
+      "This window closes by itself. If it does not, you can close it and go back to Teldra.": { es: "Esta ventana se cierra sola. Si no se cierra, puedes cerrarla y volver a Teldra.", it: "Questa finestra si chiude da sola. Se non si chiude, puoi chiuderla e tornare a Teldra.", id: "Jendela ini akan tertutup sendiri. Jika tidak, Anda dapat menutupnya dan kembali ke Teldra.", ru: "Это окно закроется само. Если нет, закройте его и вернитесь в Teldra.", 'pt-BR': "Esta janela fecha sozinha. Se não fechar, você pode fechá-la e voltar ao Teldra." },
+      "You can close this window and go back to Teldra.": { es: "Puedes cerrar esta ventana y volver a Teldra.", it: "Puoi chiudere questa finestra e tornare a Teldra.", id: "Anda dapat menutup jendela ini dan kembali ke Teldra.", ru: "Можно закрыть это окно и вернуться в Teldra.", 'pt-BR': "Você pode fechar esta janela e voltar ao Teldra." },
+      "Authorisation refused: ": { es: "Autorización denegada: ", it: "Autorizzazione negata: ", id: "Otorisasi ditolak: ", ru: "В авторизации отказано: " },
+      "Authorisation code missing.": { es: "Falta el código de autorización.", it: "Codice di autorizzazione mancante.", id: "Kode otorisasi tidak ada.", ru: "Нет кода авторизации." },
+      "Account connected: ": { es: "Cuenta conectada: ", it: "Account collegato: ", id: "Akun terhubung: ", ru: "Аккаунт подключён: ", 'pt-BR': "Conta conectada: " },
+      ". Teldra is reading your files and the panel will update by itself.": { es: ". Teldra está leyendo tus archivos y el panel se actualizará solo.", it: ". Teldra sta leggendo i tuoi file e il pannello si aggiornerà da solo.", id: ". Teldra sedang membaca file Anda dan panel akan diperbarui sendiri.", ru: ". Teldra читает ваши файлы, панель обновится сама.", 'pt-BR': ". O Teldra está lendo seus arquivos e o painel se atualiza sozinho." },
+    };
+    const T = (pt, ing, zh) => (lingua === 'pt' ? pt : lingua === 'zh' && zh ? zh
+      : (OUTRAS[ing] && OUTRAS[ing][lingua]) || (lingua === 'pt-BR' ? pt : ing));
     const page = (ok, msg) => {
       res.writeHead(ok ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(`<!doctype html><html lang="${lingua === 'zh' ? 'zh-CN' : lingua}"><meta charset="utf-8"><title>Google Drive — Teldra</title>
@@ -1289,6 +1310,7 @@ class DriveServer {
         '/_api/janela/abrir': 'janelaAbrir',
         '/_api/janela/fechar': 'janelaFechar',
         '/_api/servidor/reiniciar': 'servidorReiniciar',
+        '/_api/atualizacoes/procurar': 'atualizacoesProcurar',
         '/_api/servidor/sair': 'servidorSair',
         '/_api/quiosque/wifi': 'quiosqueWifiLista',
         '/_api/quiosque/wifi/ligar': 'quiosqueWifiLigar',
@@ -1307,6 +1329,11 @@ class DriveServer {
     if (p === '/_api/janela/estado' && req.method === 'GET') {
       if (this.ctrl && this.ctrl.janelaEstado) return this._json(res, 200, this.ctrl.janelaEstado());
       return this._json(res, 200, { abertas: this.janelas ? this.janelas.size : 0 });
+    }
+
+    if (p === '/_api/atualizacoes' && req.method === 'GET') {
+      if (this.ctrl && this.ctrl.atualizacoesEstado) return this._json(res, 200, this.ctrl.atualizacoesEstado());
+      return this._json(res, 200, { ligado: false, novaDisponivel: false });
     }
 
     // ---- Settings, Mount, Cache, Telegram Auth, Google Drive OAuth ----
@@ -2087,6 +2114,8 @@ class DriveServer {
         envios: await envios.panorama().catch(() => null),
         flood: this.storage && typeof this.storage.floodResumo === 'function' ? this.storage.floodResumo() : null,
         montagens: (mt.telegram || '') + '|' + (mt.gdrive || '') + '|' + extrasSig,
+        versaoIndice: this.metaInfo.versaoIndice || 0,
+        releitura: !!this.metaInfo.releituraEmCurso,
         perguntasConversao: conversao.listaPerguntas(),
       });
     }

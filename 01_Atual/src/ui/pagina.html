@@ -122,6 +122,7 @@
         </div>
         <button class="btn" id="btnDetails" onclick="toggleDetails()" title="Painel de Detalhes">ⓘ</button>
         <button class="btn" id="btnPauseSync" onclick="togglePauseSync()" title="Sincronização automática em segundo plano: clique para desligar ou ligar (ao ligar, sincroniza logo)">⇅ Sync</button>
+        <button class="btn" id="btnSincronizarAgora" onclick="sincronizarAgora()" title="Traz já as novidades do Telegram e do Google Drive e verifica em segundo plano o que foi apagado ou mudado noutro aparelho">⟳ Sincronizar agora</button>
         <button class="btn ico-discreto" id="btnReiniciar" onclick="reiniciarTeldra()" title="Reiniciar o servidor {{APP_NOME}}" aria-label="Reiniciar o servidor {{APP_NOME}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg></button>
         <button class="btn ico-discreto" id="btnSair" onclick="sairDaTeldra()" title="Sair do {{APP_NOME}}: desmonta os discos virtuais, fecha o painel e desliga o servidor" aria-label="Sair do {{APP_NOME}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></button>
         <button class="btn primary" onclick="openSettings('drive')" title="Definições, Discos Virtuais e Contas">⚙️ Definições</button>
@@ -132,6 +133,7 @@
       <div class="crumbs" id="crumbs"></div>
       <div class="banner-mode" id="modeBadge">—</div>
       <button class="versao-sobre" onclick="openAbout()" title="Sobre o {{APP_NOME}}">v{{APP_VERSAO}} · Sobre</button>
+      <button class="aviso-versao" id="avisoVersao" hidden onclick="abrirSobreAtualizacoes()" title="Há uma versão nova do {{APP_NOME}}">⬆ Versão nova disponível</button>
     </div>
 
     <div class="filterbar" id="filterBar">
@@ -284,13 +286,26 @@
           <b class="idioma-tit"><svg class="ico-idioma" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/></svg> <span>Idioma</span></b>
           <label class="idioma-esc" translate="no">
             <svg class="ico-idioma" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/></svg>
-            <select id="selIdioma" onchange="mudarIdioma(this.value)" aria-label="Idioma · Language · 语言" title="Idioma · Language · 语言">
+            <select id="selIdioma" onchange="mudarIdioma(this.value)" aria-label="Idioma · Language · 语言 · Язык" title="Idioma · Language · 语言 · Язык">
               <option value="auto">🌐 Auto</option>
               <option value="pt">Português</option>
+              <option value="pt-BR">Português (Brasil)</option>
               <option value="en">English</option>
               <option value="zh">简体中文</option>
+              <option value="es">Español</option>
+              <option value="it">Italiano</option>
+              <option value="id">Bahasa Indonesia</option>
+              <option value="ru">Русский</option>
             </select>
           </label>
+        </div>
+
+        <div class="set-card" id="cardAtualizacoes">
+          <label class="switch">
+            <input type="checkbox" id="chkAtualizacoes" onchange="guardarAtualizacoesAuto(this.checked)">
+            <span>Avisar quando houver uma versão nova do {{APP_NOME}}</span>
+          </label>
+          <div style="font-size:12px;color:var(--muted)">O {{APP_NOME}} pergunta ao GitHub qual é a última versão, ao arrancar e uma vez por dia, sem enviar dados teus. Nunca instala nada sozinho: o botão «Descarregar» abre a página da versão no navegador.</div>
         </div>
 
         <div class="set-card" id="cardAoFechar">
@@ -887,8 +902,17 @@
         <div class="kv"><label>Versão</label><div class="val" id="aboutVer" style="user-select:text">{{APP_VERSAO}}</div></div>
         <div class="kv"><label>Sistema Operativo</label><div class="val" id="aboutOs" style="user-select:text">{{APP_SO}}</div></div>
       </div>
+      <!-- Atualizações (cliente/19-atualizacoes.js): o Teldra pergunta ao GitHub qual é a última versão -->
+      <div class="sobre-atual" id="sobreAtual">
+        <div class="sobre-atual-txt" id="sobreAtualTxt">Ainda não procurei versões novas.</div>
+        <div class="sobre-atual-btns">
+          <button class="btn sm primary" id="btnDescarregarVersao" hidden onclick="descarregarVersaoNova()" title="Abre a página da versão nova no navegador">⬇ Descarregar</button>
+          <button class="btn sm" id="btnProcurarAtual" onclick="procurarAtualizacoes()">Procurar atualizações</button>
+        </div>
+      </div>
     </div>
     <div class="modal-ft">
+      <a class="apoiar-link" href="https://ko-fi.com/brunoricardobento" target="_blank" rel="noopener" title="Se o {{APP_NOME}} te é útil, podes apoiar o projeto no Ko-fi">☕ Apoiar o projeto</a>
       <button class="btn primary" onclick="closeAbout()">Fechar</button>
     </div>
   </div>

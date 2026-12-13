@@ -110,6 +110,7 @@ const { PonteTeleDrive, codificarManifesto } = require('./src/teledrive');
 const { PonteGoogleDrive } = require('./src/gdrive');
 const canais = require('./src/canais');
 const { Sincronizacao } = require('./src/sincronizacao');
+const velocimetro = require('./src/velocimetro');
 const cifra = require('./src/cifra');
 const { MotorCifra } = require('./src/motor-cifra');
 const { lerChaveEmbutida, chaveDoAmbiente } = require('./src/chave-api');
@@ -121,6 +122,7 @@ const quiosque = require('./src/quiosque');
 const conversaoVideo = require('./src/conversao-video');
 const transmitir = require('./src/transmitir');
 const miniaturas = require('./src/miniaturas');
+const atualizacoes = require('./src/atualizacoes');
 const EXT_MEDIA_SISTEMA = /\.(mp4|m4v|mkv|webm|avi|mov|wmv|flv|mpg|mpeg|ts|m2ts|3gp|ogv|vob|rmvb|rm|mp3|m4a|aac|flac|ogg|oga|opus|wav|wma|mka)$/i;
 const { listarLetrasWindows, estadoArranqueAutomatico, definirArranqueAutomatico } = require('./src/system-settings');
 const { migrarArranqueAntigo, traduzirPontoAntigo } = require('./src/migracao-nome');
@@ -387,6 +389,7 @@ async function iniciarServidor(cfg, opts) {
 
   /** Reconstrói o IndexStore de forma adaptativa: só Telegram ('/'), só Google ('/'), ou ambos ('/Telegram' + '/GoogleDrive'). */
   function reaplicarIndice() {
+    metaInfo.versaoIndice = (metaInfo.versaoIndice || 0) + 1; // o painel volta a listar a pasta quando muda
     const temTd = !!(ponte && ponte.estado?.canal);
     const temGd = !!(gdrive && gdrive.estaConectado());
     index._reset();
@@ -490,10 +493,12 @@ async function iniciarServidor(cfg, opts) {
   }
 
   let releituraTotalPendente = false;
+  let releituraEmCurso = null; // ponte com a releitura completa em segundo plano a correr
   async function ligarSessaoTelegram(storagePronto, { arranque = false, aoAbrirCanal = null } = {}) {
     if (tg && tg !== storagePronto) { try { await tg.disconnect(); } catch {} }
     tg = storagePronto || novoStorage(cfg, (m) => log(m));
     if (!storagePronto) await tg.connect();
+    ligarVigiaTelegram(tg);
     const valida = await tg.sessaoValida();
     if (valida === false) {
       log('Sessão Telegram expirada ou revogada.');
@@ -623,8 +628,73 @@ async function iniciarServidor(cfg, opts) {
   }
 
   function reaplicarExtra(x) {
+    metaInfo.versaoIndice = (metaInfo.versaoIndice || 0) + 1;
     x.index._reset();
     x.ponte.aplicar(x.index, '/');
+  }
+
+  // ---- Telegram em tempo real: apagamentos, legendas editadas e mensagens novas feitos noutro aparelho ----
+  // (13/12: o que se apagava no telemóvel continuava no PC até à releitura completa, que só corre de 12 em 12 h.)
+  function alvosDoCanal(canalId) {
+    const id = String(canalId === undefined || canalId === null ? '' : canalId).replace(/^-100/, '');
+    const vistos = new Set();
+    const out = [];
+    const juntar = (p, reaplicar) => {
+      if (!p || vistos.has(p) || !p.estado || !p.estado.canal) return;
+      if (id && String(p.estado.canal.id) !== id) return;
+      vistos.add(p); out.push({ p, reaplicar });
+    };
+    juntar(ponte, () => reaplicarIndice());
+    for (const x of extras.values()) juntar(x.ponte, () => reaplicarExtra(x));
+    for (const q of painel.values()) juntar(q.ponte, () => reaplicarExtra(q));
+    return out;
+  }
+  // Várias mudanças seguidas (ex.: apagar uma pasta inteira no telemóvel) refazem a árvore uma só vez.
+  const reaplicarPendente = new Map();
+  function reaplicarEmBreve(p, reaplicar) {
+    if (reaplicarPendente.has(p)) return;
+    reaplicarPendente.set(p, setTimeout(() => { reaplicarPendente.delete(p); try { reaplicar(); } catch {} }, 800));
+  }
+  // Mensagens novas: uma leitura das novidades 5 s depois do último aviso, só se o índice ainda não as tiver
+  // (os envios deste PC já avançam o contador, por isso não custam pedidos).
+  const novidadesPendentes = new Map(); // ponte -> { t, maxId }
+  function agendarNovidades(p, reaplicar, id) {
+    const pend = novidadesPendentes.get(p);
+    if (pend) { pend.maxId = Math.max(pend.maxId, id || 0); return; }
+    const reg = { maxId: id || 0, t: null };
+    reg.t = setTimeout(async () => {
+      novidadesPendentes.delete(p);
+      if (cfg.syncPaused || (reg.maxId && (Number(p.estado.ultimoMsgId) || 0) >= reg.maxId)) return;
+      try {
+        const r = await p.varreduraIncremental();
+        if (r && r.ok && r.lidas > 0) { reaplicar(); log(`[Telegram] Tempo real: +${r.lidas} mensagem(ns) nova(s) de outro aparelho.`); }
+      } catch {}
+    }, 5000);
+    novidadesPendentes.set(p, reg);
+  }
+  function aoEventoTelegram(ev) {
+    for (const { p, reaplicar } of alvosDoCanal(ev.canalId)) {
+      let r;
+      try { r = p.aplicarEventoRemoto(ev); } catch (e) { log('[Telegram] Aviso em tempo real ignorado:', e.message); continue; }
+      if (r.mudou) {
+        reaplicarEmBreve(p, reaplicar);
+        if (ev.tipo === 'apagadas') log(`[Telegram] Tempo real: ${ev.ids.length} mensagem(ns) apagada(s) noutro aparelho; árvore atualizada.`);
+      }
+      if (r.novidades) agendarNovidades(p, reaplicar, ev.id);
+    }
+  }
+  function ligarVigiaTelegram(t) {
+    if (!t || typeof t.vigiarCanais !== 'function') return;
+    try { t.vigiarCanais(aoEventoTelegram); } catch (e) { log('[Telegram] Sem avisos em tempo real:', e.message); }
+    // Ler um ficheiro cuja mensagem já não existe: sai logo do índice (rede de segurança).
+    t.aoSumirMensagem = (ref, msgId) => {
+      for (const { p, reaplicar } of alvosDoCanal(ref && ref.type === 'channel' ? ref.id : '')) {
+        if (p.esquecerMensagens([msgId]) > 0) {
+          reaplicarEmBreve(p, reaplicar);
+          log(`[Telegram] A mensagem ${msgId} já não existe no canal (apagada noutro aparelho): saiu do índice.`);
+        }
+      }
+    };
   }
 
   async function montarCanalExtra(id, ponto) {
@@ -1291,9 +1361,17 @@ async function iniciarServidor(cfg, opts) {
     if (!r || !r.ok) janelaAbrirAte = 0;
     return r;
   };
+  // Aviso de versão nova: GitHub releases/latest no arranque e uma vez por dia (desliga-se nas Definições).
+  const vigiaAtualizacoes = atualizacoes.criarVigia({ ligado: () => cfg.atualizacoesAuto !== false, log });
   const ctrlJanela = {
+    atualizacoesEstado() { return vigiaAtualizacoes.estado(); },
+    async atualizacoesProcurar() { return await vigiaAtualizacoes.procurar({ manual: true }); },
     janelaEstado() {
-      return { abertas: server.janelas ? server.janelas.size : 0, aSair: aSair || reiniciando, ficaNaBandeja: cfg.aoFecharJanela !== 'sair' };
+      // A bandeja pergunta isto a cada segundo: a velocidade de envio e receção vai junto (ícone e dica).
+      return { abertas: server.janelas ? server.janelas.size : 0, aSair: aSair || reiniciando, ficaNaBandeja: cfg.aoFecharJanela !== 'sair', velocidade: Object.assign(velocimetro.estado(), {
+        // Pausa pedida pelo Telegram (FloodWait ou limite sem Premium): a dica diz porque está a 0.
+        pausaTelegram: !!(tg && typeof tg.pausaFloodSeg === 'function' && (() => { try { return tg.pausaFloodSeg() > 0; } catch { return false; } })()),
+      }) };
     },
     async janelaAbrir() {
       const n = server.janelas ? server.janelas.size : 0;
@@ -2179,10 +2257,11 @@ async function iniciarServidor(cfg, opts) {
         autoStart: estadoArranqueAutomatico(),
         syncPaused: !!cfg.syncPaused,
         aoFecharJanela: cfg.aoFecharJanela === 'sair' ? 'sair' : 'bandeja',
+        atualizacoesAuto: cfg.atualizacoesAuto !== false,
         miniaturasVideo: cfg.miniaturasVideo !== false,
         conversaoVideo: conversaoVideo.obterPreferencia(),
         conversaoGuardar: conversaoVideo.obterGuardar(),
-        idioma: ['pt', 'en', 'zh'].includes(cfg.idioma) ? cfg.idioma : 'auto',
+        idioma: require('./src/idiomas').IDIOMAS.includes(cfg.idioma) ? cfg.idioma : 'auto',
         bandejaAtiva: !!bandeja,
         quiosque: quiosque.emQuiosque(),
         componentes: {
@@ -2210,13 +2289,18 @@ async function iniciarServidor(cfg, opts) {
         }
         conversaoVideo.definirGuardar({ modo: g.modo, pasta: typeof g.pasta === 'string' ? g.pasta : undefined });
       }
+      if (typeof body.atualizacoesAuto === 'boolean') {
+        cfg.atualizacoesAuto = body.atualizacoesAuto;
+        gravarConfig(cfg);
+        if (body.atualizacoesAuto) vigiaAtualizacoes.procurar().catch(() => {});
+      }
       if (typeof body.miniaturasVideo === 'boolean') {
         cfg.miniaturasVideo = body.miniaturasVideo;
         gravarConfig(cfg);
         miniaturas.configurarVideo({ ligado: body.miniaturasVideo });
       }
       // Idioma escolhido no painel: o ícone da bandeja recomeça já no idioma novo.
-      if (['auto', 'pt', 'en', 'zh'].includes(body.idioma) && body.idioma !== (cfg.idioma || 'auto')) {
+      if ((body.idioma === 'auto' || require('./src/idiomas').IDIOMAS.includes(body.idioma)) && body.idioma !== (cfg.idioma || 'auto')) {
         const linguaAntes = idiomaBandeja(cfg.idioma || 'auto');
         cfg.idioma = body.idioma;
         gravarConfig(cfg);
@@ -2533,10 +2617,14 @@ async function iniciarServidor(cfg, opts) {
         if (!ponte && cfg.session) {
           await ligarSessaoTelegram(tg || null).catch((e) => log('[Telegram] Falha ao religar:', e.message));
         } else if (ponte) {
-          const r = await ponte.varreduraTotal();
+          // Atualizar: lê já as novidades (segundos) e relê o canal todo em segundo plano, devagar,
+          // como no arranque. A releitura completa a 1 s por página provocava FloodWait (13/12).
+          const r = await ponte.varreduraIncremental();
           if (r && !r.ok && r.motivo === 'canal não encontrado') {
             const canal = await ponte.preparar({ criarSeAusente: true });
             if (canal) await ponte.varreduraTotal();
+          } else {
+            releituraEmSegundoPlano(ponte);
           }
         }
       }
@@ -2629,15 +2717,18 @@ async function iniciarServidor(cfg, opts) {
   else log('Sem ícone na bandeja neste sistema.');
   log('Ao fechar o painel: ' + (cfg.aoFecharJanela === 'sair' ? 'sair do Teldra (escolhido nas Definições).' : 'fica na bandeja.'));
 
+  vigiaAtualizacoes.iniciar();
+
   if (opts.abrirUi) {
     abrirPainelUmaVez();
     log('Janela do painel aberta.');
   }
 
-  // Releitura completa do canal do Telegram em segundo plano (o arranque usou o índice guardado).
-  if (releituraTotalPendente && ponte) {
-    releituraTotalPendente = false;
-    const p = ponte;
+  // Releitura completa e lenta (3 s por página) numa cópia do índice; só uma de cada vez.
+  function releituraEmSegundoPlano(p) {
+    if (!p || releituraEmCurso === p) return;
+    releituraEmCurso = p;
+    metaInfo.releituraEmCurso = true;
     (async () => {
       try {
         log('[Telegram] A reler o canal todo em segundo plano...');
@@ -2647,8 +2738,16 @@ async function iniciarServidor(cfg, opts) {
         else if (r.motivo) log('[Telegram] Releitura do canal adiada:', r.motivo);
       } catch (e) {
         log('[Telegram] Falha ao reler o canal em segundo plano:', e.message);
+      } finally {
+        if (releituraEmCurso === p) { releituraEmCurso = null; metaInfo.releituraEmCurso = false; }
       }
     })();
+  }
+
+  // Releitura completa do canal do Telegram em segundo plano (o arranque usou o índice guardado).
+  if (releituraTotalPendente && ponte) {
+    releituraTotalPendente = false;
+    releituraEmSegundoPlano(ponte);
   }
 
   // Sincronização inicial do Google Drive em segundo plano (não bloqueia a abertura da janela!)

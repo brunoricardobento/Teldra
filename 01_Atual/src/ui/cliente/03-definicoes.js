@@ -844,6 +844,7 @@ async function refreshSettings() {
     desenharCartoesDiscos(s);
 
     document.getElementById('chkAutoStart').checked = !!s.autoStart;
+    { const c = document.getElementById('chkAtualizacoes'); if (c) c.checked = s.atualizacoesAuto !== false; }
     document.getElementById(s.aoFecharJanela === 'sair' ? 'radFecharSair' : 'radFecharBandeja').checked = true;
     const cmv = document.getElementById('chkMiniVideo');
     if (cmv) { cmv.checked = s.miniaturasVideo !== false; cmv.disabled = !(s.componentes && s.componentes.ffmpeg); }

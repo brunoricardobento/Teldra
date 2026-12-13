@@ -67,7 +67,7 @@ caso('Nenhum aviso de ação em curso («A …» com reticências) desaparece so
   const maus = [];
   for (const f of fs.readdirSync(CLIENTE).filter((x) => x.endsWith('.js'))) {
     fs.readFileSync(path.join(CLIENTE, f), 'utf8').split('\n').forEach((l, i) => {
-      if (/\btoast\(\s*\(?\s*['"](A |Abre-se )[^'"]*/.test(l) && /(…|\.\.\.)/.test(l) && !/em segundo plano/.test(l) && !/'A abrir no /.test(l)) maus.push(f + ':' + (i + 1) + ': ' + l.trim());
+      if (/\btoast\(\s*\(?\s*['"](A |Abre-se )[^'"]*/.test(l) && /(…|\.\.\.)/.test(l) && !/em segundo plano|acompanha na caixa das transferências/.test(l) && !/'A abrir no /.test(l)) maus.push(f + ':' + (i + 1) + ': ' + l.trim());
     });
   }
   assert.deepStrictEqual(maus, [], 'Usar emCurso()/avisoEspera() em vez de toast()');

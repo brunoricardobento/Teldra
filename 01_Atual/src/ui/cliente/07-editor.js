@@ -483,6 +483,7 @@ window.addEventListener('keydown', (e) => {
 // As transferências são lidas em 13-transferencias.js (vigiarTransferencias), sempre, e não só enquanto há alguma ativa.
 
 function openAbout() {
+  if (typeof lerAtualizacoes === 'function') lerAtualizacoes();
   document.getElementById('aboutModal').classList.add('show');
 }
 function closeAbout() {

@@ -17,6 +17,7 @@ const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { norm, baseOf } = require('./index-store');
 const { ehProtegido } = require('./teledrive');
+const conversao = require('./conversao-video');
 
 const EXCLUSOES_PADRAO = ['Thumbs.db', 'desktop.ini', '.DS_Store', '~$*', '*.tmp', '.~lock.*'];
 const LIMITE_APAGAR = 0.10;      // acima de 10% dos ficheiros do disco, pede confirmação
@@ -24,6 +25,8 @@ const FOLGA_MTIME_MS = 2000;     // FAT/exFAT guardam a data com 2 s de resoluç
 const MAX_TENTATIVAS_FLOOD = 6;
 const MAX_ERROS_SEGUIDOS = 10;   // o mesmo erro 10 vezes seguidas: pausa em vez de marcar o resto com erro
 const MAX_ITENS_PLANO = 400;     // itens mostrados na pré-visualização
+const CONVERSAO_A_FRENTE = 2;    // vídeos convertidos à espera de envio, no máximo (poupa espaço no disco)
+const ORCAMENTO_ANALISE_MS = 20000; // na comparação, o ffprobe corre no máximo 20 s (o resto estima-se pela amostra)
 
 const chave = (rel) => rel.toLowerCase();
 /** Tira os caminhos entre aspas das mensagens do sistema (ENOENT: …, stat 'X:\\…'), para as agrupar. */
@@ -69,6 +72,7 @@ function lerPastaLocal(raiz, excluido) {
     try { ents = fs.readdirSync(path.join(raiz, relPasta), { withFileTypes: true }); }
     catch (e) { erros.push({ rel: relPasta || '/', erro: e.message }); continue; }
     for (const d of ents) {
+      if (d.name === conversao.PASTA_CONVERSAO) continue; // pasta temporária das conversões: nunca se sincroniza
       const rel = relPasta ? relPasta + '/' + d.name : d.name;
       const regra = excluido(rel);
       if (regra) { contagem.excluidos++; if (contagem.ignorados.length < 30) contagem.ignorados.push({ rel, regra }); continue; }
@@ -128,14 +132,15 @@ function calcularPlano({ local, remoto, memoria = {}, modo = 'espelho' }) {
     }
     if (!l.size) { vazios++; continue; }
     if (r && r.tipo === 'dir') { avisos.push({ rel: l.rel, aviso: 'No PC é ficheiro e no disco é pasta: fica como está.' }); continue; }
-    if (!r) { enviar.push({ rel: l.rel, bytes: l.size, motivo: 'novo' }); continue; }
+    const extra = l.origem ? { origem: l.origem } : {};
+    if (!r) { enviar.push({ rel: l.rel, bytes: l.size, motivo: 'novo', ...extra }); continue; }
     const m = memoria[k];
     let alterado = r.size !== l.size;
     if (!alterado) {
       if (m) alterado = m.size !== l.size || Math.abs((m.mtime || 0) - l.mtime) > FOLGA_MTIME_MS;
       else alterado = l.mtime > (r.mtime || 0) + FOLGA_MTIME_MS;
     }
-    if (alterado) enviar.push({ rel: l.rel, bytes: l.size, motivo: 'alterado' });
+    if (alterado) enviar.push({ rel: l.rel, bytes: l.size, motivo: 'alterado', ...extra });
     else iguais++;
   }
   let ficheirosRemotos = 0;
@@ -166,6 +171,46 @@ function calcularPlano({ local, remoto, memoria = {}, modo = 'espelho' }) {
       iguais, vazios, ficheirosRemotos, requerConfirmacao,
     },
   };
+}
+
+/**
+ * Vídeos já convertidos para MP4 numa sincronização anterior (tabela original → MP4). Função pura.
+ *   - O MP4 está na pasta do PC (guardado ao lado): o original é ignorado e o MP4 sincroniza-se como os outros.
+ *   - O MP4 não ficou no PC: o original passa a valer pelo MP4 (mesmo caminho, tamanho e data do MP4 enviado),
+ *     para não ser reconvertido nem o MP4 do disco ir para a Reciclagem no Espelho.
+ * Um original alterado desde a conversão (tamanho ou data) deixa de valer e volta a converter-se.
+ * Devolve { local, ignorados }.
+ */
+function aplicarConvertidos(local, tabela = {}) {
+  const out = new Map(local);
+  let ignorados = 0;
+  for (const [kOrig, ent] of Object.entries(tabela || {})) {
+    const l = out.get(kOrig);
+    if (!l || l.tipo !== 'file' || !ent || !ent.mp4) continue;
+    if (l.size !== ent.size || Math.abs((l.mtime || 0) - (ent.mtime || 0)) > FOLGA_MTIME_MS) continue;
+    const kMp4 = chave(ent.mp4);
+    if (kMp4 === kOrig) continue;
+    out.delete(kOrig);
+    ignorados++;
+    if (!out.has(kMp4)) out.set(kMp4, { rel: ent.mp4, tipo: 'file', size: ent.mp4Size || 0, mtime: ent.mp4Mtime || 0, origem: l.rel });
+  }
+  return { local: out, ignorados };
+}
+
+/** Opções de conversão de uma sincronização, normalizadas. O original só pode ir para a Reciclagem se o MP4 ficar na pasta. */
+function normConversao(c) {
+  const ativo = !!(c && c.ativo);
+  const guardarAoLado = !(c && c.guardarAoLado === false);
+  const original = guardarAoLado && c && c.original === 'reciclar' ? 'reciclar' : 'manter';
+  return { ativo, guardarAoLado, original };
+}
+
+/** Caminho relativo livre para o MP4 ao lado do original: «X.mp4», ou «X (MP4).mp4» se esse nome já existir. */
+function nomeMp4Livre(relOrig, existe) {
+  const semExt = relOrig.replace(/\.[^./]+$/, '');
+  const cands = [semExt + '.mp4', semExt + ' (MP4).mp4'];
+  for (let i = 2; i < 100; i++) cands.push(semExt + ` (MP4 ${i}).mp4`);
+  return cands.find((c) => c.toLowerCase() !== relOrig.toLowerCase() && !existe(c)) || cands[cands.length - 1];
 }
 
 /** Corre um programa e devolve o stdout (ou '' se falhar). */
@@ -254,17 +299,35 @@ class Sincronizacao {
     this.esperaFloodMinMs = esperaFloodMinMs;
     this.servidorDe = servidorDe;
     this.log = log || (() => {});
-    this.dados = { pares: [], memoria: {} };
+    this.dados = { pares: [], memoria: {}, convertidos: {}, pastasConversao: [] };
     this.tarefa = null;
     this._agenda = null;
+    this._sondas = new Map(); // ffprobe dos vídeos (caminho|tamanho|data → info), para não repetir
     this._carregar();
+    this._limparPastasConversao();
+  }
+
+  /** Arranque: esvazia as pastas «.teldra-conversao» que ficaram de uma sessão anterior (as dos discos ligados). */
+  _limparPastasConversao() {
+    const lista = this.dados.pastasConversao || [];
+    if (!lista.length) return;
+    const ficam = lista.filter((p) => {
+      if (!fs.existsSync(path.dirname(p))) return true; // disco desligado: tenta no próximo arranque
+      conversao.limparPastaConversao(p);
+      return fs.existsSync(p);
+    });
+    if (ficam.length !== lista.length) { this.dados.pastasConversao = ficam; this._guardar(); }
   }
 
   // ---------- Persistência ----------
   _carregar() {
     try {
       const d = JSON.parse(fs.readFileSync(this.ficheiro, 'utf8'));
-      this.dados = { pares: Array.isArray(d.pares) ? d.pares : [], memoria: d.memoria && typeof d.memoria === 'object' ? d.memoria : {} };
+      this.dados = {
+        pares: Array.isArray(d.pares) ? d.pares : [], memoria: d.memoria && typeof d.memoria === 'object' ? d.memoria : {},
+        convertidos: d.convertidos && typeof d.convertidos === 'object' ? d.convertidos : {},
+        pastasConversao: Array.isArray(d.pastasConversao) ? d.pastasConversao : [],
+      };
     } catch {}
   }
   _guardar() {
@@ -305,12 +368,13 @@ class Sincronizacao {
       }
     } catch {}
     let p = entrada.id ? this.dados.pares.find((x) => x.id === entrada.id) : null;
+    const conv = entrada.conversao ? normConversao(entrada.conversao) : (p && p.conversao ? normConversao(p.conversao) : normConversao(null));
     if (p) {
       const mudouAlvo = p.local !== local || norm(p.destino) !== destino;
-      Object.assign(p, { nome, local, destino, nuvem, modo, intervaloMin, exclusoes });
-      if (mudouAlvo) delete this.dados.memoria[p.id];
+      Object.assign(p, { nome, local, destino, nuvem, modo, intervaloMin, exclusoes, conversao: conv });
+      if (mudouAlvo) { delete this.dados.memoria[p.id]; delete this.dados.convertidos[p.id]; }
     } else {
-      p = { id: crypto.randomBytes(6).toString('hex'), nome, local, destino, nuvem, modo, intervaloMin, exclusoes, criado: Date.now(), ultimo: null };
+      p = { id: crypto.randomBytes(6).toString('hex'), nome, local, destino, nuvem, modo, intervaloMin, exclusoes, conversao: conv, criado: Date.now(), ultimo: null };
       this.dados.pares.push(p);
     }
     this._guardar();
@@ -320,8 +384,17 @@ class Sincronizacao {
     if (this.tarefa && this.tarefa.parId === id && this.tarefa.ativa) throw Object.assign(new Error('Esta sincronização está a correr. Cancela-a primeiro.'), { code: 'EBUSY' });
     this.dados.pares = this.dados.pares.filter((x) => x.id !== id);
     delete this.dados.memoria[id];
+    delete this.dados.convertidos[id];
     this._guardar();
     return { ok: true };
+  }
+
+  /** Opções «Converter vídeos para MP4» da sincronização (escolhidas no ecrã da comparação). */
+  definirConversao(id, opcoes) {
+    const p = this._par(id);
+    p.conversao = normConversao(opcoes);
+    this._guardar();
+    return { ...p };
   }
 
   // ---------- Comparar ----------
@@ -359,10 +432,13 @@ class Sincronizacao {
     if (!st || !st.isDirectory()) throw Object.assign(new Error('A pasta do PC não existe ou não está acessível: ' + par.local), { code: 'ENOENT' });
     const { srv, caminho, b } = this._resolver(par);
     const excluido = criarFiltro(par.exclusoes);
-    const { itens: local, erros, contagem } = lerPastaLocal(par.local, excluido);
+    const { itens: lidos, erros, contagem } = lerPastaLocal(par.local, excluido);
+    const { local, ignorados: jaConvertidos } = aplicarConvertidos(lidos, this.dados.convertidos[par.id]);
     const no = srv.index.get(caminho);
     const remoto = no && no.type === 'dir' ? lerPastaRemota(srv.index, caminho, excluido) : new Map();
     const plano = calcularPlano({ local, remoto, memoria: this.dados.memoria[par.id] || {}, modo: par.modo });
+    plano.jaConvertidos = jaConvertidos;
+    plano._lidos = lidos;
     plano.errosLeitura = erros;
     plano.lidoNoPc = contagem;
     plano.ficheirosNoDestino = plano.resumo.ficheirosRemotos;
@@ -375,9 +451,59 @@ class Sincronizacao {
     return plano;
   }
 
+  /** ffprobe de um vídeo do PC, com memória (caminho + tamanho + data). */
+  async _sondarVideo(local, rel) {
+    let st; try { st = fs.statSync(local); } catch { return null; }
+    const k = local + '|' + st.size + '|' + Math.floor(st.mtimeMs);
+    if (this._sondas.has(k)) return this._sondas.get(k);
+    const info = await conversao.analisarParaMp4(local, rel).catch(() => null);
+    if (this._sondas.size > 5000) this._sondas.clear();
+    this._sondas.set(k, info);
+    return info;
+  }
+
+  /**
+   * Na comparação, com «Converter vídeos para MP4» ligado: quantos vídeos a enviar precisam de conversão,
+   * quanto ocupam os MP4 e quanto tempo deve levar. O ffprobe corre no máximo 20 s (3 de cada vez);
+   * com muitos vídeos, o resto estima-se pela amostra. Marca cada item (item.conv = 'converter' | 'remux').
+   */
+  async analisarVideos(par, plano, { orcamentoMs = ORCAMENTO_ANALISE_MS } = {}) {
+    const op = normConversao(par.conversao);
+    if (!op.ativo) return null;
+    if (!conversao.disponivel()) return { disponivel: false };
+    const videos = plano.enviar.filter((x) => conversao.ehVideoPeloNome(x.origem || x.rel));
+    const r = { disponivel: true, formato: conversao.FORMATO_NATIVO, videos: videos.length, analisados: 0, converter: 0, remux: 0,
+      bytesOriginais: 0, bytesMp4: 0, segundos: 0, estimado: false };
+    const ate = Date.now() + orcamentoMs;
+    let i = 0;
+    const trabalhador = async () => {
+      while (i < videos.length && Date.now() < ate) {
+        const it = videos[i++];
+        const rel = it.origem || it.rel;
+        const info = await this._sondarVideo(path.join(par.local, ...rel.split('/')), rel);
+        r.analisados++;
+        if (!info || info.acao === 'nada') continue;
+        it.conv = info.acao;
+        r[info.acao]++;
+        r.bytesOriginais += info.tamanho || it.bytes;
+        r.bytesMp4 += (info.estimativa && info.estimativa.bytes) || info.tamanho || it.bytes;
+        r.segundos += conversao.estimarSegundos(info);
+      }
+    };
+    await Promise.all([trabalhador(), trabalhador(), trabalhador()]);
+    if (r.analisados < r.videos && r.analisados > 0) {
+      const f = r.videos / r.analisados;
+      r.estimado = true;
+      for (const k of ['converter', 'remux']) r[k] = Math.round(r[k] * f);
+      for (const k of ['bytesOriginais', 'bytesMp4', 'segundos']) r[k] = Math.round(r[k] * f);
+    }
+    r.segundos = Math.round(r.segundos);
+    return r;
+  }
+
   /** Versão do plano para a janela: listas cortadas e sem os mapas internos. */
   static planoParaJanela(plano) {
-    const { _local, ...resto } = plano;
+    const { _local, _lidos, ...resto } = plano;
     return {
       ...resto,
       enviar: plano.enviar.slice(0, MAX_ITENS_PLANO),
@@ -407,11 +533,23 @@ class Sincronizacao {
       apagarTotal: 0, apagados: 0, apagamentosAdiados: 0,
       atual: null, fila: plano.enviar.slice(), erros: [],
       inicio: Date.now(), fim: 0, velocidade: 0, _tempoPausa: 0, _pausaDesde: 0,
+      conv: null, esperaConversao: false,
     };
+    const op = normConversao(par.conversao);
+    if (op.ativo && conversao.disponivel()) {
+      // Os vídeos vão para o fim da fila: os outros ficheiros sobem enquanto o primeiro vídeo converte.
+      const ehVideo = (x) => conversao.ehVideoPeloNome(x.origem || x.rel);
+      const videos = t.fila.filter(ehVideo);
+      if (videos.length) {
+        t.fila = t.fila.filter((x) => !ehVideo(x)).concat(videos);
+        for (const v of videos) v.conv = { estado: 'pendente' };
+        t.conv = { opcoes: op, videos, total: videos.length, feitos: 0, convertidos: 0, falhados: 0, atual: null, ctl: null, avisos: [], pastas: new Set() };
+      }
+    }
     if (plano.apagar.length && plano.resumo.requerConfirmacao && !confirmarApagar) t.apagamentosAdiados = plano.apagar.length;
     else t.apagarTotal = plano.apagar.length;
     this.tarefa = t;
-    this.log(`[Sincronizar] «${par.nome}» (${par.modo}): ${t.ficheirosTotal} ficheiro(s) a enviar, ${t.apagarTotal} a mover para a Reciclagem${t.apagamentosAdiados ? `, ${t.apagamentosAdiados} adiado(s) à espera de confirmação` : ''}.`);
+    this.log(`[Sincronizar] «${par.nome}» (${par.modo}): ${t.ficheirosTotal} ficheiro(s) a enviar, ${t.apagarTotal} a mover para a Reciclagem${t.apagamentosAdiados ? `, ${t.apagamentosAdiados} adiado(s) à espera de confirmação` : ''}${t.conv ? `, ${t.conv.total} vídeo(s) a verificar para MP4` : ''}.`);
     this._correr(par, plano, t).catch((e) => {
       t.erros.push({ rel: '', erro: e.message });
       t.fase = 'erro'; t.ativa = false; t.fim = Date.now();
@@ -466,6 +604,77 @@ class Sincronizacao {
     }
   }
 
+  /**
+   * Converte os vídeos da fila para MP4, um de cada vez e no máximo CONVERSAO_A_FRENTE à frente do envio.
+   * Por vídeo: converter (na «.teldra-conversao» do disco do original) → verificar (ffprobe, duração igual)
+   * → mover para a pasta do original (se for para o guardar lá). O envio e a Reciclagem do original ficam
+   * para o ciclo de envio. Qualquer falha antes do envio deixa o original como está (é enviado assim).
+   */
+  async _trabalhadorConversao(par, t, srv) {
+    const c = t.conv;
+    const op = c.opcoes;
+    const tabela = this.dados.convertidos[par.id] || (this.dados.convertidos[par.id] = {});
+    const reservados = new Set(); // nomes de MP4 já escolhidos nesta sincronização
+    const alternativa = path.join((srv && srv.tmpDir) || require('os').tmpdir(), 'conversao-sincronizacao');
+    for (const item of c.videos) {
+      // No máximo N vídeos convertidos à espera de subir; em pausa não começa outro.
+      while (!t.cancelada && !t.terminou && (t.pausada || c.videos.filter((x) => x.conv.estado === 'pronto').length >= CONVERSAO_A_FRENTE)) await esperar(this.esperaOrigemMs || 300);
+      if (t.cancelada || t.terminou) break;
+      if (item.conv.estado !== 'pendente') continue;
+      const relOrig = item.origem || item.rel;
+      const local = path.join(par.local, ...relOrig.split('/'));
+      item.conv.estado = 'a converter';
+      let tmpMp4 = null;
+      try {
+        const st0 = fs.statSync(local);
+        const info = await this._sondarVideo(local, relOrig);
+        if (!info || info.acao === 'nada') { item.conv = { estado: 'nada' }; c.feitos++; continue; }
+        const prev = (info.estimativa && info.estimativa.bytes) || st0.size * 1.5;
+        const tmp = conversao.pastaTemporariaPara(local, prev, alternativa);
+        if (!tmp.noDiscoDoOriginal) {
+          const aviso = `A conversão usa a pasta temporária do Teldra: ${tmp.motivo}.`;
+          if (!c.avisos.includes(aviso)) { c.avisos.push(aviso); this.log(`[Sincronizar] ${aviso}`); }
+        } else if (!c.pastas.has(tmp.pasta)) {
+          c.pastas.add(tmp.pasta);
+          if (!this.dados.pastasConversao.includes(tmp.pasta)) { this.dados.pastasConversao.push(tmp.pasta); this._guardar(); }
+        }
+        c.atual = { rel: relOrig, pct: 0, acao: info.acao, formato: info.formato || '' };
+        c.ctl = new AbortController();
+        tmpMp4 = await conversao.converter(local, info, {
+          remux: info.acao === 'remux', pastaTmp: tmp.pasta, sinal: c.ctl.signal,
+          onProgresso: (f) => { if (c.atual) c.atual.pct = Math.round(f * 100); },
+        });
+        const ver = await conversao.verificarMp4(tmpMp4, info.duracao);
+        if (!ver.ok) throw new Error('o MP4 não passou na verificação: ' + ver.motivo);
+        const relMp4 = item.origem ? item.rel : nomeMp4Livre(relOrig, (r) => reservados.has(r.toLowerCase()) || fs.existsSync(path.join(par.local, ...r.split('/'))));
+        reservados.add(relMp4.toLowerCase());
+        let ficheiro = tmpMp4;
+        if (op.guardarAoLado) {
+          ficheiro = conversao.moverFicheiro(tmpMp4, path.join(par.local, ...relMp4.split('/')));
+          tmpMp4 = null;
+          const stMp4 = fs.statSync(ficheiro);
+          // Já na pasta: a tabela fica escrita agora (se a sincronização parar antes do envio, o original não volta a converter-se).
+          tabela[chave(relOrig)] = { mp4: relMp4, size: st0.size, mtime: Math.floor(st0.mtimeMs), mp4Size: stMp4.size, mp4Mtime: Math.floor(stMp4.mtimeMs) };
+          this._guardar();
+        }
+        item.conv = { estado: 'pronto', ficheiro, relMp4, temporario: !op.guardarAoLado, origLocal: local, relOrig, st0: { size: st0.size, mtime: Math.floor(st0.mtimeMs) }, acao: info.acao };
+        c.convertidos++;
+        this.log(`[Sincronizar] ${info.acao === 'remux' ? 'Contentor mudado para MP4' : 'Convertido para MP4'} (${info.motivo || info.formato}): ${relOrig} → ${relMp4}`);
+      } catch (e) {
+        if (tmpMp4) try { fs.rmSync(tmpMp4, { force: true }); } catch {}
+        if (e.code === 'ECANCELED' || t.cancelada) { item.conv = { estado: 'pendente' }; break; }
+        item.conv = { estado: 'falhou' };
+        c.falhados++;
+        const msg = `Não converti ${relOrig} (vai como está): ${e.message}`;
+        c.avisos.push(msg);
+        this.log(`[Sincronizar] ${msg}`);
+      } finally {
+        c.atual = null; c.ctl = null;
+      }
+      c.feitos++;
+    }
+  }
+
   async _correr(par, plano, t) {
     const { srv, caminho, b } = this._resolver(par);
     const memoria = this.dados.memoria[par.id] || (this.dados.memoria[par.id] = {});
@@ -489,13 +698,29 @@ class Sincronizacao {
     // Rótulo próprio (não começa por «enviando»): a caixa do canto mostra a sincronização numa só linha.
     const rotulo = 'sincronização';
     let guardadoEm = Date.now();
+    const tabela = this.dados.convertidos[par.id] || (this.dados.convertidos[par.id] = {});
+    const trabalhador = t.conv ? this._trabalhadorConversao(par, t, srv).catch((e) => this.log('[Sincronizar] Conversão parou:', e.message)) : null;
+    try {
     while (t.fila.length && !t.cancelada) {
       // Cancelar pedido com um ficheiro a meio: agora que ele acabou (ou foi interrompido), cancela.
       if (t.cancelarNoFim) { t.cancelada = true; break; }
       await this._esperarSePausada(t, par);
       if (t.cancelada) break;
       const item = t.fila[0];
-      const local = path.join(par.local, ...item.rel.split('/'));
+      // Vídeo ainda a converter: espera por ele (os outros ficheiros já subiram antes).
+      if (item.conv && (item.conv.estado === 'pendente' || item.conv.estado === 'a converter')) {
+        t.esperaConversao = true;
+        while (!t.cancelada && !t.cancelarNoFim && !t.pausada && (item.conv.estado === 'pendente' || item.conv.estado === 'a converter')) await esperar(this.esperaOrigemMs || 300);
+        t.esperaConversao = false;
+        if (t.cancelarNoFim) { t.cancelada = true; break; }
+        continue; // volta ao início do ciclo (pausa, cancelar, ou o vídeo já está pronto)
+      }
+      const pronto = item.conv && item.conv.estado === 'pronto' ? item.conv : null;
+      // Ficheiro no PC e destino no disco: o MP4, se converteu; senão o próprio ficheiro (num vídeo convertido
+      // antes cujo MP4 desapareceu do disco, o original, se agora não houver conversão).
+      const relLocal = item.origem || item.rel;
+      const relDestino = pronto ? pronto.relMp4 : relLocal;
+      const local = pronto ? pronto.ficheiro : path.join(par.local, ...relLocal.split('/'));
       let st;
       try { st = fs.statSync(local); } catch (e) {
         if (this._origemPerdida(t, par)) continue; // disco do PC desligado: fica na fila
@@ -503,14 +728,14 @@ class Sincronizacao {
         t.fila.shift(); t.ficheirosFeitos++; t.bytesFeitos += item.bytes; continue;
       }
       if (st.size !== item.bytes) { t.bytesTotal += st.size - item.bytes; item.bytes = st.size; }
-      t.atual = { rel: item.rel, bytes: item.bytes, feitos: 0 };
+      t.atual = { rel: relDestino, bytes: item.bytes, feitos: 0 };
       const base = t.bytesFeitos;
-      const tr = srv._track(rotulo, baseOf(item.rel), item.bytes);
+      const tr = srv._track(rotulo, baseOf(relDestino), item.bytes);
       let ok = false, interrompido = false;
       for (let tentativa = 1; tentativa <= MAX_TENTATIVAS_FLOOD && !t.cancelada; tentativa++) {
         try {
           await b.b.uploadArquivo({
-            caminhoLocal: local, caminhoDrive: destinoDe(item.rel), index: srv.index,
+            caminhoLocal: local, caminhoDrive: destinoDe(relDestino), index: srv.index,
             onProgress: (feito, total) => {
               // «Pausar já» ou «Cancelar já»: interrompe o envio a meio (o Telegram descarta o que já subiu).
               if (t.interromper) throw Object.assign(new Error('Envio interrompido'), { code: 'ECANCELED' });
@@ -558,13 +783,30 @@ class Sincronizacao {
       if (ok) {
         t.enviados++;
         t.errosSeguidos = 0; t.ultimoErro = '';
-        memoria[chave(item.rel)] = { size: st.size, mtime: Math.floor(st.mtimeMs) };
+        memoria[chave(relDestino)] = { size: st.size, mtime: Math.floor(st.mtimeMs) };
+        if (pronto) await this._depoisDoEnvioConvertido(par, t, pronto, st, tabela);
+        else if (item.origem) delete tabela[chave(item.origem)]; // foi o original: deixa de valer pelo MP4
         if (Date.now() - guardadoEm > 15000) { this._guardar(); guardadoEm = Date.now(); }
       }
       if (t.cancelarNoFim) { t.cancelada = true; break; }
     }
+    } finally {
+      // Fim (ou cancelado): para a conversão em curso e apaga o que ficou na pasta temporária.
+      if (t.conv) {
+        t.terminou = true;
+        if (t.conv.ctl) try { t.conv.ctl.abort(); } catch {}
+        if (trabalhador) await trabalhador;
+        for (const v of t.conv.videos) if (v.conv && v.conv.estado === 'pronto' && v.conv.temporario) try { fs.rmSync(v.conv.ficheiro, { force: true }); } catch {}
+        for (const p of t.conv.pastas) conversao.limparPastaConversao(p);
+        const ficam = this.dados.pastasConversao.filter((p) => fs.existsSync(p));
+        this.dados.pastasConversao = ficam;
+        t.esperaConversao = false;
+      }
+    }
     if (t.cancelarNoFim) t.cancelada = true;
     t.atual = null;
+    // A tabela de vídeos convertidos esquece os originais que já não estão no PC.
+    if (plano._lidos) for (const k of Object.keys(tabela)) if (!plano._lidos.has(k)) delete tabela[k];
     // Ficheiros que já estavam iguais entram na memória (para a próxima comparação ser exata).
     for (const [k, l] of plano._local) {
       if (l.tipo === 'file' && l.size && !memoria[k] && !plano.enviar.some((x) => chave(x.rel) === k)) memoria[k] = { size: l.size, mtime: l.mtime };
@@ -593,6 +835,28 @@ class Sincronizacao {
     this.log(`[Sincronizar] «${par.nome}» ${t.fase}: ${t.enviados}/${t.ficheirosTotal} enviados${t.ficheirosComErro ? `, ${t.ficheirosComErro} ficheiro(s) com erro` : ''}${t.fila.length ? `, ${t.fila.length} por enviar` : ''}, ${t.apagados} para a Reciclagem, ${t.erros.length} erro(s).`);
   }
 
+  /** MP4 enviado: regista-o na tabela, apaga o temporário e, se for essa a escolha, manda o original para a Reciclagem do PC. */
+  async _depoisDoEnvioConvertido(par, t, pronto, st, tabela) {
+    const kOrig = chave(pronto.relOrig);
+    if (pronto.temporario) {
+      tabela[kOrig] = { mp4: pronto.relMp4, size: pronto.st0.size, mtime: pronto.st0.mtime, mp4Size: st.size, mp4Mtime: Math.floor(st.mtimeMs) };
+      try { fs.rmSync(pronto.ficheiro, { force: true }); } catch {}
+    }
+    pronto.estado = 'enviado';
+    if (t.conv && t.conv.opcoes.original === 'reciclar' && !pronto.temporario) {
+      try {
+        await conversao.paraReciclagemDoPc(pronto.origLocal);
+        delete tabela[kOrig];
+        this.log(`[Sincronizar] Original na Reciclagem do PC: ${pronto.relOrig}`);
+      } catch (e) {
+        const msg = `O original ficou na pasta (não foi para a Reciclagem): ${pronto.relOrig}: ${e.message}`;
+        t.conv.avisos.push(msg);
+        this.log(`[Sincronizar] ${msg}`);
+      }
+    }
+    this._guardar();
+  }
+
   pausar(pausada) {
     const t = this.tarefa;
     if (!t || !t.ativa) return this.estadoTarefa();
@@ -613,6 +877,7 @@ class Sincronizacao {
     t.pausada = false;
     if (imediato || !t.atual || t.esperaFloodAte) {
       t.cancelada = true; t.esperaFloodAte = 0; t.interromper = !!t.atual;
+      if (t.conv && t.conv.ctl) try { t.conv.ctl.abort(); } catch {}
     } else {
       t.cancelarNoFim = true;
     }
@@ -653,6 +918,11 @@ class Sincronizacao {
       velocidade: Math.round(velocidade), segundosRestantes: velocidade > 0 && t.ativa ? Math.round(falta / velocidade) : null,
       esperaFloodSeg: t.esperaFloodAte ? Math.max(0, Math.ceil((t.esperaFloodAte - Date.now()) / 1000)) : 0,
       erros: t.erros.slice(-30), totalErros: t.erros.length, errosResumo: resumirErros(t.erros), inicio: t.inicio, fim: t.fim,
+      conversao: t.conv ? {
+        total: t.conv.total, feitos: t.conv.feitos, convertidos: t.conv.convertidos, falhados: t.conv.falhados,
+        atual: t.conv.atual ? { rel: t.conv.atual.rel, pct: t.conv.atual.pct, acao: t.conv.atual.acao, formato: t.conv.atual.formato } : null,
+        aEsperar: !!t.esperaConversao, avisos: t.conv.avisos.slice(-5), formato: conversao.FORMATO_NATIVO,
+      } : null,
     };
   }
 
@@ -732,8 +1002,11 @@ class Sincronizacao {
     const b = await corpo();
     if (p === base + '/guardar') return srv._json(res, 200, { ok: true, par: this.guardarPar(b) });
     if (p === base + '/apagar') return srv._json(res, 200, this.apagarPar(String(b.id || '')));
+    if (p === base + '/conversao') return srv._json(res, 200, { ok: true, par: this.definirConversao(String(b.id || ''), b.conversao || {}) });
     if (p === base + '/comparar') {
-      const plano = Sincronizacao.planoParaJanela(this.comparar(String(b.id || '')));
+      const completo = this.comparar(String(b.id || ''));
+      completo.conversao = await this.analisarVideos(this._par(completo.parId), completo).catch((e) => { this.log('[Sincronizar] Análise dos vídeos falhou:', e.message); return null; });
+      const plano = Sincronizacao.planoParaJanela(completo);
       if (!plano.lidoNoPc.ficheiros) plano.sugestoes = await sugestoesPastaEspecial(this._par(plano.parId).local).catch(() => []);
       return srv._json(res, 200, { ok: true, plano });
     }
@@ -751,4 +1024,4 @@ class Sincronizacao {
   }
 }
 
-module.exports = { Sincronizacao, calcularPlano, criarFiltro, sugestoesPastaEspecial, lerPastaLocal, lerPastaRemota, EXCLUSOES_PADRAO, LIMITE_APAGAR };
+module.exports = { Sincronizacao, calcularPlano, criarFiltro, sugestoesPastaEspecial, lerPastaLocal, lerPastaRemota, aplicarConvertidos, normConversao, nomeMp4Livre, EXCLUSOES_PADRAO, LIMITE_APAGAR };

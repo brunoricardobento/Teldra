@@ -22,7 +22,7 @@ const PALAVRA_APAGAR = 'APAGAR';
 // Telegram: o Teldra nunca o mostra. O TeleDrive continua a reconhecer o canal, porque o
 // título continua a começar por "TeleDrive".
 //
-// Os avisos (sufixo do título, descrição e mensagem fixada) são escritos na língua do Teldra (pt, en, zh). Pedido do
+// Os avisos (sufixo do título, descrição e mensagem fixada) são escritos na língua do Teldra (as 8 de src/idiomas.js). Pedido do
 // Bruno (11/12): mudam sozinhos só ao criar o disco e quando o utilizador muda a língua nas Definições; nunca no
 // arranque, para dois aparelhos em línguas diferentes não andarem a trocá-los. O Teldra reconhece-os em todas.
 const MARCA_AVISO_FIXADO = '#teldra-aviso';
@@ -58,6 +58,61 @@ const LINGUAS = {
       '',
       '⚠️ 请勿删除此频道或其中的消息：文件将永久丢失。',
       '请使用 Teldra 或 TeleDrive 管理此磁盘。',
+    ],
+  },
+  'pt-BR': {
+    sufixo: ' (NÃO APAGUE NO TELEGRAM)',
+    aviso: '⚠️ Este canal é um disco (Teldra/TeleDrive). Não apague o canal nem as mensagens: os arquivos somem para sempre.',
+    fixado: [
+      '📌 Este canal é um DISCO de armazenamento (Teldra / TeleDrive).',
+      'Cada mensagem com arquivo é um arquivo salvo no disco.',
+      '',
+      '⚠️ NÃO APAGUE este canal nem as mensagens dele: os arquivos se perdem para sempre.',
+      'Para gerenciar o disco, use o Teldra ou o TeleDrive.',
+    ],
+  },
+  es: {
+    sufixo: ' (NO BORRAR EN TELEGRAM)',
+    aviso: '⚠️ Este canal es un disco (Teldra/TeleDrive). No lo borres ni borres sus mensajes: los archivos se perderían para siempre.',
+    fixado: [
+      '📌 Este canal es un DISCO de almacenamiento (Teldra / TeleDrive).',
+      'Cada mensaje con un archivo es un archivo guardado en el disco.',
+      '',
+      '⚠️ NO BORRES este canal ni sus mensajes: los archivos se perderían para siempre.',
+      'Para gestionar el disco, usa Teldra o TeleDrive.',
+    ],
+  },
+  it: {
+    sufixo: ' (NON ELIMINARE SU TELEGRAM)',
+    aviso: '⚠️ Questo canale è un disco (Teldra/TeleDrive). Non eliminarlo e non eliminarne i messaggi: i file andrebbero persi per sempre.',
+    fixado: [
+      '📌 Questo canale è un DISCO di archiviazione (Teldra / TeleDrive).',
+      'Ogni messaggio con un file è un file salvato sul disco.',
+      '',
+      '⚠️ NON ELIMINARE questo canale né i suoi messaggi: i file andrebbero persi per sempre.',
+      'Per gestire il disco, usa Teldra o TeleDrive.',
+    ],
+  },
+  id: {
+    sufixo: ' (JANGAN HAPUS DI TELEGRAM)',
+    aviso: '⚠️ Kanal ini adalah disk (Teldra/TeleDrive). Jangan hapus kanal ini atau pesannya: file akan hilang selamanya.',
+    fixado: [
+      '📌 Kanal ini adalah DISK penyimpanan (Teldra / TeleDrive).',
+      'Setiap pesan berisi file adalah file yang disimpan di disk.',
+      '',
+      '⚠️ JANGAN HAPUS kanal ini atau pesan-pesannya: file akan hilang selamanya.',
+      'Untuk mengelola disk, gunakan Teldra atau TeleDrive.',
+    ],
+  },
+  ru: {
+    sufixo: ' (НЕ УДАЛЯТЬ В TELEGRAM)',
+    aviso: '⚠️ Этот канал — диск (Teldra/TeleDrive). Не удаляйте его и его сообщения: файлы будут потеряны навсегда.',
+    fixado: [
+      '📌 Этот канал — ДИСК для хранения файлов (Teldra / TeleDrive).',
+      'Каждое сообщение с файлом — это файл, сохранённый на диске.',
+      '',
+      '⚠️ НЕ УДАЛЯЙТЕ этот канал и его сообщения: файлы будут потеряны навсегда.',
+      'Для управления диском используйте Teldra или TeleDrive.',
     ],
   },
 };

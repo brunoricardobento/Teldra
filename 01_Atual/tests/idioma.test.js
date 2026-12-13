@@ -1,25 +1,30 @@
 'use strict';
-// Painel em inglês e chinês: os dicionários src/ui/idiomas/en.json e zh.json, a camada cliente/00-idioma.js e o seletor.
+// Painel nas 8 línguas (PT, PT-BR, EN, ZH, ES, IT, ID, RU): os dicionários src/ui/idiomas/*.json,
+// src/ui/idioma-arranque.js, a camada cliente/00-idioma.js, a rota /_idioma/<l>.js e o seletor.
 // Guarda: todo o texto fixo da página (pagina.html) tem tradução. Texto novo no painel => tradução nova.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { renderUi } = require('../src/ui');
+const { renderUi, dicionarioJs } = require('../src/ui');
 
 const UI = path.join(__dirname, '..', 'src', 'ui');
 const en = JSON.parse(fs.readFileSync(path.join(UI, 'idiomas', 'en.json'), 'utf8'));
 const zh = JSON.parse(fs.readFileSync(path.join(UI, 'idiomas', 'zh.json'), 'utf8'));
+// Línguas com as mesmas chaves que en.json (o pt-BR só tem o que muda de PT-PT)
+const COMPLETAS = ['zh', 'es', 'it', 'id', 'ru'];
+const dic = Object.fromEntries([...COMPLETAS, 'pt-BR'].map((l) => [l, JSON.parse(fs.readFileSync(path.join(UI, 'idiomas', l + '.json'), 'utf8'))]));
 let falhas = 0;
 function caso(nome, fn) {
   try { fn(); console.log('  [PASS] ' + nome); } catch (e) { falhas++; console.log('  [FAIL] ' + nome + '\n    ' + e.message); }
 }
 const norm = (s) => s.replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
 
-caso('en.json e zh.json: só textos, e os moldes {} batem certo', () => {
-  for (const [k, v] of [...Object.entries(en), ...Object.entries(zh)]) {
+caso('Dicionários: só textos, e os moldes {} batem certo', () => {
+  for (const [k, v] of [...Object.entries(en), ...Object.values(dic).flatMap((d) => Object.entries(d))]) {
     assert.strictEqual(typeof v, 'string', k);
-    assert.ok(v.trim(), 'Tradução vazia: ' + k);
+    // Só pedaços de 1–2 letras sem equivalente (ex.: o artigo «O» em russo) podem ficar vazios
+    assert.ok(v.trim() || k.length <= 2, 'Tradução vazia: ' + k);
     const n = k.split('{}').length - 1;
     const indices = [...v.matchAll(/\{(\d)\}/g)].map((x) => Number(x[1]));
     if (indices.length) assert.ok(indices.every((i) => i >= 1 && i <= n), 'Moldes {N} fora do intervalo: ' + k);
@@ -27,11 +32,22 @@ caso('en.json e zh.json: só textos, e os moldes {} batem certo', () => {
   }
 });
 
-caso('zh.json tem as mesmas chaves que en.json (texto novo => tradução nos dois)', () => {
-  const faltam = Object.keys(en).filter((k) => !(k in zh));
-  const aMais = Object.keys(zh).filter((k) => !(k in en));
-  assert.deepStrictEqual(faltam, [], 'Falta a tradução em src/ui/idiomas/zh.json');
-  assert.deepStrictEqual(aMais, [], 'Chaves em zh.json que não existem em en.json');
+caso('zh/es/it/id/ru têm as mesmas chaves que en.json (texto novo => tradução em todas)', () => {
+  for (const l of COMPLETAS) {
+    const faltam = Object.keys(en).filter((k) => !(k in dic[l]));
+    const aMais = Object.keys(dic[l]).filter((k) => !(k in en));
+    assert.deepStrictEqual(faltam, [], `Falta a tradução em src/ui/idiomas/${l}.json`);
+    assert.deepStrictEqual(aMais, [], `Chaves em ${l}.json que não existem em en.json`);
+  }
+  const brAMais = Object.keys(dic['pt-BR']).filter((k) => !(k in en));
+  assert.deepStrictEqual(brAMais, [], 'Chaves em pt-BR.json que não existem em en.json');
+});
+
+caso('/_idioma/<l>.js: só as línguas conhecidas', () => {
+  for (const l of [...COMPLETAS, 'pt-BR']) assert.ok(dicionarioJs(l).startsWith('var I18N_EXTRA = {'), l);
+  assert.strictEqual(dicionarioJs('pt'), null);
+  assert.strictEqual(dicionarioJs('../x'), null);
+  assert.ok(!/[^\x00-\x7f]/.test(dicionarioJs('ru')), 'Só ASCII (\\uXXXX)');
 });
 
 caso('Todo o texto fixo de pagina.html tem tradução', () => {
@@ -52,8 +68,9 @@ caso('Todo o texto fixo de pagina.html tem tradução', () => {
 caso('A página leva o dicionário, a camada de idioma e o seletor nas Definições', () => {
   const html = renderUi();
   assert.ok(html.includes('const I18N_EN = {'));
-  assert.ok(html.includes('const I18N_ZH = {'));
-  assert.ok(html.includes('<option value="zh">'), 'O seletor tem o chinês');
+  assert.ok(!html.includes('I18N_ZH'), 'Só o inglês vai na página; as outras línguas vêm por /_idioma/');
+  for (const l of ['pt', 'pt-BR', 'en', 'zh', 'es', 'it', 'id', 'ru']) assert.ok(html.includes(`<option value="${l}">`), 'Seletor sem ' + l);
+  assert.ok(html.indexOf('const IDIOMA = ') < html.indexOf('const I18N = '), 'A escolha da língua vem antes');
   assert.ok(html.includes('id="selIdioma"') && html.includes('mudarIdioma(this.value)'));
   assert.ok(html.indexOf('const I18N = ') < html.indexOf('function loadSavedUiSources'), 'A camada de idioma vem antes do resto do código');
 });
@@ -61,18 +78,25 @@ caso('A página leva o dicionário, a camada de idioma e o seletor nas Definiç�
 caso('Tradução: frases inteiras, moldes, pedaços e nada em português', () => {
   const html = renderUi();
   const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
+  const arranque = /<script id="idioma-arranque">([\s\S]*?)<\/script>/.exec(html)[1];
   const corpo = script.slice(0, script.indexOf('function loadSavedUiSources'));
   const fazer = (lingua) => {
+    const pedidos = [];
     const ctx = {
       navigator: { languages: [lingua], language: lingua },
       localStorage: { getItem: () => null, setItem() {} },
-      document: { documentElement: {}, body: null, getElementById: () => null },
+      document: { documentElement: {}, body: null, getElementById: () => null, write: (t) => pedidos.push(t) },
       window: { alert() {}, confirm() {}, prompt() {} },
       MutationObserver: function () { this.observe = () => {}; },
       location: { reload() {} },
     };
     vm.createContext(ctx);
+    vm.runInContext(arranque, ctx);
+    // O navegador carregaria /_idioma/<l>.js aqui
+    const m = pedidos.length && /src="\/_idioma\/([\w-]+)\.js"/.exec(pedidos[0]);
+    if (m) vm.runInContext(dicionarioJs(m[1]), ctx);
     vm.runInContext(corpo + '\nthis.i18n = i18n; this.IDIOMA = IDIOMA; this.LOCALE = LOCALE;', ctx);
+    ctx.pedidos = pedidos;
     return ctx;
   };
   const e = fazer('en-GB');
@@ -92,7 +116,22 @@ caso('Tradução: frases inteiras, moldes, pedaços e nada em português', () =>
   const p = fazer('pt-PT');
   assert.strictEqual(p.IDIOMA, 'pt');
   assert.strictEqual(p.i18n('Nova pasta'), 'Nova pasta');
-  assert.strictEqual(fazer('pt-BR').IDIOMA, 'pt');
+  assert.strictEqual(p.pedidos.length, 0, 'Em PT não se carrega dicionário');
+  const b = fazer('pt-BR');
+  assert.strictEqual(b.IDIOMA, 'pt-BR');
+  assert.strictEqual(b.LOCALE, 'pt-BR');
+  assert.strictEqual(b.i18n('Nova pasta'), 'Nova pasta');
+  assert.strictEqual(b.i18n('3 de 10 ficheiros'), '3 de 10 arquivos');
+  assert.strictEqual(fazer('pt').IDIOMA, 'pt');
+  for (const [nav, l, loc, t] of [['es-ES', 'es', 'es-ES', 'Nueva carpeta'], ['es-MX', 'es', 'es-ES', 'Nueva carpeta'], ['it-IT', 'it', 'it-IT', 'Nuova cartella'],
+    ['id-ID', 'id', 'id-ID', dic.id['Nova pasta']], ['in', 'id', 'id-ID', dic.id['Nova pasta']], ['ru-RU', 'ru', 'ru-RU', dic.ru['Nova pasta']]]) {
+    const c = fazer(nav);
+    assert.strictEqual(c.IDIOMA, l, nav);
+    assert.strictEqual(c.LOCALE, loc, nav);
+    assert.strictEqual(c.i18n('Nova pasta'), t, nav);
+    assert.strictEqual(c.i18n('Teldra'), 'Teldra');
+    assert.ok(!/[ãõç]/.test(c.i18n('Vídeo que a TV não consegue mostrar')), 'Nada em português: ' + nav);
+  }
   assert.strictEqual(fazer('de-DE').IDIOMA, 'en');
   const z = fazer('zh-CN');
   assert.strictEqual(z.IDIOMA, 'zh');
@@ -117,4 +156,4 @@ caso('Converter para MP4: a caixa de confirmação tem tradução linha a linha'
 });
 
 if (falhas) { console.log(`✗ ${falhas} verificação(ões) do idioma falharam.`); process.exit(1); }
-console.log('✓ Idioma do painel (PT/EN/ZH): todas as verificações passaram!');
+console.log('✓ Idioma do painel (8 línguas): todas as verificações passaram!');

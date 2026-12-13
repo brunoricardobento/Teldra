@@ -418,9 +418,11 @@ t('Telegram > Dispositivos mostra o Teldra com a versão e o sistema reais (não
   assert.ok(!/Xerife|TeleDisco/i.test(JSON.stringify(d)));
 });
 
-t('Língua dos avisos: reconhece o sufixo em pt/en/zh; mudar a língua reescreve título, descrição e fixada (prefixo e marcas intactos)', async () => {
-  for (const l of ['pt', 'en', 'zh']) {
+t('Língua dos avisos: reconhece o sufixo nas 8 línguas; mudar a língua reescreve título, descrição e fixada (prefixo e marcas intactos)', async () => {
+  assert.deepStrictEqual(Object.keys(canais.LINGUAS).sort(), require('../src/idiomas').IDIOMAS.slice().sort(), 'Avisos em todas as línguas do Teldra');
+  for (const l of Object.keys(canais.LINGUAS)) {
     const suf = canais.LINGUAS[l].sufixo;
+    assert.ok(canais.LINGUAS[l].aviso.length + 40 < 255, 'Aviso comprido demais: ' + l);
     assert.strictEqual(canais.nomeDeTitulo('TeleDrive Fotos' + suf), 'Fotos', l);
     assert.strictEqual(canais.semSufixo('Arquivo' + suf), 'Arquivo', l);
   }

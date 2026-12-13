@@ -31,6 +31,27 @@ const ARQ_PASTAS = 'teledrive.folders.json';
 const MARCA_PASTAS = '#teledrive-folders';
 const CANAL_TITULO_PADRAO = 'TeleDrive';
 const CANAL_MARCA_STORAGE = '#teledrive-storage';
+// teledrive.folders.json: tentativas de descarga antes de desistir (a árvore de pastas nunca se perde por isso).
+const TENTATIVAS_PASTAS = 3;
+// Com a encriptação ligada, o TeleDrive/Teldra Android sela o folders.json: "TDFS" + nonce(12) + AES-256-GCM + tag(16),
+// com a chave de conteúdo (FolderStateSynchronizer.seal). Os antigos, em JSON simples, continuam a ler-se.
+const MAGIC_PASTAS = Buffer.from('TDFS', 'latin1');
+const ERRO_PASTAS_POR_LER = 'Ainda não consegui ler as pastas do Telegram (teledrive.folders.json). Para não estragar as pastas dos outros aparelhos, o Teldra não grava pastas agora. Tenta daqui a um minuto.';
+
+/** É a mensagem do `teledrive.folders.json` (pelo nome ou pela legenda)? */
+function ehMsgPastas(msg, info) {
+  const cap = String((msg && (msg.message || msg.caption)) || '');
+  const fn = (info && info.name) || '';
+  return fn.toLowerCase() === ARQ_PASTAS || cap.startsWith(MARCA_PASTAS);
+}
+
+/** Texto útil de um erro (alguns erros do gramJS chegam sem `message`). */
+function descreverErro(e) {
+  if (!e) return 'erro desconhecido';
+  const partes = [e.message, e.errorMessage, e.code, e.name].filter((x) => x !== undefined && x !== null && String(x).trim());
+  if (e.seconds) partes.push(`espera ${e.seconds}s`);
+  return partes.length ? [...new Set(partes.map(String))].join(' · ') : String(e) || 'erro sem descrição';
+}
 
 const INTERNOS = new Set([
   'teledrive.index.json.gz',
@@ -343,8 +364,13 @@ class PonteTeleDrive {
     } catch {}
   }
 
-  guardar() {
-    this._geracao = (this._geracao || 0) + 1;
+  /**
+   * Grava o estado. `leitura`: a mudança veio de ler o canal (não de uma operação deste PC), por isso não
+   * invalida uma releitura completa em curso (antes, qualquer leitura das novidades deitava-a fora e os
+   * apagamentos feitos no telemóvel nunca chegavam ao PC).
+   */
+  guardar({ leitura = false } = {}) {
+    if (!leitura) this._geracao = (this._geracao || 0) + 1;
     try {
       fs.mkdirSync(path.dirname(this.arquivo), { recursive: true });
       const t = this.arquivo + '.tmp';
@@ -579,46 +605,156 @@ class PonteTeleDrive {
     return 'sem-midia';
   }
 
+  /** Ids das mensagens de pastas que ficaram por ler (descarga falhada). */
+  _pastasPorLer() {
+    return (Array.isArray(this.estado.pastasPorLer) ? this.estado.pastasPorLer : []).filter((x) => Number.isInteger(x));
+  }
+
+  /**
+   * A árvore de pastas parece incompleta: há ficheiros que apontam (fid) para pastas que o índice não
+   * conhece. Acontece quando o `teledrive.folders.json` não foi lido (ex.: descarga falhada a meio
+   * de uma releitura). Nesse caso vale a pena procurá-lo no canal.
+   */
+  _faltamPastas() {
+    if (this._pastasPorLer().length) return true;
+    const conhecidas = new Set(((this.estado.pastaEstado && this.estado.pastaEstado.f) || []).map((e) => e && e.id));
+    for (const f of Object.values(this.estado.ficheiros || {})) {
+      if (f && f.fid && !conhecidas.has(f.fid)) return true;
+    }
+    return false;
+  }
+
+  /** Procura o `teledrive.folders.json` com a pesquisa do Telegram (1 pedido; 2 se a legenda não tiver a marca). */
+  async _procurarMsgsPastas(ref) {
+    if (typeof this.storage.procurarNoCanal !== 'function') return [];
+    const achados = new Map();
+    for (const termo of [MARCA_PASTAS, ARQ_PASTAS]) {
+      try {
+        for (const { msg, info } of await this.storage.procurarNoCanal(ref, termo)) if (ehMsgPastas(msg, info)) achados.set(msg.id, msg);
+      } catch (e) {
+        this.log('Aviso ao procurar teledrive.folders.json:', descreverErro(e));
+      }
+      if (achados.size) break;
+    }
+    return [...achados.values()];
+  }
+
+  /**
+   * Descarrega e interpreta um `teledrive.folders.json`, com novas tentativas (espera o FloodWait que o
+   * Telegram pedir e volta a pedir a mensagem, para a referência do ficheiro estar fresca).
+   * Lança ENOENT se a mensagem já não existe.
+   */
+  async _descarregarPastas(m, ref) {
+    const unidade = this._esperaPastasMs === undefined ? 1000 : this._esperaPastasMs;
+    let ultimo;
+    for (let tentativa = 0; tentativa < TENTATIVAS_PASTAS; tentativa++) {
+      try {
+        let alvo = m;
+        if (tentativa > 0 && typeof this.storage.mensagensPorIds === 'function') {
+          const [novo] = await this.storage.mensagensPorIds([m.id], ref);
+          if (!novo) throw Object.assign(new Error('a mensagem já não existe no canal'), { code: 'ENOENT' });
+          alvo = novo.msg;
+        }
+        const buf = await this.storage.downloadMessage(alvo);
+        if (!buf || !buf.length) throw new Error('descarga vazia');
+        let parsed;
+        try {
+          parsed = JSON.parse(this._abrirPastas(buf).toString('utf8'));
+        } catch (e) {
+          throw Object.assign(e, { semRepetir: true }); // a descarga correu bem: repetir não muda nada
+        }
+        if (!parsed || typeof parsed !== 'object') throw Object.assign(new Error('conteúdo inválido'), { semRepetir: true });
+        return parsed;
+      } catch (e) {
+        ultimo = e;
+        if (e && (e.code === 'ENOENT' || e.semRepetir)) throw e;
+        if (tentativa < TENTATIVAS_PASTAS - 1) {
+          const seg = Math.min(60, Number(e && e.seconds) > 0 ? Number(e.seconds) + 1 : (tentativa ? 5 : 2));
+          if (unidade) await new Promise((r) => setTimeout(r, seg * unidade));
+        }
+      }
+    }
+    throw ultimo || new Error('descarga falhada');
+  }
+
+  /** Conteúdo de um folders.json: JSON simples ou selado ("TDFS"), aberto com as chaves deste PC. */
+  _abrirPastas(buf) {
+    if (buf.length < MAGIC_PASTAS.length || !buf.subarray(0, MAGIC_PASTAS.length).equals(MAGIC_PASTAS)) return buf;
+    const corpo = buf.subarray(MAGIC_PASTAS.length);
+    const disco = this.idDisco();
+    const chaves = [];
+    for (const k of [disco ? this.chaveiro.chaveDoDisco(disco) : null, ...this.chaveiro.chaves()]) {
+      if (k && !chaves.some((x) => x.equals(k))) chaves.push(k);
+    }
+    for (const k of chaves) {
+      try { return cifra.decifrarBytes(k, corpo); } catch {}
+    }
+    throw Object.assign(new Error(chaves.length
+      ? 'as pastas estão cifradas (TDFS) com uma chave que este Teldra não tem'
+      : 'as pastas estão cifradas (TDFS) e este Teldra não tem a chave: restaura-a em «Encriptação»'), { code: 'EACCES' });
+  }
+
+  /** O folders.json a publicar: selado ("TDFS") quando os envios deste disco vão cifrados, como o TeleDrive. */
+  _selarPastas(jsonBuf) {
+    if (!this.cifrarEnviosAtivo()) return jsonBuf;
+    const k = this.chaveDeEnvio();
+    return k ? Buffer.concat([MAGIC_PASTAS, cifra.cifrarBytes(k, jsonBuf)]) : jsonBuf;
+  }
+
+  /**
+   * Lê e junta uma lista de mensagens `teledrive.folders.json`. Devolve o estado combinado, os ids lidos,
+   * os que falharam e os que já não existem.
+   */
+  async _lerMsgsPastas(msgs, ref, base) {
+    let combinado = base || { f: [] };
+    const lidos = [], falhas = [], sumidos = [];
+    for (const m of [...msgs].sort((a, b) => a.id - b.id)) {
+      try {
+        combinado = mesclarEstadoPastas(combinado, await this._descarregarPastas(m, ref));
+        lidos.push(m.id);
+      } catch (e) {
+        if (e && e.code === 'ENOENT') { sumidos.push(m.id); continue; }
+        falhas.push(m.id);
+        this.log(`Não li teledrive.folders.json (mensagem ${m.id}) depois de ${TENTATIVAS_PASTAS} tentativas: ${descreverErro(e)}. Fica a árvore de pastas anterior; volto a tentar na próxima leitura.`);
+      }
+    }
+    return { estado: combinado, lidos, falhas, sumidos };
+  }
+
   /** Lê e mescla o estado mais recente de `teledrive.folders.json` diretamente do canal. */
   async _lerEstadoPastasRemoto(ref) {
-    const ehPastas = (msg, info) => {
-      const cap = String(msg.message || msg.caption || '');
-      const fn = info?.name || '';
-      return fn.toLowerCase() === ARQ_PASTAS || cap.startsWith(MARCA_PASTAS);
-    };
     const porId = new Map();
     const desde = Number(this.estado.ultimoMsgId) || 0;
-    const conhecidos = (this.estado.pastaMsgIds || []).filter((x) => Number.isInteger(x));
+    const conhecidos = [...new Set([...(this.estado.pastaMsgIds || []), ...this._pastasPorLer()])].filter((x) => Number.isInteger(x));
     if (desde > 0 && typeof this.storage.mensagensPorIds === 'function') {
       // Rápido: as mensagens de pastas que já conhecemos (um pedido) e só as mensagens novas
       // desde a última leitura. Antes relia o canal inteiro a cada pasta criada, movida ou
       // apagada: com ~3500 mensagens eram ~25 s (o Telegram entrega 100 de cada vez).
-      for (const { msg, info } of await this.storage.mensagensPorIds(conhecidos, ref)) if (ehPastas(msg, info)) porId.set(msg.id, msg);
+      for (const { msg, info } of await this.storage.mensagensPorIds(conhecidos, ref)) if (ehMsgPastas(msg, info)) porId.set(msg.id, msg);
       // Recua 100 mensagens (uma só página) por segurança: os envios deste Teldra avançam o
       // contador e podiam saltar um folders.json que o telemóvel publicou entretanto.
-      for await (const { msg, info } of this.storage.varrerCanal(ref, Math.max(0, desde - 100))) if (ehPastas(msg, info)) porId.set(msg.id, msg);
+      for await (const { msg, info } of this.storage.varrerCanal(ref, Math.max(0, desde - 100))) if (ehMsgPastas(msg, info)) porId.set(msg.id, msg);
+      // Árvore incompleta (folders.json por ler): procura-o no canal antes de publicar por cima.
+      if (this._faltamPastas()) for (const m of await this._procurarMsgsPastas(ref)) porId.set(m.id, m);
     } else {
-      for await (const { msg, info } of this.storage.varrerCanal(ref, 0)) if (ehPastas(msg, info)) porId.set(msg.id, msg);
+      for await (const { msg, info } of this.storage.varrerCanal(ref, 0)) if (ehMsgPastas(msg, info)) porId.set(msg.id, msg);
     }
     const msgs = [...porId.values()].sort((a, b) => a.id - b.id);
     // Se o único teledrive.folders.json do canal é o que este Teldra publicou, o conteúdo é
     // o estado local: escusa de o descarregar outra vez.
-    if (msgs.length === 1 && this.estado.pastaPublicadaId && msgs[0].id === this.estado.pastaPublicadaId) {
+    if (msgs.length === 1 && this.estado.pastaPublicadaId && msgs[0].id === this.estado.pastaPublicadaId && !this._pastasPorLer().length) {
       return { estado: JSON.parse(JSON.stringify(this.estado.pastaEstado || { f: [] })), msgIds: [msgs[0].id] };
     }
-    let combinado = { f: [] };
-    for (const m of msgs) {
-      try {
-        const buf = await this.storage.downloadMessage(m);
-        const parsed = JSON.parse(buf.toString('utf8'));
-        if (parsed && typeof parsed === 'object') {
-          combinado = mesclarEstadoPastas(combinado, parsed);
-        }
-      } catch (e) {
-        this.log('Aviso ao ler teledrive.folders.json msg', m.id, ':', e.message);
-      }
+    const r = await this._lerMsgsPastas(msgs, ref);
+    if (r.falhas.length) {
+      // Nunca publicar (e apagar os antigos) sem ter lido a árvore dos outros aparelhos.
+      this.estado.pastasPorLer = [...new Set([...this._pastasPorLer(), ...r.falhas])];
+      this.guardar({ leitura: true });
+      throw Object.assign(new Error(ERRO_PASTAS_POR_LER), { code: 'EAGAIN' });
     }
-    return { estado: combinado, msgIds: msgs.map((m) => m.id) };
+    const resolvidos = new Set([...r.lidos, ...r.sumidos]);
+    this.estado.pastasPorLer = this._pastasPorLer().filter((id) => !resolvidos.has(id));
+    return { estado: r.estado, msgIds: r.lidos };
   }
 
   async varrer(total) {
@@ -628,6 +764,9 @@ class PonteTeleDrive {
     const antes = this.estado.ultimoMsgId;
     // A chave pode ter sido restaurada enquanto este disco estava fechado.
     if (!total && this.chaveiro.chaves().length && this.contarCifradosPendentes()) this.reprocessarCifrados();
+    // A árvore de pastas anterior só é trocada quando o folders.json do canal é lido com sucesso.
+    const pastasAntes = this.estado.pastaEstado;
+    const pastaIdsAntes = this.estado.pastaMsgIds || [];
     if (total) {
       this.estado.ficheiros = {};
       this.estado.lixoFicheiros = {};
@@ -649,25 +788,110 @@ class PonteTeleDrive {
       nota(tipo);
       if (tipo === 'pastas') pastaMsgs.push(msg);
     }
-    if (pastaMsgs.length) {
-      pastaMsgs.sort((a, b) => a.id - b.id);
-      for (const m of pastaMsgs) {
-        try {
-          const buf = await this.storage.downloadMessage(m);
-          const parsed = JSON.parse(buf.toString('utf8'));
-          if (parsed && typeof parsed === 'object') {
-            this.estado.pastaEstado = mesclarEstadoPastas(this.estado.pastaEstado, parsed);
-          }
-          if (!this.estado.pastaMsgIds.includes(m.id)) this.estado.pastaMsgIds.push(m.id);
-        } catch (e) {
-          this.log('Não li teledrive.folders.json:', e.message);
-        }
+    // Pastas que ficaram por ler numa leitura anterior: tenta outra vez (pelos números, 1 pedido).
+    const porLer = this._pastasPorLer().filter((id) => !pastaMsgs.some((m) => m.id === id));
+    let procurar = false;
+    if (porLer.length && typeof this.storage.mensagensPorIds === 'function') {
+      try {
+        const achadas = (await this.storage.mensagensPorIds(porLer, ref)).filter(({ msg, info }) => ehMsgPastas(msg, info));
+        for (const { msg } of achadas) pastaMsgs.push(msg);
+        // Sumiu (o telemóvel publicou outro e apagou este): procura o atual.
+        if (achadas.length < porLer.length) procurar = true;
+        this.estado.pastasPorLer = this._pastasPorLer().filter((id) => achadas.some((a) => a.msg.id === id));
+      } catch (e) {
+        this.log('Aviso ao voltar a pedir teledrive.folders.json:', descreverErro(e));
       }
+    }
+    // Árvore incompleta sem folders.json à vista (ex.: falhou numa leitura antiga): procura-o no canal.
+    if (!pastaMsgs.length && (procurar || (!total && this._faltamPastas()))) {
+      for (const m of await this._procurarMsgsPastas(ref)) if (!pastaMsgs.some((x) => x.id === m.id)) pastaMsgs.push(m);
+    }
+    if (pastaMsgs.length) {
+      const base = total ? { f: [] } : this.estado.pastaEstado;
+      const r = await this._lerMsgsPastas(pastaMsgs, ref, base);
+      const resolvidos = new Set([...r.lidos, ...r.sumidos]);
+      let porLerAgora = this._pastasPorLer().filter((id) => !resolvidos.has(id));
+      if (r.falhas.length) {
+        // Falhou: nunca ficar sem árvore. Junta o que leu à árvore anterior e tenta outra vez depois.
+        this.estado.pastaEstado = total ? mesclarEstadoPastas(pastasAntes, r.estado) : r.estado;
+        porLerAgora = [...new Set([...porLerAgora, ...r.falhas])];
+        if (total) for (const id of pastaIdsAntes) if (!this.estado.pastaMsgIds.includes(id)) this.estado.pastaMsgIds.push(id);
+      } else {
+        this.estado.pastaEstado = r.estado;
+      }
+      this.estado.pastasPorLer = porLerAgora;
+      for (const id of r.lidos) if (!this.estado.pastaMsgIds.includes(id)) this.estado.pastaMsgIds.push(id);
+    } else if (total && pastasAntes && Array.isArray(pastasAntes.f) && pastasAntes.f.length && this._faltamPastas()) {
+      // O canal tem ficheiros em pastas mas nenhum folders.json foi encontrado: mantém a árvore conhecida.
+      this.estado.pastaEstado = pastasAntes;
+      this.estado.pastaMsgIds = pastaIdsAntes.slice();
     }
     this.estado.ultimoMsgId = Math.max(this.estado.ultimoMsgId, maxId);
     if (total) { this.estado.varridoTotalEm = Date.now(); this.estado.cifradosGuardados = true; }
-    this.guardar();
+    this.guardar({ leitura: true });
     return { ok: true, total, lidas, maxId, contagem };
+  }
+
+  /**
+   * Mensagens que desapareceram do canal (apagadas noutro aparelho): tira do índice os ficheiros com
+   * alguma parte nelas, os avulsos e os folders.json conhecidos. Devolve quantos itens saíram.
+   */
+  esquecerMensagens(ids) {
+    const apagar = new Set((ids || []).map(Number).filter((x) => Number.isInteger(x)));
+    if (!apagar.size) return 0;
+    if (this._eventosNaReleitura) this._eventosNaReleitura.push({ tipo: 'apagadas', ids: [...apagar] });
+    let n = 0;
+    for (const mapa of [this.estado.ficheiros || {}, this.estado.lixoFicheiros || {}]) {
+      for (const [id, f] of Object.entries(mapa)) {
+        if (Object.values((f && f.partes) || {}).some((pt) => pt && apagar.has(Number(pt.msgId)))) { delete mapa[id]; n++; }
+      }
+    }
+    const av = this.estado.avulsos || [];
+    this.estado.avulsos = av.filter((a) => !apagar.has(Number(a.msgId)));
+    n += av.length - this.estado.avulsos.length;
+    for (const k of ['pastaMsgIds', 'pastasPorLer']) {
+      if (Array.isArray(this.estado[k])) this.estado[k] = this.estado[k].filter((x) => !apagar.has(x));
+    }
+    if (this.estado.cifradosPendentes) for (const id of apagar) delete this.estado.cifradosPendentes[id];
+    if (n) this.guardar({ leitura: true });
+    return n;
+  }
+
+  /** Como estão no índice os ficheiros/avulsos que usam a mensagem `id` (para saber se uma edição mudou algo). */
+  _retratoDaMensagem(id) {
+    const out = [];
+    for (const [nome, mapa] of [['F', this.estado.ficheiros || {}], ['L', this.estado.lixoFicheiros || {}]]) {
+      for (const [k, f] of Object.entries(mapa)) {
+        if (Object.values((f && f.partes) || {}).some((pt) => pt && Number(pt.msgId) === id)) out.push(nome + k + JSON.stringify(f));
+      }
+    }
+    for (const a of this.estado.avulsos || []) if (Number(a.msgId) === id) out.push('A' + JSON.stringify(a));
+    return out.join('|');
+  }
+
+  /**
+   * Aviso em tempo real do Telegram para o canal deste disco:
+   *   { tipo: 'apagadas', ids } | { tipo: 'editada', id, legenda, info } | { tipo: 'nova', id }.
+   * Devolve { mudou, novidades }: `novidades` pede uma leitura das mensagens novas (folders.json incluído).
+   */
+  aplicarEventoRemoto(ev) {
+    if (!ev || !this.estado.canal) return { mudou: false, novidades: false };
+    if (ev.tipo === 'apagadas') return { mudou: this.esquecerMensagens(ev.ids) > 0, novidades: false };
+    if (ev.tipo === 'nova') return { mudou: false, novidades: Number(ev.id) > (Number(this.estado.ultimoMsgId) || 0) };
+    if (ev.tipo === 'editada') {
+      const id = Number(ev.id);
+      // Só mensagens que este índice já leu; as outras chegam pela leitura das novidades.
+      if (!Number.isInteger(id) || id > (Number(this.estado.ultimoMsgId) || 0)) return { mudou: false, novidades: true };
+      if (this._eventosNaReleitura) this._eventosNaReleitura.push(ev);
+      const antes = this._retratoDaMensagem(id);
+      const tipo = this.processarMensagem({ id, legenda: ev.legenda || '', info: ev.info || null });
+      if (tipo === 'pastas') return { mudou: false, novidades: false };
+      // As edições feitas por este PC (mover, renomear) também chegam aqui: sem diferença, nada a fazer.
+      if (this._retratoDaMensagem(id) === antes) return { mudou: false, novidades: false };
+      this.guardar({ leitura: true });
+      return { mudou: true, novidades: false };
+    }
+    return { mudou: false, novidades: false };
   }
 
   /** Volta a ler os ficheiros cifrados que ficaram à espera da chave (depois de a restaurar). */
@@ -758,12 +982,19 @@ class PonteTeleDrive {
     sombra.guardar = () => {};
     // Em segundo plano não há pressa: páginas mais espaçadas, bem abaixo do ritmo que provoca FloodWait.
     sombra._lerDevagar = true;
-    const r = await PonteTeleDrive.prototype.varrer.call(sombra, true);
+    // Apagamentos e edições avisados pelo Telegram enquanto a cópia é lida: repõem-se depois da troca.
+    const eventos = this._eventosNaReleitura = [];
+    let r;
+    try {
+      r = await PonteTeleDrive.prototype.varrer.call(sombra, true);
+    } finally {
+      if (this._eventosNaReleitura === eventos) this._eventosNaReleitura = null;
+    }
     if (!r.ok) return r;
     return this._comLock(async () => {
       if ((this._geracao || 0) !== geracao) return { ok: false, motivo: 'o disco mudou durante a releitura' };
       const ultimoAntes = this.estado.ultimoMsgId;
-      for (const k of ['ficheiros', 'lixoFicheiros', 'avulsos', 'pastaEstado', 'pastaMsgIds', 'cifradosPendentes', 'varridoTotalEm', 'cifradosGuardados']) {
+      for (const k of ['ficheiros', 'lixoFicheiros', 'avulsos', 'pastaEstado', 'pastaMsgIds', 'pastasPorLer', 'cifradosPendentes', 'varridoTotalEm', 'cifradosGuardados']) {
         this.estado[k] = sombra.estado[k];
       }
       for (const k of ['copiaChaveMsgId', 'copiaTeldraMsgId']) {
@@ -772,7 +1003,8 @@ class PonteTeleDrive {
       }
       // Mensagens que chegaram depois de a cópia passar por elas: volta a lê-las por cima.
       this.estado.ultimoMsgId = Math.min(ultimoAntes, r.maxId || ultimoAntes);
-      this.guardar();
+      for (const ev of eventos) this.aplicarEventoRemoto(ev);
+      this.guardar({ leitura: true });
       const inc = await this.varrer(false);
       return { ...r, lidas: r.lidas + ((inc && inc.lidas) || 0) };
     });
@@ -950,7 +1182,7 @@ class PonteTeleDrive {
     if (!ref) throw new Error('Canal TeleDrive não ligado');
     const { estado: remoto, msgIds: antigos } = await this._lerEstadoPastasRemoto(ref);
     const mesclado = mesclarEstadoPastas(remoto, this.estado.pastaEstado);
-    const jsonBuf = Buffer.from(JSON.stringify(mesclado), 'utf8');
+    const jsonBuf = this._selarPastas(Buffer.from(JSON.stringify(mesclado), 'utf8'));
     const enviado = await this.storage.uploadBuffer(jsonBuf, ARQ_PASTAS, MARCA_PASTAS, ref);
     if (antigos.length) {
       try { await this.storage.deleteMessages(antigos, ref); } catch (e) {

@@ -44,7 +44,9 @@ function Api([string]$caminho, [string]$metodo = 'POST') {
 }
 
 # Icone desenhado aqui: quadrado azul arredondado com um T branco, como o da lateral.
-function Novo-Icone {
+# $Modo: '' normal; 'up' a enviar; 'down' a receber; 'both' as duas coisas. Com transferencias, um selo
+# escuro no canto de baixo com setas (ambar = envio, verde = rececao), como nos programas de torrent.
+function Novo-Icone([string]$Modo = '') {
   $bmp = New-Object System.Drawing.Bitmap 32, 32
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
@@ -62,6 +64,19 @@ function Novo-Icone {
   $fmt.Alignment = [System.Drawing.StringAlignment]::Center
   $fmt.LineAlignment = [System.Drawing.StringAlignment]::Center
   $g.DrawString('T', $fonte, [System.Drawing.Brushes]::White, (New-Object System.Drawing.RectangleF 0, 1, 32, 32), $fmt)
+  if ($Modo) {
+    $g.FillEllipse((New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(17, 24, 39))), 10, 10, 21, 21)
+    $g.DrawEllipse((New-Object System.Drawing.Pen ([System.Drawing.Color]::White), 1.5), 10, 10, 21, 21)
+    $ambar = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(251, 191, 36))
+    $verde = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(74, 222, 128))
+    function P([int]$x, [int]$y) { New-Object System.Drawing.Point $x, $y }
+    if ($Modo -eq 'up') { $g.FillPolygon($ambar, [System.Drawing.Point[]]@((P 21 13), (P 29 25), (P 13 25))) }
+    elseif ($Modo -eq 'down') { $g.FillPolygon($verde, [System.Drawing.Point[]]@((P 13 17), (P 29 17), (P 21 29))) }
+    else {
+      $g.FillPolygon($ambar, [System.Drawing.Point[]]@((P 21 12), (P 27 20), (P 15 20)))
+      $g.FillPolygon($verde, [System.Drawing.Point[]]@((P 15 22), (P 27 22), (P 21 30)))
+    }
+  }
   $g.Dispose()
   return [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
 }
@@ -70,6 +85,12 @@ $icone = New-Object System.Windows.Forms.NotifyIcon
 $ic = $null
 try { $ic = Novo-Icone } catch { [Console]::Error.WriteLine('Icone desenhado falhou: ' + $_.Exception.Message) }
 if (-not $ic) { $ic = [System.Drawing.SystemIcons]::Application }
+# Icones com o selo de transferencias, feitos uma so vez (trocar o icone nao cria handles novos).
+$script:Icones = @{ '' = $ic }
+foreach ($m in 'up', 'down', 'both') {
+  try { $script:Icones[$m] = Novo-Icone $m } catch { $script:Icones[$m] = $ic }
+}
+$script:ModoIcone = ''
 $icone.Icon = $ic
 $icone.Text = 'Teldra'
 $icone.Visible = $true
@@ -89,11 +110,58 @@ function Abrir-Painel {
   $script:UltimoAbrir = [DateTime]::UtcNow
 }
 
-# Idioma: o servidor passa TELDRA_IDIOMA (pt, en ou zh); sem ele segue o idioma do Windows.
+# Idioma: o servidor passa TELDRA_IDIOMA (pt, pt-BR, en, zh, es, it, id ou ru); sem ele segue o idioma do Windows.
 # O chines vai em \uXXXX (este ficheiro fica em ASCII, sem BOM) e e descodificado aqui.
 $idi = $env:TELDRA_IDIOMA
-if (-not $idi) { try { $c = (Get-UICulture).Name; $idi = if ($c -like 'pt*') { 'pt' } elseif ($c -like 'zh*') { 'zh' } else { 'en' } } catch { $idi = 'pt' } }
-function Txt([string]$pt, [string]$en, [string]$zh) { if ($idi -eq 'zh' -and $zh) { [regex]::Unescape($zh) } elseif ($idi -eq 'en' -or $idi -eq 'zh') { $en } else { $pt } }
+if (-not $idi) { try { $c = (Get-UICulture).Name; $idi = if ($c -like 'pt-BR') { 'pt-BR' } elseif ($c -like 'pt*') { 'pt' } elseif ($c.Length -ge 2 -and @('zh','es','it','id','ru') -contains $c.Substring(0,2).ToLower()) { $c.Substring(0,2).ToLower() } else { 'en' } } catch { $idi = 'pt' } }
+# Outras linguas (es, it, id, ru e pt-BR), pela frase inglesa; em \uXXXX, como o chines.
+$TX = @{
+  'Paused by Telegram' = @{ 'es' = 'Pausa pedida por Telegram'; 'it' = 'Pausa richiesta da Telegram'; 'id' = 'Dijeda atas permintaan Telegram'; 'ru' = '\u041f\u0430\u0443\u0437\u0430 \u043f\u043e \u0437\u0430\u043f\u0440\u043e\u0441\u0443 Telegram' }
+  'Open panel' = @{ 'es' = 'Abrir panel'; 'it' = 'Apri pannello'; 'id' = 'Buka panel'; 'ru' = '\u041e\u0442\u043a\u0440\u044b\u0442\u044c \u043f\u0430\u043d\u0435\u043b\u044c' }
+  'Close panel' = @{ 'es' = 'Cerrar panel'; 'it' = 'Chiudi pannello'; 'id' = 'Tutup panel'; 'ru' = '\u0417\u0430\u043a\u0440\u044b\u0442\u044c \u043f\u0430\u043d\u0435\u043b\u044c' }
+  'Restart Teldra' = @{ 'es' = 'Reiniciar Teldra'; 'it' = 'Riavvia Teldra'; 'id' = 'Mulai ulang Teldra'; 'ru' = '\u041f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u044c Teldra' }
+  'Quit Teldra' = @{ 'es' = 'Salir de Teldra'; 'it' = 'Esci da Teldra'; 'id' = 'Keluar dari Teldra'; 'ru' = '\u0412\u044b\u0439\u0442\u0438 \u0438\u0437 Teldra' }
+  'Unmounts the virtual disks, closes the panel and shuts down the server' = @{ 'es' = 'Desmonta los discos virtuales, cierra el panel y apaga el servidor'; 'it' = 'Smonta i dischi virtuali, chiude il pannello e spegne il server'; 'id' = 'Melepas disk virtual, menutup panel, dan mematikan server'; 'ru' = '\u041e\u0442\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u0432\u0438\u0440\u0442\u0443\u0430\u043b\u044c\u043d\u044b\u0435 \u0434\u0438\u0441\u043a\u0438, \u0437\u0430\u043a\u0440\u044b\u0432\u0430\u0435\u0442 \u043f\u0430\u043d\u0435\u043b\u044c \u0438 \u043e\u0441\u0442\u0430\u043d\u0430\u0432\u043b\u0438\u0432\u0430\u0435\u0442 \u0441\u0435\u0440\u0432\u0435\u0440' }
+  'Teldra (restarting...)' = @{ 'es' = 'Teldra (reiniciando...)'; 'it' = 'Teldra (riavvio...)'; 'id' = 'Teldra (memulai ulang...)'; 'ru' = 'Teldra (\u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a...)'; 'pt-BR' = 'Teldra (reiniciando...)' }
+  'Teldra (quitting...)' = @{ 'es' = 'Teldra (saliendo...)'; 'it' = 'Teldra (uscita...)'; 'id' = 'Teldra (keluar...)'; 'ru' = 'Teldra (\u0432\u044b\u0445\u043e\u0434...)'; 'pt-BR' = 'Teldra (saindo...)' }
+  'Teldra keeps running here. Right-click to quit or to open the panel again.' = @{ 'es' = 'Teldra sigue funcionando aqu\u00ed. Haz clic derecho para salir o volver a abrir el panel.'; 'it' = 'Teldra continua a funzionare qui. Fai clic destro per uscire o riaprire il pannello.'; 'id' = 'Teldra tetap berjalan di sini. Klik kanan untuk keluar atau membuka panel lagi.'; 'ru' = 'Teldra \u043f\u0440\u043e\u0434\u043e\u043b\u0436\u0430\u0435\u0442 \u0440\u0430\u0431\u043e\u0442\u0430\u0442\u044c \u0437\u0434\u0435\u0441\u044c. \u0429\u0451\u043b\u043a\u043d\u0438\u0442\u0435 \u043f\u0440\u0430\u0432\u043e\u0439 \u043a\u043d\u043e\u043f\u043a\u043e\u0439, \u0447\u0442\u043e\u0431\u044b \u0432\u044b\u0439\u0442\u0438 \u0438\u043b\u0438 \u0441\u043d\u043e\u0432\u0430 \u043e\u0442\u043a\u0440\u044b\u0442\u044c \u043f\u0430\u043d\u0435\u043b\u044c.'; 'pt-BR' = 'O Teldra continua funcionando aqui. Clique com o bot\u00e3o direito para sair ou abrir o painel de novo.' }
+}
+function Txt([string]$pt, [string]$en, [string]$zh) {
+  if ($idi -eq 'zh' -and $zh) { return [regex]::Unescape($zh) }
+  if ($TX.ContainsKey($en) -and $TX[$en].ContainsKey($idi)) { return [regex]::Unescape($TX[$en][$idi]) }
+  if ($idi -eq 'pt' -or $idi -eq 'pt-BR') { return $pt }
+  return $en
+}
+
+# Velocidade no icone (como num programa de torrent): o servidor manda-a em /_api/janela/estado.
+$setaCima = [string][char]0x2191; $setaBaixo = [string][char]0x2193; $ponto = [string][char]0x00B7
+function Fmt-Vel([double]$bps) {
+  if ($bps -lt 1024) { return ([string][int]$bps) + ' B/s' }
+  if ($bps -lt 1048576) { return ([string][int][Math]::Round($bps / 1024)) + ' KB/s' }
+  $v = ([Math]::Round($bps / 1048576, 1)).ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture)
+  if (@('pt','pt-BR','es','it','id','ru') -contains $idi) { $v = $v.Replace('.', ',') }
+  return $v + ' MB/s'
+}
+function Atualizar-Velocidade($v) {
+  $modo = ''
+  $texto = 'Teldra'
+  if ($v) {
+    $up = [bool]$v.ativoEnvio; $down = [bool]$v.ativoRececao
+    if ($up -and $down) { $modo = 'both' } elseif ($up) { $modo = 'up' } elseif ($down) { $modo = 'down' }
+    $partes = @()
+    if ($up -or ($v.pausaTelegram -and -not $down)) { $partes += ($setaCima + ' ' + (Fmt-Vel $v.envio)) }
+    if ($down) { $partes += ($setaBaixo + ' ' + (Fmt-Vel $v.rececao)) }
+    if ($partes.Count) { $texto = 'Teldra' + [Environment]::NewLine + ($partes -join ('  ' + $ponto + '  ')) }
+    if ($v.pausaTelegram) {
+      if (-not $modo) { $modo = 'up' }
+      $texto += [Environment]::NewLine + (Txt 'Pausa pedida pelo Telegram' 'Paused by Telegram' '\u6309 Telegram \u8981\u6c42\u6682\u505c')
+    }
+  }
+  # O Windows (NET 4) recusa dicas com mais de 63 caracteres.
+  if ($texto.Length -gt 63) { $texto = $texto.Substring(0, 63) }
+  if ($icone.Text -ne $texto) { $icone.Text = $texto }
+  if ($modo -ne $script:ModoIcone) { $script:ModoIcone = $modo; $icone.Icon = $script:Icones[$modo] }
+}
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $itAbrir = $menu.Items.Add((Txt 'Abrir painel' 'Open panel' '\u6253\u5f00\u9762\u677f'))
@@ -115,11 +183,12 @@ $menu.add_Opening({
 $icone.ContextMenuStrip = $menu
 $icone.add_MouseClick({ param($s, $ev) if ($ev.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Abrir-Painel } })
 
-# Vigia: sai quando o servidor termina; avisa uma vez quando a janela fecha e o Teldra fica aqui.
+# Vigia (cada segundo): sai quando o servidor termina; avisa uma vez quando a janela fecha e o Teldra fica
+# aqui; mostra a velocidade de envio e rececao na dica e o selo de transferencias no icone.
 $script:tinhaJanela = $false
 $script:avisado = $false
 $vigia = New-Object System.Windows.Forms.Timer
-$vigia.Interval = 2000
+$vigia.Interval = 1000
 $vigia.add_Tick({
   if (-not (Get-Process -Id $PidServidor -ErrorAction SilentlyContinue)) {
     $vigia.Stop(); $icone.Visible = $false; $icone.Dispose()
@@ -136,6 +205,8 @@ $vigia.add_Tick({
       $icone.ShowBalloonTip(4000, 'Teldra', (Txt ('O Teldra continua a funcionar aqui. Clique com o bot' + $a + 'o direito para sair ou voltar a abrir o painel.') 'Teldra keeps running here. Right-click to quit or to open the panel again.' 'Teldra \u4ecd\u5728\u8fd9\u91cc\u8fd0\u884c\u3002\u53f3\u952e\u5355\u51fb\u53ef\u9000\u51fa\u6216\u91cd\u65b0\u6253\u5f00\u9762\u677f\u3002'), [System.Windows.Forms.ToolTipIcon]::Info)
     }
     $script:tinhaJanela = $aberta
+    # A sair ou a reiniciar, a dica fica com esse aviso.
+    if (-not $e.aSair) { Atualizar-Velocidade $e.velocidade }
   }
 })
 $vigia.Start()

@@ -41,6 +41,7 @@
     var estado = t.ativa
       ? (t.fase === 'a criar pastas' ? '📁 A criar as pastas no disco (' + t.pastasFeitas + ' de ' + t.pastasTotal + ')…'
         : t.esperaFloodSeg ? '⏳ O Telegram pediu uma pausa (FloodWait). Retoma sozinho dentro de ' + tempoTxt(t.esperaFloodSeg) + '.'
+        : (t.conversao && t.conversao.aEsperar && !t.pausada && !t.aCancelar) ? '⏳ À espera da conversão do próximo vídeo (os outros ficheiros já subiram).'
         : t.aCancelar ? (t.cancelarJa ? '✖ A cancelar já: a descartar o envio em curso…' : '⏳ A cancelar… a terminar o ficheiro em curso. A sincronização para quando ele acabar de subir; o que já foi enviado fica.')
         : t.aPausar ? (t.aInterromper ? '⏸ A pausar já: a interromper o envio em curso…' : '⏳ A pausar… a terminar o ficheiro em curso. A pausa começa quando ele acabar de subir.')
         : (t.pausada && t.motivoPausa) ? '<span class="sync-aviso">⏸ <span>' + (t.motivoPausa.tipo === 'origem' ? 'Disco desligado' : 'Em pausa') + '</span>: <span>' + e(t.motivoPausa.texto) + '</span></span>'
@@ -53,6 +54,7 @@
       + '<div class="bar sync-bar"><div style="width:' + pct + '%"></div></div>'
       + '<div class="sync-sub">' + linha2 + (t.apagarTotal ? ' · Reciclagem: ' + t.apagados + ' de ' + t.apagarTotal : '') + '</div>'
       + (t.atual ? '<div class="sync-sub" title="' + e(t.atual.rel) + '">📤 ' + e(t.atual.rel) + ' (' + fmtBytes(t.atual.feitos) + ' de ' + fmtBytes(t.atual.bytes) + ')</div>' : '')
+      + linhasConversaoTarefa(t)
       + '<div class="sync-sub">' + estado + '</div>';
     if (t.apagamentosAdiados) h += '<div class="sync-sub sync-aviso">⚠️ ' + t.apagamentosAdiados + ' item(ns) a apagar ficaram por fazer: são mais de 10% do disco. Carrega em Comparar e confirma, se for isso que queres.</div>';
     if (t.totalErros) {
@@ -76,6 +78,45 @@
           + '<button class="btn sm" onclick="syncPausar(' + (!t.pausada) + ')">' + (t.pausada ? '▶ Retomar' : '⏸ Pausar') + '</button>'
           + '<button class="btn sm danger" onclick="syncCancelar()">✕ Cancelar</button>')
       + '</div>';
+    return h + '</div>';
+  }
+
+  /** Progresso da conversão para MP4 dentro do cartão da sincronização. */
+  function linhasConversaoTarefa(t) {
+    var c = t.conversao;
+    if (!c) return '';
+    var h = '';
+    if (c.atual) h += '<div class="sync-sub" title="' + e(c.atual.formato || '') + '">🎞 <span>' + (c.atual.acao === 'remux' ? 'A mudar o contentor para MP4' : 'A converter para MP4') + '</span>: <span translate="no">' + e(c.atual.rel) + '</span> (' + (c.atual.pct || 0) + '%)</div>';
+    h += '<div class="sync-sub"><span>' + ('Vídeos: ' + c.feitos + ' de ' + c.total + ' verificados · ' + c.convertidos + ' em MP4') + '</span>'
+      + (c.falhados ? ' · <span class="sync-erro-txt">' + (c.falhados + ' foram como estavam') + '</span>' : '') + '</div>';
+    if (c.avisos && c.avisos.length) h += '<div class="sync-sub sync-aviso">' + c.avisos.map(function (x) { return '<div>⚠️ ' + e(x) + '</div>'; }).join('') + '</div>';
+    return h;
+  }
+
+  /** Opções «Converter vídeos para MP4» no ecrã da comparação (ficam guardadas na sincronização). */
+  function blocoConversao(pl, par) {
+    var c = par.conversao || { ativo: false, guardarAoLado: true, original: 'manter' };
+    var a = pl.conversao;
+    var h = '<div class="sync-conv">'
+      + '<label class="sync-opcao"><input type="checkbox" id="syncConvAtivo" ' + (c.ativo ? 'checked' : '') + ' onchange="syncMudarConversao(true)"> <span><b>🎞 Converter os vídeos para o formato nativo do Teldra</b> <span translate="no">(MP4 · H.264 8 bits + AAC)</span> <span>antes de enviar: abrem no painel e no Chromecast sem conversão.</span></span></label>';
+    if (c.ativo) {
+      h += '<div class="sync-conv-opcoes">'
+        + '<label class="sync-opcao"><input type="checkbox" id="syncConvAoLado" ' + (c.guardarAoLado !== false ? 'checked' : '') + ' onchange="syncMudarConversao(false)"> <span><b>Guardar o MP4 na pasta do original</b> <span>(recomendado). Sem isto, o MP4 vai só para o Telegram e o original fica no PC como está.</span></span></label>'
+        + '<div class="sync-sub">O ficheiro original:</div>'
+        + '<label class="sync-opcao"><input type="radio" name="syncConvOriginal" value="manter" ' + (c.original !== 'reciclar' ? 'checked' : '') + ' onchange="syncMudarConversao(false)"> <span>Fica na pasta (as próximas sincronizações ignoram-no e enviam só o MP4).</span></label>'
+        + '<label class="sync-opcao"><input type="radio" name="syncConvOriginal" value="reciclar" ' + (c.original === 'reciclar' ? 'checked' : '') + (c.guardarAoLado === false ? ' disabled' : '') + ' onchange="syncMudarConversao(false)"> <span>Vai para a Reciclagem do PC, só depois de o MP4 estar enviado.</span></label>';
+      if (a && a.disponivel === false) h += '<div class="sync-sub sync-aviso">⚠️ O ffmpeg não está instalado neste PC: os vídeos vão como estão.</div>';
+      else if (a && !a.videos) h += '<div class="sync-sub">Não há vídeos para enviar nesta sincronização.</div>';
+      else if (a && !(a.converter + a.remux)) h += '<div class="sync-sub">✅ Os vídeos a enviar já estão em MP4 compatível: nada a converter.</div>';
+      else if (a) {
+        h += '<div class="sync-sub sync-conv-resumo"><b>' + ('🎞 A converter: ' + (a.converter + a.remux) + ' vídeo(s) · ~' + fmtBytes(a.bytesMp4) + ' · ~' + tempoTxt(a.segundos)) + '</b></div>';
+        if (a.remux) h += '<div class="sync-sub">' + (a.remux + ' só mudam de contentor (a imagem já é H.264): segundos cada, sem perda de qualidade.') + '</div>';
+        if (a.estimado) h += '<div class="sync-sub">' + ('Estimativa pela amostra de ' + a.analisados + ' de ' + a.videos + ' vídeos.') + '</div>';
+      }
+      if (pl.jaConvertidos) h += '<div class="sync-sub">' + (pl.jaConvertidos + ' vídeo(s) já convertidos antes: o original fica de fora.') + '</div>';
+      h += '<div class="sync-sub">💡 A conversão é feita numa pasta oculta «.teldra-conversao» na raiz do disco de cada vídeo (o MP4 chega à pasta do original sem cópia) e esvazia-se no fim. O envio começa pelos outros ficheiros enquanto o primeiro vídeo converte.</div>'
+        + '</div>';
+    }
     return h + '</div>';
   }
 
@@ -160,8 +201,9 @@
         ? '<div class="sync-sub">Os teus ficheiros parecem estar noutra pasta. O Windows mostra «' + e(par.local.split(/[\\/]/).pop()) + '», mas a pasta verdadeira é:</div>'
           + pl.sugestoes.map(function (x, i) { return '<div class="sync-sugestao"><span title="' + e(x.origem) + '">📁 ' + e(x.caminho) + ' <i>(' + e(x.origem) + ')</i></span><button class="btn sm primary" onclick="syncUsarSugestao(' + i + ')">Usar esta</button></div>'; }).join('')
         : '');
+    h += blocoConversao(pl, par);
     if (pl.lidoNoPc && pl.lidoNoPc.ignorados && pl.lidoNoPc.ignorados.length) h += lista('🚫 Ignorados no PC', pl.lidoNoPc.ignorados, function (x) { return '<div>' + e(x.rel) + ' <i>(' + (x.regra === 'atalho' ? 'atalho para outra pasta' : 'regra «' + e(x.regra) + '»') + ')</i></div>'; }, pl.lidoNoPc.excluidos + pl.lidoNoPc.atalhos);
-    h += lista('📤 Enviar', pl.enviar, function (x) { return '<div><span class="sync-tag ' + x.motivo + '">' + (x.motivo === 'novo' ? 'novo' : 'alterado') + '</span>' + e(x.rel) + ' <i>' + fmtBytes(x.bytes) + '</i></div>'; }, r.novos + r.alterados);
+    h += lista('📤 Enviar', pl.enviar, function (x) { return '<div><span class="sync-tag ' + x.motivo + '">' + (x.motivo === 'novo' ? 'novo' : 'alterado') + '</span>' + (x.conv ? '<span class="sync-tag conv" title="' + (x.conv === 'remux' ? 'Só muda de contentor' : 'Conversão completa') + '">MP4</span>' : '') + e(x.rel) + ' <i>' + fmtBytes(x.bytes) + '</i></div>'; }, r.novos + r.alterados);
     h += lista('📁 Pastas novas', pl.pastas, function (x) { return '<div>' + e(x) + '</div>'; }, r.pastasNovas);
     h += lista('♻️ Para a Reciclagem', pl.apagar, function (x) { return '<div>' + (x.tipo === 'dir' ? '📁 ' : '') + e(x.rel) + (x.tipo === 'file' ? ' <i>' + fmtBytes(x.bytes) + '</i>' : '') + '</div>'; }, r.apagarItens);
     if (pl.avisos.length) h += lista('⚠️ Avisos', pl.avisos, function (x) { return '<div>' + e(x.rel) + ': ' + e(x.aviso) + '</div>'; }, pl.avisos.length);
@@ -181,6 +223,7 @@
     var pct = Math.floor(t.percentagem || 0);
     var det = t.fase === 'a criar pastas' ? 'A criar pastas (' + t.pastasFeitas + ' de ' + t.pastasTotal + ')'
       : t.esperaFloodSeg ? 'Pausa do Telegram (FloodWait): retoma em ' + tempoTxt(t.esperaFloodSeg)
+      : (t.conversao && t.conversao.aEsperar && t.conversao.atual && !t.pausada) ? 'A converter um vídeo para MP4 (' + (t.conversao.atual.pct || 0) + '%)'
       : t.aCancelar ? 'A cancelar… a terminar o ficheiro em curso'
       : t.aPausar ? 'A pausar… a terminar o ficheiro em curso'
       : t.pausada ? 'Em pausa'
@@ -308,6 +351,19 @@
   };
   window.syncPausar = async function (pausada) {
     try { var d = await pedir(BASE + '/pausar', { pausada: pausada }); S.tarefa = d.tarefa; var b = document.getElementById('syncTarefaBox'); if (b) b.innerHTML = cartaoTarefa(S.tarefa); b._html = null; atualizarPill(); } catch (x) { toast(x.message); }
+  };
+  window.syncMudarConversao = async function (recomparar) {
+    var pl = S.plano; if (!pl) return;
+    var par = S.pares.find(function (x) { return x.id === pl.parId; }); if (!par) return;
+    var at = document.getElementById('syncConvAtivo'), ao = document.getElementById('syncConvAoLado');
+    var orig = document.querySelector('input[name="syncConvOriginal"]:checked');
+    var antes = par.conversao || {};
+    var conv = { ativo: !!(at && at.checked), guardarAoLado: ao ? ao.checked : antes.guardarAoLado !== false, original: orig ? orig.value : (antes.original || 'manter') };
+    try {
+      var d = await pedir(BASE + '/conversao', { id: pl.parId, conversao: conv });
+      Object.assign(par, d.par);
+      if (recomparar && conv.ativo) syncComparar(pl.parId); else desenhar();
+    } catch (x) { toast(x.message, 6000); }
   };
   window.syncErrosToggle = function (aberto) { S.errosAbertos = !!aberto; };
   window.syncInterromper = async function () {

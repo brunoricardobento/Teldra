@@ -15,6 +15,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { norm, parentOf, baseOf } = require('./index-store');
 const { mimePorNome, sanitizarNome } = require('./teledrive');
+const velocimetro = require('./velocimetro');
 
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const API_BASE = 'https://www.googleapis.com/drive/v3';
@@ -709,10 +710,12 @@ class PonteGoogleDrive {
         while (true) {
           const { done, value } = await reader.read();
           if (done) { acabou = true; break; }
+          velocimetro.recebido(value.length); // bandeja: velocidade de receção
           yield Buffer.from(value);
         }
       } else {
         const ab = await resp.arrayBuffer();
+        velocimetro.recebido(ab.byteLength);
         acabou = true;
         yield Buffer.from(ab);
       }
@@ -871,6 +874,7 @@ class PonteGoogleDrive {
             },
             body: buf,
           }, { maxRetries: 5, auth: false });
+          if (putResp.status === 308 || putResp.ok) velocimetro.enviado(len); // bandeja: velocidade de envio
           if (putResp.status === 308) {
             offset += len;
             if (onProgress) onProgress(offset, tamanho);

@@ -356,6 +356,14 @@ async function confirmEmptyTrash() {
   catch (e) { toast('Erro: ' + e.message); }
 }
 
+/** Botão «Sincronizar agora»: novidades já; apagados e mudanças de outros aparelhos em segundo plano. */
+async function sincronizarAgora() {
+  const b = document.getElementById('btnSincronizarAgora');
+  if (b && b.disabled) return;
+  await syncNow();
+  if (state.status && state.status.telegramLoggedIn) toast('A verificar em segundo plano o que foi apagado ou mudado noutro aparelho. A lista atualiza-se sozinha.', 6000);
+}
+
 async function syncNow() {
   const eff = effectiveSources();
   return emCurso('A sincronizar…', async function () {

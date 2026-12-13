@@ -1,26 +1,21 @@
-/* Idioma do painel (português / inglês / chinês simplificado).
- * O código e o HTML ficam em português. Em inglês, esta camada troca os textos
- * visíveis pelos de src/ui/idiomas/en.json ou zh.json (I18N_EN / I18N_ZH, postos aqui pelo ui.js):
- * nós de texto, title/placeholder/aria-label/alt, botões e as caixas
+/* Idioma do painel: português (PT e Brasil), inglês, chinês simplificado, espanhol, italiano,
+ * indonésio e russo — as mesmas 8 línguas da app Android.
+ * O código e o HTML ficam em português. Esta camada troca os textos visíveis pelos de
+ * src/ui/idiomas/<língua>.json: nós de texto, title/placeholder/aria-label/alt, botões e as caixas
  * alert/confirm/prompt. Um MutationObserver apanha o que o painel desenha depois.
+ * IDIOMA_PREF, IDIOMA e LOCALE vêm de src/ui/idioma-arranque.js (corre antes, numa <script> própria),
+ * que também carrega o dicionário da língua escolhida (I18N_EXTRA, rota /_idioma/<língua>.js).
+ * O inglês (I18N_EN) vem sempre na página: nas línguas que não sejam PT, o que ainda não tiver
+ * tradução aparece em inglês (nunca em português). Em pt-BR, o dicionário só tem o que muda de PT-PT.
  * Chaves com {} são moldes (ex.: "A unidade {} já está em uso."); na tradução, {} segue a ordem
  * e {1}, {2}… escolhem o valor (para trocar a ordem ou repetir/omitir um).
- * O que tiver translate="no" (nomes de ficheiros e pastas) nunca é traduzido.
- * Preferência: localStorage tdd_idioma = auto | pt | en | zh (auto segue o navegador).
- * Em chinês, o que ainda não tiver tradução em zh.json aparece em inglês (nunca em português). */
-const IDIOMA_PREF = (function () { try { return localStorage.getItem('tdd_idioma') || 'auto'; } catch { return 'auto'; } })();
-const IDIOMA = (function () {
-  if (IDIOMA_PREF === 'pt' || IDIOMA_PREF === 'en' || IDIOMA_PREF === 'zh') return IDIOMA_PREF;
-  const l = (navigator.languages && navigator.languages[0]) || navigator.language || 'pt';
-  return /^pt\b/i.test(l) ? 'pt' : /^zh\b/i.test(l) ? 'zh' : 'en';
-})();
-const LOCALE = IDIOMA === 'en' ? 'en-GB' : IDIOMA === 'zh' ? 'zh-CN' : 'pt-PT';
-document.documentElement.lang = IDIOMA === 'zh' ? 'zh-CN' : IDIOMA;
+ * O que tiver translate="no" (nomes de ficheiros e pastas) nunca é traduzido. */
 
 const I18N = (function () {
   const EN = typeof I18N_EN === 'object' && I18N_EN ? I18N_EN : null;
-  const ZH = typeof I18N_ZH === 'object' && I18N_ZH ? I18N_ZH : null;
-  const ativo = IDIOMA === 'en' ? EN : IDIOMA === 'zh' && (EN || ZH) ? Object.assign({}, EN, ZH) : null;
+  const EXTRA = typeof I18N_EXTRA === 'object' && I18N_EXTRA ? I18N_EXTRA : null;
+  const ativo = IDIOMA === 'pt' ? null : IDIOMA === 'en' ? EN : IDIOMA === 'pt-BR' ? EXTRA
+    : (EN || EXTRA) ? Object.assign({}, EN, EXTRA) : null;
   const exatos = new Map();
   const moldes = [];
   const soltos = [];
