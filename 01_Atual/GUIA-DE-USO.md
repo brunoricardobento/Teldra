@@ -62,7 +62,7 @@ In **Settings → 🔒 Encryption** Teldra uses the same encryption as TeleDrive
 - In Telegram, encrypted files only show up as `….part`, with no name or thumbnail. The previews Teldra keeps on the PC are encrypted too.
 - The key is stored in `dados/cifra.json`, on this PC. Without the phrase and without this key, the encrypted files are lost.
 - **Change phrase** (per drive): the key stays the same and the files do not change. Teldra stores a new copy of the key in the channel with the new phrase and deletes the old ones that the current phrase opens. Nothing needs to be done on the phone.
-- **Change key**: creates a new key (protected by the same phrase) and, in the background, re-uploads every encrypted file of every drive with it. Afterwards you need to do **Restore key** in TeleDrive on the phone.
+- **Change key**: creates a new key (protected by the same phrase) and, in the background, re-uploads every encrypted file of every drive with it. Afterwards you need to do **Restore key** again on the phone (Teldra or TeleDrive).
 - **Remove encryption** (per drive): re-uploads that drive's encrypted files without encryption and turns encrypted uploads off.
 - Change key and Remove encryption first show how many files and how many GB will be downloaded and uploaded, and ask you to type APAGAR. They run in the background with a progress bar, Pause, Resume and Cancel, and carry on after Teldra restarts. Each original is only deleted after the new copy is confirmed in Telegram. The old key stays stored on this PC.
 

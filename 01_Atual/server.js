@@ -2129,7 +2129,7 @@ async function iniciarServidor(cfg, opts) {
       if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
       const d = acharDisco(body.id);
       if (chaveiro.temChavePropria(d.id)) throw erroCanal('Este disco já tem Chave Teldra.', 'ECONFLICT');
-      if (!body.percebo) throw erroCanal('Confirma que percebes que o TeleDrive deixa de abrir os ficheiros cifrados novos deste disco.', 'EINVAL');
+      if (!body.percebo) throw erroCanal('Confirma que percebes que a app TeleDrive original deixa de abrir os ficheiros cifrados novos deste disco.', 'EINVAL');
       const frase = String(body.frase || '');
       if (Array.from(frase).length < 8) throw erroCanal('A frase tem de ter pelo menos 8 caracteres.', 'EINVAL');
       if (body.frase2 !== undefined && String(body.frase2) !== frase) throw erroCanal('As duas frases não são iguais.', 'EINVAL');
@@ -2137,7 +2137,7 @@ async function iniciarServidor(cfg, opts) {
       await guardarCopiaTeldra(d, chave, frase, String(body.dica || ''));
       chaveiro.definirPropria(d.id, chave);
       chaveiro.definirCifrarEnvios(d.id, true);
-      log(`[Cifra] Disco "${d.title}" separado: Chave Teldra própria (${cifra.idChave(chave)}). Os envios novos deixam de abrir no TeleDrive.`);
+      log(`[Cifra] Disco "${d.title}" separado: Chave Teldra própria (${cifra.idChave(chave)}). Os envios novos deixam de abrir na app TeleDrive original.`);
       return { ok: true, ...(await ctrlCifra.cifraEstado()) };
     },
     /**

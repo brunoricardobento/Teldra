@@ -103,7 +103,7 @@
     h += '<div class="set-card"><b>' + (s.temChave ? '🔑 Chave TeleDrive' + (s.chaveDesde ? ' de ' + dataCurta(s.chaveDesde) : '') : '⚪ Chave TeleDrive: ainda não há') + '</b>'
       + linhaComInfo(s.temChave ? (partilham.length ? 'Vale para ' + (partilham.length > 1 ? 'estes discos' : 'este disco') + ' e para o telemóvel.' : 'Nenhum disco a usa.')
           : 'Liga "Cifrar envios" num disco para criar uma, ou usa "Restaurar chave" se já tens uma no TeleDrive.',
-        'É a chave do TeleDrive: o telemóvel só guarda uma, por isso todos os discos compatíveis usam esta. Fica neste PC (pasta dados) e a cópia dela vai para o canal, '
+        'É a chave do TeleDrive: a app TeleDrive original só guarda uma, por isso os discos que devem abrir nela usam esta. Fica neste PC (pasta dados) e a cópia dela vai para o canal, '
         + 'protegida pela tua frase de recuperação. Com a frase, qualquer telemóvel ou PC com o TeleDrive ou o Teldra restaura a chave. '
         + 'Os ficheiros cifrados aparecem no Telegram só como "….part", sem nome nem miniatura. <span class="cifra-aviso">Sem a frase e sem esta chave, os ficheiros cifrados ficam perdidos de vez.</span>')
       + '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">'
@@ -117,7 +117,7 @@
     partilham.forEach(function (d) {
       h += '<div style="margin-top:6px">' + linhaDisco(d, s)
         + '<div style="display:flex;gap:6px;flex-wrap:wrap">'
-        + '<button class="btn sm" data-cifra="separar" data-id="' + esc(d.id) + '" title="Dá a este disco uma chave própria. Os envios novos deixam de abrir no TeleDrive">Separar chave do ' + esc(d.nome || d.title) + '…</button>'
+        + '<button class="btn sm" data-cifra="separar" data-id="' + esc(d.id) + '" title="Dá a este disco uma chave própria. Os envios novos deixam de abrir na app TeleDrive original">Separar chave do ' + esc(d.nome || d.title) + '…</button>'
         + (d.copiaTeldra ? '<button class="btn sm" data-cifra="d-restaurar" data-id="' + esc(d.id) + '" title="Este canal tem uma cópia de uma Chave Teldra">Restaurar Chave Teldra</button>' : '')
         + '</div><div id="cifraForm-' + esc(d.id) + '"></div></div>';
     });
@@ -126,9 +126,9 @@
     discos.filter(function (d) { return teldra.indexOf(d.id) >= 0; }).forEach(function (d) {
       var nome = d.nome || d.title;
       h += '<div class="set-card" style="background:rgba(245,158,11,.05)"><b>🔐 Chave Teldra' + (d.chaveDesde ? ' de ' + dataCurta(d.chaveDesde) : '') + '</b>'
-        + linhaComInfo('Só do ' + esc(nome) + '. O telemóvel não abre os ficheiros desta chave.',
+        + linhaComInfo('Só do ' + esc(nome) + '. Não abre na app TeleDrive original (Mahmud0808).',
           'Chave própria deste disco, protegida pela frase que escolheste ao separar. A cópia está no canal como mensagem de texto (#teldra-keybackup), que o TeleDrive não mostra. '
-          + 'Os botões abaixo só mexem neste disco. Com «Voltar à Chave TeleDrive» o disco volta a ser compatível.')
+          + 'Os botões abaixo só mexem neste disco. Com «Voltar à Chave TeleDrive» os ficheiros voltam a abrir também na app TeleDrive original.')
         + linhaDisco(d, s) + botoesChaveDisco(d, s) + '<div id="cifraForm-' + esc(d.id) + '"></div></div>';
     });
     pane.innerHTML = h;
@@ -158,11 +158,10 @@
       + b('d-restaurar', 'Restaurar', 'Restaurar a Chave Teldra deste disco a partir da cópia no canal')
       + b('d-mudar-frase', 'Mudar frase', 'A mesma Chave Teldra, protegida por outra frase')
       + b('d-trocar', 'Trocar chave do ' + nome, 'Chave Teldra nova, com frase nova, e os ficheiros dela cifrados de novo')
-      + (d.porChave && d.porChave.teledrive ? b('d-passar', 'Passar tudo para a Chave Teldra (' + d.porChave.teledrive + ')', 'Os ficheiros que ainda estão na Chave TeleDrive passam para a Chave Teldra (deixam de abrir no telemóvel)') : '')
-      + b('voltar', 'Voltar à Chave TeleDrive…', 'O disco volta a ser compatível com o TeleDrive')
+      + (d.porChave && d.porChave.teledrive ? b('d-passar', 'Passar tudo para a Chave Teldra (' + d.porChave.teledrive + ')', 'Os ficheiros que ainda estão na Chave TeleDrive passam para a Chave Teldra (deixam de abrir na app TeleDrive original)') : '')
+      + b('voltar', 'Voltar à Chave TeleDrive…', 'Os ficheiros voltam a abrir também na app TeleDrive original')
       + b('d-apagar', 'Apagar deste PC', 'Esquece a Chave Teldra neste PC (a cópia no canal fica)', true)
       + '</div>';
-    if (d.compativel) h += '<div class="cifra-aviso" style="margin-top:4px">Este disco tem nome TeleDrive: o telemóvel mostra-o, mas não abre os ficheiros da Chave Teldra.</div>';
     return h;
   }
 
@@ -204,18 +203,18 @@
     if (tipo === 'separar') return formSimples(box, {
       titulo: 'Separar a chave do disco «' + nome + '»', perigo: true,
       textos: [
-        { aviso: true, html: 'Este disco deixa de ser compatível com o TeleDrive nos ficheiros cifrados novos: o telemóvel continua a ver o disco, mas não os abre.' },
+        { aviso: true, html: 'Os ficheiros cifrados novos deste disco deixam de abrir na app TeleDrive original (Mahmud0808). No Teldra, no PC e no telemóvel, abrem com a frase desta chave.' },
         { html: 'O Teldra cria uma <b>Chave Teldra</b> só para este disco, protegida pela frase que escolheres aqui, e guarda a cópia no canal como <b>mensagem de texto</b> (#teldra-keybackup): o TeleDrive não a mostra, por isso não a confunde com a dele nem a apaga por engano. '
-          + 'Os ficheiros que já lá estão ficam como estão, na Chave TeleDrive, e continuam a abrir no telemóvel. Podes voltar atrás quando quiseres com «Voltar à Chave TeleDrive».' }],
+          + 'Os ficheiros que já lá estão ficam como estão, na Chave TeleDrive. Podes voltar atrás quando quiseres com «Voltar à Chave TeleDrive».' }],
       campos: [{ id: 'f1', ph: 'Frase da Chave Teldra deste disco (mínimo 8 caracteres)' }, { id: 'f2', ph: 'Repete a frase' }, { id: 'dica', tipo: 'text', ph: 'Dica (opcional, fica visível no canal)', max: MAXD() }],
-      percebo: 'Percebo que o TeleDrive deixa de abrir os ficheiros cifrados novos deste disco.',
+      percebo: 'Percebo que a app TeleDrive original deixa de abrir os ficheiros cifrados novos deste disco.',
       botao: 'Separar chave',
       validar: function (v) { return frase8(v.f1, v.f2) || (v.percebo ? '' : 'Marca a caixa para confirmar.'); },
       url: '/_api/cifra/separar', corpo: function (v) { return { id: id, frase: v.f1, frase2: v.f2, dica: v.dica, percebo: v.percebo }; },
       msg: function () { return 'Disco «' + nome + '» separado: os envios novos usam a Chave Teldra.'; } });
     if (tipo === 'voltar') return formSimples(box, {
       titulo: 'Voltar à Chave TeleDrive no disco «' + nome + '»',
-      textos: [{ html: 'Os ficheiros da Chave Teldra deste disco são cifrados de novo com a Chave TeleDrive, em segundo plano, e o disco volta a abrir no telemóvel. '
+      textos: [{ html: 'Os ficheiros da Chave Teldra deste disco são cifrados de novo com a Chave TeleDrive, em segundo plano, e voltam a abrir também na app TeleDrive original. '
         + 'Cada original só sai depois de a cópia nova estar no canal. No fim, as cópias da Chave Teldra são apagadas do canal.' }],
       botao: 'Voltar à Chave TeleDrive', aEspera: 'A preparar…',
       url: '/_api/cifra/voltar', corpo: function () { return { id: id }; },
@@ -245,7 +244,7 @@
       msg: function (r) { return r.ficheiros ? 'Chave Teldra nova. A cifrar ' + r.ficheiros + ' ficheiro(s) em segundo plano.' : 'Chave Teldra nova criada.'; } });
     if (tipo === 'd-passar') return formSimples(box, {
       titulo: 'Passar tudo para a Chave Teldra em «' + nome + '»',
-      textos: [{ aviso: true, html: 'Os ficheiros deste disco que ainda estão na Chave TeleDrive passam para a Chave Teldra e deixam de abrir no telemóvel.' },
+      textos: [{ aviso: true, html: 'Os ficheiros deste disco que ainda estão na Chave TeleDrive passam para a Chave Teldra e deixam de abrir na app TeleDrive original.' },
         { html: 'Corre em segundo plano; cada original só sai depois de a cópia nova estar no canal.' }],
       botao: 'Passar para a Chave Teldra',
       url: '/_api/cifra/atualizar', corpo: function () { return { disco: id }; },
@@ -354,7 +353,7 @@
     if (tipo === 'trocar') {
       h += '<div class="cifra-sub">A chave nova fica protegida por uma <b>frase nova</b> e é guardada já no canal. A chave antiga fica guardada neste PC, por isso tudo continua a abrir durante a troca. Os discos com Chave Teldra não mudam. '
         + 'No fim, as cópias antigas da chave (protegidas pela frase antiga) são apagadas do canal e a chave antiga é apagada deste PC: fica como se a chave tivesse sido criada de raiz, e quem souber a frase antiga deixa de abrir os ficheiros. '
-        + '<b>No telemóvel (TeleDrive) tens de fazer "Restaurar chave" outra vez, com a frase nova</b>, para abrir os ficheiros.</div>'
+        + '<b>No telemóvel (Teldra ou TeleDrive) tens de fazer "Restaurar chave" outra vez, com a frase nova</b>, para abrir os ficheiros.</div>'
         + '<input type="password" id="ttFrase" placeholder="Frase de recuperação atual" autocomplete="current-password">'
         + '<input type="password" id="ttNova" placeholder="Frase nova (mínimo 8 caracteres)" autocomplete="new-password">'
         + '<input type="password" id="ttNova2" placeholder="Repete a frase nova" autocomplete="new-password">'

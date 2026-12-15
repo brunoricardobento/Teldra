@@ -437,13 +437,13 @@ function seloChaveAntigaHtml(it, curto) {
   if (curto && t) {
     const d = it.chaveData ? dataChaveCurta(it.chaveData) : '';
     const dica = (x) => esc(i18n(d ? x + ' (' + d + ')' : x));
-    if (t === 'teledrive') return '<span class="badge chave-td" title="' + dica('Cifrado com a Chave TeleDrive: abre no Teldra e no telemóvel') + '">🔑 TeleDrive</span>';
-    if (t === 'teldra') return '<span class="badge propria" title="' + dica('Cifrado com a Chave Teldra deste disco: só abre no Teldra') + '">🔐 Teldra</span>';
+    if (t === 'teledrive') return '<span class="badge chave-td" title="' + dica('Cifrado com a Chave TeleDrive: abre no Teldra e na app TeleDrive original') + '">🔑 TeleDrive</span>';
+    if (t === 'teldra') return '<span class="badge propria" title="' + dica('Cifrado com a Chave Teldra deste disco: abre no Teldra, não na app TeleDrive original') + '">🔐 Teldra</span>';
     if (t === 'retirada') return '<span class="badge antiga" title="' + dica('Cifrado com uma chave retirada: só abre neste PC. Clique direito → Atualizar cifra') + '">⚠ Chave retirada</span>';
   }
   const dt = it && it.chaveData ? ' de ' + dataChaveCurta(it.chaveData) : '';
-  if (t === 'teledrive') return '<span class="badge chave-td" title="Cifrado com a Chave TeleDrive: abre no Teldra e no telemóvel">🔑 Chave TeleDrive' + dt + '</span>';
-  if (t === 'teldra') return '<span class="badge propria" title="Cifrado com a Chave Teldra deste disco: só abre no Teldra">🔐 Chave Teldra' + dt + '</span>';
+  if (t === 'teledrive') return '<span class="badge chave-td" title="Cifrado com a Chave TeleDrive: abre no Teldra e na app TeleDrive original">🔑 Chave TeleDrive' + dt + '</span>';
+  if (t === 'teldra') return '<span class="badge propria" title="Cifrado com a Chave Teldra deste disco: abre no Teldra, não na app TeleDrive original">🔐 Chave Teldra' + dt + '</span>';
   if (t === 'retirada') return '<span class="badge antiga" title="Cifrado com uma chave retirada: só abre neste PC. Clique direito → Atualizar cifra">⚠ Chave retirada' + dt + '</span>';
   return '';
 }
