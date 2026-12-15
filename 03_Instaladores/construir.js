@@ -6,6 +6,7 @@
  * Para correr sem perguntas:
  *   --windows | --linux | --os-dois     sistema (por omissão, o sistema onde corre)
  *   --com-deps | --sem-deps             com ou sem o ffmpeg (por omissão, com)
+ *   --total                             com o ffmpeg e, no Windows, também o instalador leve (os 4 da release)
  *   --forcar                            refaz os .deb de dependências mesmo que já existam em dist/
  *   --sim                               aceita as respostas por omissão sem perguntar
  * Linux: dist/teldra_<versão>_amd64.deb (+ teldra-ffmpeg com dependências; sem dpkg, escritos aqui).
@@ -461,9 +462,10 @@ async function escolherOpcoes() {
   const antigo = (ARGS.find((a) => !a.startsWith('--')) || '').toLowerCase();
   if (antigo && !['linux', 'windows', 'todos'].includes(antigo)) falha('Argumento desconhecido: ' + antigo + '. Vê as opções no início de 03_Instaladores/construir.js.');
   const argSistema = temArg('--os-dois', '--todos') ? 'todos' : temArg('--linux') ? 'linux' : temArg('--windows') ? 'windows' : (antigo || null);
-  const argDeps = temArg('--sem-deps') ? false : temArg('--com-deps') ? true : null;
+  const argTotal = temArg('--total');
+  const argDeps = argTotal ? true : temArg('--sem-deps') ? false : temArg('--com-deps') ? true : null;
   const omissaoSistema = NO_WINDOWS ? 'windows' : 'linux';
-  const r = { sistema: argSistema || omissaoSistema, deps: argDeps === null ? true : argDeps, reutilizar: false };
+  const r = { sistema: argSistema || omissaoSistema, deps: argDeps === null ? true : argDeps, leve: argTotal, reutilizar: false };
   // Passos que só existem se a resposta não veio nos argumentos; cada um diz se se aplica
   const passos = [
     {
@@ -473,8 +475,10 @@ async function escolherOpcoes() {
     },
     {
       aplica: () => argDeps === null,
-      fazer: (p) => perguntar('O que entra?', [['so', 'Só o Teldra (rápido)'], ['deps', 'O Teldra e as dependências (ffmpeg)']], 1, p),
-      guardar: (v) => { r.deps = v === 'deps'; },
+      // «Total» (pedido do Bruno, 15/12): os 4 ficheiros da release de uma vez (o .exe completo, o -light.exe e os 2 .deb)
+      fazer: (p) => perguntar('O que entra?', [['so', 'Só o Teldra (rápido)'], ['deps', 'O Teldra e as dependências (ffmpeg)'],
+        ...(r.sistema !== 'linux' ? [['total', 'Total: o Teldra, as dependências (ffmpeg) e o instalador leve para Windows']] : [])], 1, p),
+      guardar: (v) => { r.deps = v !== 'so'; r.leve = v === 'total'; },
     },
     {
       aplica: () => r.deps && r.sistema !== 'windows' && !temArg('--forcar') && debsDependencias().every((f) => fs.existsSync(f)),
@@ -507,8 +511,8 @@ async function escolherOpcoes() {
 
 // ---------------------------------------------------------------- principal
 (async () => {
-  const { sistema: alvo, deps, reutilizar } = await escolherOpcoes();
-  log(`\nA construir: ${alvo === 'todos' ? 'Windows e Linux' : (alvo === 'linux' ? 'Linux' : 'Windows')}, ${deps ? 'com dependências' + (reutilizar ? ' (reutiliza os .deb que já existem)' : '') : 'só o Teldra'}.`);
+  const { sistema: alvo, deps, leve, reutilizar } = await escolherOpcoes();
+  log(`\nA construir: ${alvo === 'todos' ? 'Windows e Linux' : (alvo === 'linux' ? 'Linux' : 'Windows')}, ${deps ? 'com dependências' + (reutilizar ? ' (reutiliza os .deb que já existem)' : '') : 'só o Teldra'}${deps && leve && alvo !== 'linux' ? ' + instalador leve para Windows' : ''}.`);
   fs.mkdirSync(CACHE, { recursive: true });
   const feitos = [], avisos = [];
   if (alvo === 'linux' || alvo === 'todos') feitos.push(...await construirDeb({ deps, reutilizar }));
@@ -517,6 +521,7 @@ async function escolherOpcoes() {
       avisos.push('Instalador Windows não construído: no Linux precisa do Wine (sudo apt install wine). Ou constrói-o no Windows.');
     } else {
       feitos.push(['Windows (.exe)', await construirExe({ deps })]);
+      if (deps && leve) feitos.push(['Windows leve (.exe)', await construirExe({ deps: false })]);
     }
   }
   if (!deps && alvo !== 'windows') avisos.push('Sem dependências: o .deb do ffmpeg não foi feito. Se já o tiveres instalado, fica como está.');
