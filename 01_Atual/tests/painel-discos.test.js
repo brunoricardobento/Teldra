@@ -60,7 +60,23 @@ async function run() {
     r = await pedir(port, 'GET', '/_abrir/' + 'a'.repeat(36) + '/x.mkv', 'sem-token');
     assert.strictEqual(r.status, 404);
     assert.strictEqual(main.criarBilhete('/_disco/123/nao.mkv'), null);
-    console.log('painel-discos: 10 verificações OK');
+    // O painel só tem o cookie: apagar/mover num disco secundário (POST /_disco/<id>/_api/...) tem de passar.
+    const comCookie = (metodo, url, ck) => new Promise((resolve, reject) => {
+      const q = http.request({ host: '127.0.0.1', port, method: metodo, path: url, headers: { Cookie: 'td_auth=' + ck, 'Content-Type': 'application/json' } }, (res) => {
+        let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => resolve({ status: res.statusCode, body: b }));
+      });
+      q.on('error', reject); q.end('{}');
+    });
+    r = await comCookie('POST', '/_disco/123/_api/batch', token);
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(vistos.pop(), '/_api/batch');
+    r = await comCookie('POST', '/_disco/123/_api/batch', 'errado');
+    assert.strictEqual(r.status, 401);
+    // Só a API: escrever diretamente num ficheiro do disco secundário continua a pedir o token.
+    r = await comCookie('PUT', '/_disco/123/x.txt', token);
+    assert.strictEqual(r.status, 401);
+    assert.strictEqual(vistos.length, 0);
+    console.log('painel-discos: 13 verificações OK');
   } finally {
     await main.close();
     fs.rmSync(dir, { recursive: true, force: true });

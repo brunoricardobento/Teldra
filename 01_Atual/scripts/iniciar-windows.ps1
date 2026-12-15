@@ -111,6 +111,10 @@ if ($Consola) {
 if (-not (Test-Path $dadosDir)) { New-Item -ItemType Directory -Path $dadosDir -Force | Out-Null }
 $logOut = Join-Path $dadosDir 'servidor.log'
 $logErr = Join-Path $dadosDir 'servidor-err.log'
+# Guarda os registos da sessao anterior (se o Teldra caiu, o erro fica em servidor-err-anterior.log).
+foreach ($par in @(@($logOut, 'servidor-anterior.log'), @($logErr, 'servidor-err-anterior.log'))) {
+  if (Test-Path $par[0]) { try { Copy-Item -LiteralPath $par[0] -Destination (Join-Path $dadosDir $par[1]) -Force } catch {} }
+}
 $prevAt = 0
 if (Test-Path $srvFile) {
   try { $prevAt = (Get-Content $srvFile -Raw | ConvertFrom-Json).at } catch {}

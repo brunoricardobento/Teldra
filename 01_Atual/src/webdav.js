@@ -361,7 +361,9 @@ class DriveServer {
     if (this.token) {
       const auth = req.headers.authorization || '';
       const bearerOk = auth === `Bearer ${this.token}`;
-      const isBrowserFlow = req.method === 'GET' || req.method === 'HEAD' || p.startsWith('/_api/');
+      // A API de um disco secundário do painel (/_disco/<id>/_api/...) conta como a do disco principal:
+      // sem isto, apagar, mover ou renomear nesses discos dava 401 (o painel só tem o cookie).
+      const isBrowserFlow = req.method === 'GET' || req.method === 'HEAD' || p.startsWith('/_api/') || /^\/_disco\/-?[0-9]+\/_api\//.test(p);
       if (!bearerOk) {
         if ((req.method === 'GET' || req.method === 'HEAD') && u.searchParams.get('token') === this.token) {
           u.searchParams.delete('token');
@@ -859,8 +861,11 @@ class DriveServer {
       if (!node || node.type !== 'file') continue;
       const tamanho = Number(it.tamanho) || 0, mtime = Number(it.mtime) || 0;
       // Iguais: mesmo tamanho e a cópia no disco não é mais antiga do que a nova.
-      const igual = (node.size || 0) === tamanho && !!node.mtime && (!mtime || node.mtime >= mtime - 2000);
-      out.push({ rel, nome: baseOf(rel), existente: { tamanho: node.size || 0, mtime: node.mtime || 0 }, novo: { tamanho, mtime }, igual });
+      // Um envio cortado a meio (faltam partes no canal) nunca conta como igual: tem de se poder substituir.
+      const igual = !node.incompleto && (node.size || 0) === tamanho && !!node.mtime && (!mtime || node.mtime >= mtime - 2000);
+      const existente = { tamanho: node.size || 0, mtime: node.mtime || 0 };
+      if (node.incompleto) { existente.incompleto = true; existente.partesVisiveis = node.partesVisiveis || 0; existente.partCount = node.partCount || 0; }
+      out.push({ rel, nome: baseOf(rel), existente, novo: { tamanho, mtime }, igual });
     }
     return out;
   }
@@ -1046,6 +1051,8 @@ class DriveServer {
       webViewLink: n.webViewLink || linkDriveDe(n, origem),
       fav: !!n.fav,
       partCount: n.partCount || (n.parts ? n.parts.length : 0),
+      incompleto: !!n.incompleto,
+      partesVisiveis: n.incompleto ? (n.partesVisiveis || (n.parts ? n.parts.length : 0)) : undefined,
       cifrado: !!n.cifrado,
       chaveTipo: this._tipoChave(n),
       chaveAntiga: this._tipoChave(n) === 'retirada',
@@ -1306,11 +1313,14 @@ class DriveServer {
         '/_api/cifra/tarefa/limpar': 'cifraTarefaLimpar',
         '/_api/abrir-explorador': 'abrirNoExplorador',
         '/_api/abrir-sistema': 'abrirNoSistema',
+        '/_api/abrir-google': 'abrirNoGoogle',
         '/_api/caminho-sistema': 'caminhoNoSistema',
         '/_api/janela/abrir': 'janelaAbrir',
         '/_api/janela/fechar': 'janelaFechar',
         '/_api/servidor/reiniciar': 'servidorReiniciar',
         '/_api/atualizacoes/procurar': 'atualizacoesProcurar',
+        '/_api/atualizacoes/responder': 'atualizacoesResponder',
+        '/_api/atualizacoes/cancelar': 'atualizacoesCancelar',
         '/_api/servidor/sair': 'servidorSair',
         '/_api/quiosque/wifi': 'quiosqueWifiLista',
         '/_api/quiosque/wifi/ligar': 'quiosqueWifiLigar',

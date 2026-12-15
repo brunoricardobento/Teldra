@@ -25,8 +25,8 @@ const TD1 = 'td1:';
 const TDE1 = 'tde1:';
 // Releitura completa em segundo plano: 3 s entre páginas de 100 mensagens (~20 pedidos/min).
 const ESPERA_RELEITURA_SEG = 3;
-const PARTE_512 = 512 * 1024 * 1024;           // 536 870 912 B (FileParts.PART_SIZE)
-const LIMITE_PARTE_UNICA = 2000 * 1024 * 1024; // 2 097 152 000 B (TelegramLimits.maxFileBytes)
+let PARTE_512 = 512 * 1024 * 1024;             // 536 870 912 B (FileParts.PART_SIZE)
+let LIMITE_PARTE_UNICA = 2000 * 1024 * 1024;   // 2 097 152 000 B (TelegramLimits.maxFileBytes)
 const ARQ_PASTAS = 'teledrive.folders.json';
 const MARCA_PASTAS = '#teledrive-folders';
 const CANAL_TITULO_PADRAO = 'TeleDrive';
@@ -1127,6 +1127,9 @@ class PonteTeleDrive {
           nd.tdId = id;
           nd.fav = !!f.fv;
           nd.partCount = f.pc || partes.length;
+          // Envio cortado a meio (ex.: PC desligado à força): faltam partes no canal. Fica marcado para a
+          // sincronização o voltar a enviar em vez de o dar como igual só porque o tamanho bate certo.
+          if (f.pc > 1 && partes.length < f.pc) { nd.incompleto = true; nd.partesVisiveis = partes.length; } else { delete nd.incompleto; delete nd.partesVisiveis; }
           nd.mime = f.m || mimePorNome(f.n);
           if (f.e) { nd.cifrado = true; if (f.kid) nd.kid = f.kid; else delete nd.kid; } else { delete nd.cifrado; delete nd.kid; }
         }
@@ -1154,7 +1157,6 @@ class PonteTeleDrive {
         avulsos++;
       } catch {}
     }
-    index.saveNow();
     return { subRaiz: sr, ficheiros, avulsos, incompletos, pastas: mapaPastas.ativas.length };
   }
 
@@ -1288,7 +1290,7 @@ class PonteTeleDrive {
    * parte, "<uuid>.<i>.part", application/octet-stream, legenda tde1:. Se falhar a meio, apaga as partes
    * já enviadas (como PartUploader.discardParts). Devolve { partes, msgIds }.
    */
-  async _enviarPartes(caminhoLocal, meta, { cifrarCom = null, onProgress = null, ref = this._refCanal() } = {}) {
+  async _enviarPartes(caminhoLocal, meta, { cifrarCom = null, onProgress = null, ref = this._refCanal(), jaEnviadas = null } = {}) {
     const tamanho = fs.statSync(caminhoLocal).size;
     const fileId = meta.id;
     const nome = meta.name;
@@ -1309,6 +1311,13 @@ class PonteTeleDrive {
       for (let pi = 0; pi < totalPartes; pi++) {
         const offset = totalPartes === 1 ? 0 : pi * PARTE_512;
         const tamParte = totalPartes === 1 ? tamanho : Math.min(PARTE_512, tamanho - offset);
+        // Retomar um envio cortado a meio: a parte já está no canal, não volta a subir.
+        if (jaEnviadas && jaEnviadas[pi]) {
+          partes[pi] = { ...jaEnviadas[pi] };
+          enviadosBytes += tamParte;
+          if (onProgress) onProgress(enviadosBytes, tamanho);
+          continue;
+        }
         const params = totalPartes === 1 ? { ...base, partCount: 1 }
           : { ...base, partCount: totalPartes, partIndex: pi, partOffset: offset, partSize: tamParte };
         const nomeParte = (cifrarCom || totalPartes > 1) ? `${fileId}.${pi}.part` : nome;
@@ -1536,22 +1545,28 @@ class PonteTeleDrive {
       const pastaInfo = await this._garantirPastaSemLock(pastaInterna, true);
 
       // Se já existir ficheiro com exatamente o mesmo caminho, guarda os msgIds antigos para limpar só após o novo subir
-      const existentesParaSubstituir = this._encontrarPorCaminhoInterno(interno);
+      let existentesParaSubstituir = this._encontrarPorCaminhoInterno(interno);
+      const cifrarJa = this.cifrarEnviosAtivo();
+      const retomar = await this._incompletoParaRetomar(existentesParaSubstituir, caminhoLocal, tamanho, cifrarJa, pastaInfo.id);
+      if (retomar) existentesParaSubstituir = existentesParaSubstituir.filter((x) => x.f !== retomar);
 
-      const fileId = crypto.randomUUID();
+      const fileId = retomar ? retomar.id : crypto.randomUUID();
       const partes = {};
       const enviadosMsgIds = [];
       fs.mkdirSync(this.tmpDir, { recursive: true });
-      const cifrar = this.cifrarEnviosAtivo();
+      const cifrar = cifrarJa;
 
       const tEnvio0 = Date.now();
       const r0 = await this._enviarPartes(caminhoLocal, {
         id: fileId, name: nome, folderPath: pastaInfo.relPath, folderId: pastaInfo.id,
-        mime, size: tamanho, createdAt: now, modifiedAt: now,
-      }, { cifrarCom: cifrar ? this.chaveDeEnvio() : null, onProgress, ref });
+        mime: retomar ? (retomar.m || mime) : mime, size: tamanho,
+        createdAt: retomar ? (retomar.ct || now) : now, modifiedAt: retomar ? (retomar.mt || now) : now,
+      }, { cifrarCom: cifrar ? this.chaveDeEnvio() : null, onProgress, ref, jaEnviadas: retomar ? retomar.partes : null });
+      if (retomar) this.log(`Retomado: "${nome}" — enviei só as ${r0.msgIds.length} parte(s) em falta de ${Object.keys(r0.partes).length}.`);
       Object.assign(partes, r0.partes);
       enviadosMsgIds.push(...r0.msgIds);
-      this._registarEnvio(nome, tamanho, Date.now() - tEnvio0);
+      const bytesNovos = retomar ? Object.entries(r0.partes).filter(([pi]) => !retomar.partes[pi]).reduce((t, [, x]) => t + (x.size || 0), 0) : tamanho;
+      this._registarEnvio(nome, bytesNovos, Date.now() - tEnvio0);
 
       // Remove a versão anterior se era substituição (nunca toca em ficheiros internos!)
       for (const ant of existentesParaSubstituir) {
@@ -1565,10 +1580,11 @@ class PonteTeleDrive {
         fid: pastaInfo.id,
         m: mime,
         s: tamanho,
-        ct: now,
-        mt: now,
+        ct: retomar ? (retomar.ct || now) : now,
+        mt: retomar ? (retomar.mt || now) : now,
         pc: Object.keys(partes).length,
         partes,
+        ...(retomar && retomar.fv ? { fv: true } : {}),
       };
       if (cifrar) { this.estado.ficheiros[fileId].e = true; this.estado.ficheiros[fileId].kid = cifra.idChave(this.chaveDeEnvio()); }
       const maxNovo = Math.max(...enviadosMsgIds, this.estado.ultimoMsgId);
@@ -1578,6 +1594,50 @@ class PonteTeleDrive {
       this.log(`Enviado (${cifrar ? 'tde1:, cifrado' : 'td1:'}): ${pastaInfo.path}/${nome} (${tamanho} B, ${Object.keys(partes).length} parte(s)).`);
       return { id: fileId, name: nome, folderPath: pastaInfo.relPath, folderId: pastaInfo.id, size: tamanho, parts: enviadosMsgIds.length };
     });
+  }
+
+  /**
+   * Envio cortado a meio (faltam partes no canal) do MESMO ficheiro que se está a enviar? Só se o tamanho,
+   * a cifra, a chave e a pasta forem iguais e se os primeiros 64 KB da 1.ª e da última parte que já
+   * subiram forem iguais aos do ficheiro do PC. Devolve a entrada para retomar, ou null (envia tudo).
+   */
+  async _incompletoParaRetomar(existentes, caminhoLocal, tamanho, cifrar, pastaId) {
+    for (const ant of existentes) {
+      const f = ant.tipo === 'td1' ? ant.f : null;
+      if (!f || !(f.pc > 1) || Number(f.s) !== tamanho || String(f.fid || '') !== String(pastaId || '')) continue;
+      const ordem = Object.keys(f.partes || {}).map(Number).sort((a, b) => a - b);
+      if (!ordem.length || ordem.length >= f.pc) continue;
+      if (!!f.e !== !!cifrar) continue;
+      if (cifrar && f.kid && f.kid !== cifra.idChave(this.chaveDeEnvio())) continue;
+      if (Math.ceil(tamanho / PARTE_512) !== f.pc) continue;
+      try {
+        const ref = this._refCanal();
+        const chaves = f.e ? this.chaveiro.chavesPara(f.kid) : [];
+        const fd = fs.openSync(caminhoLocal, 'r');
+        try {
+          for (const pi of [...new Set([ordem[0], ordem[ordem.length - 1]])]) {
+            const pt = f.partes[pi];
+            const n = Math.min(65536, pt.size || 0);
+            if (!n || Number(pt.offset) !== pi * PARTE_512) throw new Error('parte sem tamanho/posição');
+            const parte = { backend: 'teledrive', chat: ref, msgId: pt.msgId, size: pt.size || 0 };
+            let fonte;
+            if (f.e) {
+              const guardado = pt.guardado || cifra.tamanhoCifrado(pt.size || 0);
+              fonte = cifra.decifrarIntervalo({ chaves, guardado, inicio: 0, fim: n - 1, lerGuardado: (a, b) => this.storage.readRange({ ...parte, size: guardado }, a, b) });
+            } else fonte = this.storage.readRange(parte, 0, n - 1);
+            const bufs = []; for await (const b of fonte) bufs.push(b);
+            const remoto = Buffer.concat(bufs).subarray(0, n);
+            const local = Buffer.alloc(n);
+            fs.readSync(fd, local, 0, n, pt.offset);
+            if (!remoto.equals(local)) throw new Error('conteúdo diferente na parte ' + (pi + 1));
+          }
+        } finally { fs.closeSync(fd); }
+        return f;
+      } catch (e) {
+        this.log(`"${f.n}": não retomo o envio incompleto (${e.message}); envio o ficheiro todo.`);
+      }
+    }
+    return null;
   }
 
   _encontrarPorCaminhoInterno(interno) {
@@ -2147,4 +2207,6 @@ module.exports = {
   CANAL_TITULO_PADRAO, CANAL_MARCA_STORAGE,
   ehProtegido, mimePorNome, sanitizarNome, caminhoRelativoTd, pastaComBarra,
   codificarManifesto, decodificarManifesto, mesclarEstadoPastas, construirMapaPastas,
+  // Só para os testes: partes pequenas em vez de 512 MiB.
+  _tamanhosParaTestes(parte, unica) { PARTE_512 = parte; LIMITE_PARTE_UNICA = unica; },
 };

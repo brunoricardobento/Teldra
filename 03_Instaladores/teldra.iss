@@ -312,6 +312,8 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""T
 ; runasoriginaluser: arranca como o utilizador que abriu o instalador, nunca como administrador
 ; (dados em %LOCALAPPDATA% certo e discos visíveis no Explorador)
 Filename: "{app}\Iniciar-Teldra-Windows.bat"; WorkingDir: "{app}"; Description: "{cm:AbrirAgora}"; Flags: postinstall nowait skipifsilent shellexec runasoriginaluser
+; Atualização pedida pelo próprio Teldra (/SILENT /ATUALIZACAO): volta a abrir o Teldra no fim, sem perguntar
+Filename: "{app}\Iniciar-Teldra-Windows.bat"; WorkingDir: "{app}"; Flags: nowait shellexec runasoriginaluser; Check: EmAtualizacao
 
 [UninstallRun]
 ; Se o modo só Teldra estiver ligado, repõe a Firewall antes de tirar os ficheiros
@@ -324,6 +326,17 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 Type: files; Name: "{userstartup}\Teldra.lnk"
 
 [Code]
+{ O Teldra abre o instalador com /ATUALIZACAO quando o utilizador aceita atualizar (src/atualizacoes.js) }
+function EmAtualizacao: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/ATUALIZACAO') = 0 then
+      Result := True;
+end;
+
 function WinFspInstalado: Boolean;
 begin
   Result := FileExists(ExpandConstant('{commonpf32}\WinFsp\bin\winfsp-x64.dll'))

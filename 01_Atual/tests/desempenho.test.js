@@ -320,6 +320,75 @@ t('comOperacao mostra a espera com ✕ e o Cancelar avisa o servidor e deixa de 
   assert.strictEqual(ctx.state.operacoes.length, 0);
 });
 
+// ---------- Abrir um disco (arranque, painel, montar): nunca espera pela releitura completa ----------
+// Caso real de 14/12: o «NAS Drive» (canal grande) no painel fazia cada arranque esperar ~2 min pela releitura.
+t('Abrir um disco com índice guardado: só as novidades já; a releitura completa vai para segundo plano', async () => {
+  const { FilaReleitura, lerAoAbrir } = require('../src/releitura');
+  const d = discoFalso({ mensagensAntigas: 300 });
+  d.p.estado.varridoTotalEm = Date.now() - 13 * 3600 * 1000; // última releitura há mais de 12 h
+  const fila = new FilaReleitura();
+  let reaplicado = 0;
+  d.zerar();
+  const r = await lerAoAbrir(d.p, { fila, reaplicar: () => { reaplicado++; } });
+  assert.strictEqual(r, 'novidades+fila');
+  assert.strictEqual(d.c.varrerTotal, 0, 'abrir o disco ' + SEM_RELEITURA);
+  assert.strictEqual(d.c.varrerDesde, 1, 'lê as novidades');
+  for (let i = 0; i < 100 && fila.emCurso; i++) await new Promise((res) => setTimeout(res, 20));
+  assert.strictEqual(d.c.varrerTotal, 1, 'a releitura completa corre em segundo plano');
+  assert.strictEqual(reaplicado, 1, 'e a árvore é refeita no fim');
+  assert.ok(Date.now() - d.p.estado.varridoTotalEm < 60000);
+  // Releitura recente: nada na fila.
+  d.zerar();
+  assert.strictEqual(await lerAoAbrir(d.p, { fila }), 'novidades');
+  assert.strictEqual(d.c.varrerTotal, 0);
+  // Disco nunca lido neste PC: leitura completa já (sem ela não há nada para mostrar).
+  d.p.estado.varridoTotalEm = 0;
+  assert.strictEqual(await lerAoAbrir(d.p, { fila }), 'total');
+  d.apagarDir();
+  // O servidor usa-o ao juntar discos ao painel e ao montar discos extra.
+  const fonte = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  for (const fn of ['async function ligarPainel', 'async function montarCanalExtra']) {
+    const corpo = fonte.slice(fonte.indexOf(fn), fonte.indexOf('\n  }\n', fonte.indexOf(fn)));
+    assert.ok(corpo.includes('lerAoAbrir(') && !corpo.includes('sincronizarPonte('), fn + ' voltou a esperar pela releitura completa');
+  }
+});
+
+t('Fila de releituras: um disco de cada vez', async () => {
+  const { FilaReleitura } = require('../src/releitura');
+  let ativos = 0, max = 0;
+  const ponte = () => ({ async varreduraTotalSombra() { ativos++; max = Math.max(max, ativos); await new Promise((r) => setTimeout(r, 30)); ativos--; return { ok: true, lidas: 1 }; } });
+  const fila = new FilaReleitura();
+  const a = ponte(), b = ponte();
+  assert.ok(fila.pedir(a) && fila.pedir(b));
+  assert.strictEqual(fila.pedir(a), false, 'o mesmo disco não entra duas vezes');
+  for (let i = 0; i < 100 && fila.emCurso; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.strictEqual(max, 1);
+});
+
+t('Índice: alterações não gravam o ficheiro (nunca é lido) e o norm não muda caminhos', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'teldra-indice-'));
+  const idx = new IndexStore(path.join(dir, 'indice.json'));
+  idx.mkdirp('/A/B');
+  idx.putFile('/A/B/x.txt', { size: 1, parts: [] });
+  idx.changed();
+  await new Promise((r) => setTimeout(r, 700));
+  assert.ok(!fs.existsSync(path.join(dir, 'indice.json')), 'gravar 13 MB a cada alteração prendia o servidor');
+  fs.rmSync(dir, { recursive: true, force: true });
+  const { norm } = require('../src/index-store');
+  const casos = { '/': '/', '': '/', '/a/b': '/a/b', 'a/b': '/a/b', '/a/': '/a', '//a': '/a', '/a/./b': '/a/b', '/a/../b': '/b', '\\a\\b': '/a/b', '/a/..': '/', '/.': '/', '/..x/y': '/..x/y', '/x/.oculto': '/x/.oculto' };
+  for (const [de, para] of Object.entries(casos)) assert.strictEqual(norm(de), para, de);
+  for (const f of ['gdrive.js', 'teledrive.js']) {
+    assert.ok(!/index\.saveNow\(\)/.test(fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8')), f + ': aplicar não grava o índice');
+  }
+});
+
+t('Vista Fundida: uma mudança no Google Drive (ou no Telegram) só refaz a parte dessa nuvem', async () => {
+  const srv = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.ok(/if \(so === 'gdrive'\) gdrive\.aplicar\(index, '\/GoogleDrive'\);/.test(srv));
+  assert.ok(/reaplicarIndice\('gdrive'\);\s*\n\s*log\(`\[GoogleDrive\] Tempo real/.test(srv), 'tempo real do Drive só refaz o Drive');
+  assert.ok(/reaplicarIndice\('telegram'\);\s*\n\s*log\(`\[Telegram\] Novidades/.test(srv), 'novidades do Telegram só refazem o Telegram');
+});
+
 (async () => {
   let falhas = 0;
   for (const [nome, fn] of testes) {

@@ -81,6 +81,13 @@ async function run() {
   assert.strictEqual(pl.enviar.length, 1);
   pl = calcularPlano({ local: L([]), remoto: L([{ rel: 'z', tipo: 'file', size: 1, mtime: 1 }]), modo: 'atualizar' });
   assert.strictEqual(pl.apagar.length, 0, 'Atualizar nunca apaga');
+  // Envio cortado a meio (faltam partes no canal): mesmo tamanho, mas volta a ser enviado.
+  pl = calcularPlano({
+    local: L([{ rel: 'jogo.wux', tipo: 'file', size: 9, mtime: 1000 }]),
+    remoto: L([{ rel: 'jogo.wux', tipo: 'file', size: 9, mtime: 5000, incompleto: true }]),
+    memoria: { 'jogo.wux': { size: 9, mtime: 1000 } }, modo: 'atualizar',
+  });
+  assert.deepStrictEqual(pl.enviar.map((x) => x.rel + ':' + x.motivo), ['jogo.wux:alterado'], 'incompleto no disco = enviar outra vez');
 
   // ---- 2. Ponta a ponta com disco simulado ----
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'teldra-sync-'));

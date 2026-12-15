@@ -50,9 +50,10 @@ function video(ficheiro, args) {
 
 async function run() {
   // ---- 1. Partes puras ----
-  assert.deepStrictEqual(normConversao({ ativo: true, guardarAoLado: false, original: 'reciclar' }), { ativo: true, guardarAoLado: false, original: 'manter' },
+  assert.deepStrictEqual(normConversao({ ativo: true, guardarAoLado: false, original: 'reciclar' }), { ativo: true, guardarAoLado: false, original: 'manter', soConverter: false, minLivreGB: 20, seFalhar: 'nao-enviar' },
     'sem o MP4 na pasta, o original nunca vai para a Reciclagem (o Espelho apagaria o vídeo do disco)');
-  assert.deepStrictEqual(normConversao(null), { ativo: false, guardarAoLado: true, original: 'manter' });
+  assert.deepStrictEqual(normConversao(null), { ativo: false, guardarAoLado: true, original: 'manter', soConverter: false, minLivreGB: 20, seFalhar: 'nao-enviar' });
+  assert.strictEqual(normConversao({ ativo: true, guardarAoLado: false, soConverter: true }).soConverter, false, 'só converter obriga a guardar o MP4 na pasta');
   assert.strictEqual(nomeMp4Livre('a/Filme.avi', () => false), 'a/Filme.mp4');
   assert.strictEqual(nomeMp4Livre('a/Filme.mp4', () => false), 'a/Filme (MP4).mp4', 'um .mp4 em HEVC não pode ter o mesmo nome');
   assert.strictEqual(nomeMp4Livre('Filme.mkv', (r) => r === 'Filme.mp4'), 'Filme (MP4).mp4');
@@ -176,6 +177,154 @@ async function run() {
     plano = s.comparar(par3.id);
     assert.strictEqual(plano.enviar.length + plano.apagar.length, 0);
   } finally { conversao.paraReciclagemDoPc = original; }
+
+  // ---- 4b. Disco sem Reciclagem (pen/SD): o original vai para «Teldra - originais convertidos» na raiz do disco ----
+  const pc5 = path.join(dir, 'pc5');
+  fs.mkdirSync(pc5);
+  video(path.join(pc5, 'p.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
+  const movidos = path.join(conversao.raizDoDisco(path.join(pc5, 'p.avi')), conversao.PASTA_ORIGINAIS);
+  conversao.paraReciclagemDoPc = async () => { throw Object.assign(new Error('este disco não tem Reciclagem'), { code: 'ESEMRECICLAGEM' }); };
+  try {
+    const par5 = s.guardarPar({ nome: 'Pen', local: pc5, destino: '/Telegram/P', modo: 'espelho', conversao: { ativo: true, guardarAoLado: true, original: 'reciclar' } });
+    s.iniciar(par5.id);
+    t = await ateTerminar(s);
+    assert.deepStrictEqual(fs.readdirSync(pc5), ['p.mp4']);
+    const alvo = path.join(movidos, ...path.relative(conversao.raizDoDisco(pc5), path.join(pc5, 'p.avi')).split(path.sep).slice(0, 0), 'p.avi');
+    assert.ok(fs.existsSync(path.join(movidos, 'p.avi')) || fs.existsSync(alvo), 'o original foi movido, não apagado');
+    assert.ok(t.conversao.avisos.some((x) => /não tem Reciclagem/.test(x)));
+  } finally { conversao.paraReciclagemDoPc = original; fs.rmSync(movidos, { recursive: true, force: true }); }
+
+  // ---- 4c. Convertido numa sincronização cancelada antes do envio: o original vai para a Reciclagem quando o MP4 sobe depois ----
+  const pc6 = path.join(dir, 'pc6');
+  fs.mkdirSync(pc6);
+  video(path.join(pc6, 'Q.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
+  const rec6 = [];
+  const par6 = s.guardarPar({ nome: 'Depois', local: pc6, destino: '/Telegram/Q', modo: 'atualizar', conversao: { ativo: true, guardarAoLado: true, original: 'reciclar' } });
+  // Simula a sincronização anterior: MP4 já ao lado e registado na tabela, mas nunca enviado.
+  video(path.join(pc6, 'Q.mp4'), ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac']);
+  const stQ = fs.statSync(path.join(pc6, 'Q.avi')), stM = fs.statSync(path.join(pc6, 'Q.mp4'));
+  s.dados.convertidos[par6.id] = { 'q.avi': { mp4: 'Q.mp4', size: stQ.size, mtime: Math.floor(stQ.mtimeMs), mp4Size: stM.size, mp4Mtime: Math.floor(stM.mtimeMs) } };
+  conversao.paraReciclagemDoPc = async (f) => { rec6.push(f); fs.rmSync(f); };
+  try {
+    s.iniciar(par6.id);
+    t = await ateTerminar(s);
+    assert.deepStrictEqual(reg.enviados.filter((x) => x.startsWith('/Telegram/Q/')), ['/Telegram/Q/Q.mp4']);
+    assert.deepStrictEqual(rec6, [path.join(pc6, 'Q.avi')], 'o original vai para a Reciclagem quando o MP4 sobe');
+  } finally { conversao.paraReciclagemDoPc = original; }
+
+  // ---- 6. Fila independente: com o MP4 na pasta, a conversão vai à frente do envio sem limite ----
+  const pc7 = path.join(dir, 'pc7');
+  fs.mkdirSync(pc7);
+  for (const n of ['i1', 'i2', 'i3']) video(path.join(pc7, n + '.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
+  let todosAntes = null;
+  const subirOriginal = srv._backendDe('/Telegram').b.uploadArquivo;
+  srv._backendDe('/Telegram').b.uploadArquivo = async function (o) {
+    if (todosAntes === null && /\/I\/i\d\.mp4$/.test(o.caminhoDrive)) {
+      const t0 = Date.now();
+      while (Date.now() - t0 < 20000 && s.tarefa.conv.convertidos < 3) await esperar(50);
+      todosAntes = s.tarefa.conv.convertidos === 3;
+    }
+    return subirOriginal.call(this, o);
+  };
+  try {
+    const par7 = s.guardarPar({ nome: 'Indep', local: pc7, destino: '/Telegram/I', modo: 'atualizar', conversao: { ativo: true, guardarAoLado: true } });
+    s.iniciar(par7.id);
+    t = await ateTerminar(s);
+    assert.strictEqual(todosAntes, true, 'os 3 vídeos converteram antes de o primeiro MP4 subir');
+    assert.strictEqual(t.conversao.independente, true);
+  } finally { srv._backendDe('/Telegram').b.uploadArquivo = subirOriginal; }
+
+  // ---- 7. Pouco espaço livre: a conversão pausa sozinha e o ecrã sabe porquê ----
+  const pc8 = path.join(dir, 'pc8');
+  fs.mkdirSync(pc8);
+  video(path.join(pc8, 'e.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
+  const par8 = s.guardarPar({ nome: 'Espaço', local: pc8, destino: '/Telegram/E', modo: 'atualizar', conversao: { ativo: true, guardarAoLado: true, minLivreGB: 10000 } });
+  assert.strictEqual(par8.conversao.minLivreGB, 10000);
+  s.esperaEspacoMs = 50;
+  s.iniciar(par8.id);
+  let st8 = null;
+  for (let i = 0; i < 100 && !(st8 && st8.conversao && st8.conversao.semEspaco); i++) { await esperar(30); st8 = s.estadoTarefa(); }
+  assert.ok(st8.conversao.semEspaco && st8.conversao.semEspaco.minimoGB === 10000, 'pausa por falta de espaço');
+  s.cancelar(true);
+  t = await ateTerminar(s);
+  assert.ok(!fs.existsSync(path.join(pc8, 'e.mp4')));
+
+  // ---- 8. Só converter: MP4 na pasta, nada sobe; a sincronização seguinte envia só o MP4 ----
+  const pc9 = path.join(dir, 'pc9');
+  fs.mkdirSync(pc9);
+  fs.writeFileSync(path.join(pc9, 'nota.txt'), 'n');
+  video(path.join(pc9, 's.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
+  const rec9 = [];
+  conversao.paraReciclagemDoPc = async (f) => { rec9.push(f); fs.rmSync(f); };
+  try {
+    const par9 = s.guardarPar({ nome: 'Só', local: pc9, destino: '/Telegram/S', modo: 'espelho', conversao: { ativo: true, guardarAoLado: true, original: 'reciclar', soConverter: true } });
+    const pl9 = s.comparar(par9.id);
+    const an9 = await s.analisarVideos(s._par(par9.id), pl9);
+    assert.strictEqual(an9.soConverter, true);
+    assert.strictEqual(an9.converter, 1);
+    const antes = reg.enviados.length;
+    s.iniciar(par9.id);
+    t = await ateTerminar(s);
+    assert.strictEqual(t.fase, 'concluída', JSON.stringify(t.erros));
+    assert.strictEqual(t.soConverter, true);
+    assert.strictEqual(t.percentagem, 100);
+    assert.strictEqual(reg.enviados.length, antes, 'só converter não envia nada');
+    assert.deepStrictEqual(fs.readdirSync(pc9).sort(), ['nota.txt', 's.mp4']);
+    assert.deepStrictEqual(rec9, [path.join(pc9, 's.avi')], 'o original vai para a Reciclagem depois de o MP4 ser verificado');
+    s.definirConversao(par9.id, { ativo: true, guardarAoLado: true, original: 'reciclar', soConverter: false });
+    s.iniciar(par9.id);
+    t = await ateTerminar(s);
+    assert.deepStrictEqual(reg.enviados.slice(antes).sort(), ['/Telegram/S/nota.txt', '/Telegram/S/s.mp4']);
+  } finally { conversao.paraReciclagemDoPc = original; }
+
+  // ---- 10. Vídeo estragado (verificação falha): não sobe e fica em «Vídeos com erro»; com «enviar», vai como está ----
+  const pc10 = path.join(dir, 'pc10');
+  fs.mkdirSync(pc10);
+  fs.writeFileSync(path.join(pc10, 'leg.srt'), '1');
+  video(path.join(pc10, 'mau.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
+  const verOrig = conversao.verificarMp4;
+  conversao.verificarMp4 = async () => ({ ok: false, motivo: 'duração diferente (1 s em vez de 2 s)' });
+  try {
+    const par10 = s.guardarPar({ nome: 'Estragado', local: pc10, destino: '/Telegram/X', modo: 'atualizar', conversao: { ativo: true, guardarAoLado: true } });
+    s.iniciar(par10.id);
+    t = await ateTerminar(s);
+    assert.strictEqual(t.fase, 'concluída', JSON.stringify(t.erros));
+    assert.ok(index.get('/Telegram/X/leg.srt') && !index.get('/Telegram/X/mau.avi'), 'o vídeo estragado não sobe');
+    assert.strictEqual(t.percentagem, 100, 'a barra chega ao fim sem o vídeo');
+    assert.deepStrictEqual(s.listarComErro(par10.id).itens.map((x) => [x.rel, x.enviado]), [['mau.avi', false]]);
+    assert.ok(fs.existsSync(path.join(pc10, 'mau.avi')), 'nunca é apagado sozinho');
+    const it10 = s.listarComErro(par10.id).itens[0];
+    assert.ok(it10.temMp4, 'o MP4 que chumbou fica guardado para o utilizador o ver');
+    const raiz10 = conversao.raizDoDisco(path.join(pc10, 'mau.avi'));
+    assert.ok(!t.conversao.avisos.some((x) => /mau\.avi/.test(x)), 'sem aviso amarelo: está na janela «Vídeos com erro»');
+    assert.strictEqual(t.conversao.seFalhar, 'nao-enviar');
+    assert.strictEqual(s.comparar(par10.id).enviar.length, 0, 'não volta a ser tentado');
+    s.tentarComErro(par10.id, 'mau.avi');
+    assert.ok(!fs.readdirSync(path.join(raiz10, conversao.PASTA_COM_ERRO), { recursive: true }).some((f) => /mau\.mp4$/.test(f)), '«Tentar de novo» apaga o MP4 com erro');
+    s.definirConversao(par10.id, { ativo: true, guardarAoLado: true, seFalhar: 'enviar' });
+    s.iniciar(par10.id);
+    t = await ateTerminar(s);
+    assert.ok(index.get('/Telegram/X/mau.avi'), 'com «enviar como está» sobe');
+    assert.deepStrictEqual(s.listarComErro(par10.id).itens.map((x) => [x.rel, x.enviado]), [['mau.avi', true]]);
+  } finally { conversao.verificarMp4 = verOrig; }
+
+  // ---- 11. Cancelar (sem ser «já»): não começa conversões nem envios novos e espera que a conversão em curso acabe ----
+  const pc11 = path.join(dir, 'pc11');
+  fs.mkdirSync(pc11);
+  video(path.join(pc11, 'a1.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
+  video(path.join(pc11, 'a2.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
+  const par11 = s.guardarPar({ nome: 'Cancelar', local: pc11, destino: '/Telegram/C', modo: 'atualizar', conversao: { ativo: true, guardarAoLado: true } });
+  const antes11 = reg.enviados.length;
+  s.iniciar(par11.id);
+  let st11 = null;
+  for (let i = 0; i < 400 && !(st11 && st11.conversao && st11.conversao.atual); i++) { await esperar(10); st11 = s.estadoTarefa(); }
+  assert.ok(st11.conversao.atual, 'há uma conversão em curso');
+  st11 = s.cancelar(false);
+  assert.ok(st11.aCancelar && st11.cancelarEspera && st11.cancelarEspera.conversao, 'espera pela conversão em curso');
+  t = await ateTerminar(s);
+  assert.strictEqual(t.fase, 'cancelada');
+  assert.deepStrictEqual(fs.readdirSync(pc11).sort(), ['a1.avi', 'a1.mp4', 'a2.avi'], 'a conversão em curso acabou; a seguinte não começou');
+  assert.strictEqual(reg.enviados.length, antes11, 'não começou nenhum envio novo');
 
   // ---- 5. Conversão desligada: os vídeos vão como estão ----
   const pc4 = path.join(dir, 'pc4');

@@ -80,6 +80,25 @@ try {
   assert.strictEqual(gd2.cache.startPageToken, '');
   fs.rmSync(dir2, { recursive: true, force: true });
 
+  // Documentos abertos a partir do painel: no navegador do utilizador (com sessão), nunca na janela do painel.
+  const chamadas = [];
+  const falso = (cmd, args) => { chamadas.push([cmd, args]); return { on() {}, unref() {} }; };
+  const lnk = 'https://docs.google.com/document/d/X/edit';
+  tiposGoogle.abrirNoNavegador(lnk, { email: 'eu@gmail.com', appDir: '/app', plataforma: 'linux', spawnImpl: falso });
+  assert.strictEqual(chamadas[0][0], 'python3');
+  assert.deepStrictEqual(chamadas[0][1].slice(2), ['--url', lnk + '?authuser=eu%40gmail.com', 'eu@gmail.com']);
+  assert.ok(/abrir-google\.py$/.test(chamadas[0][1][1]));
+  tiposGoogle.abrirNoNavegador(lnk, { plataforma: 'win32', spawnImpl: falso });
+  assert.deepStrictEqual(chamadas[1], ['rundll32.exe', ['url.dll,FileProtocolHandler', lnk]]);
+  for (const mau of ['http://docs.google.com/x', 'https://evil.com/google.com/', 'file:///etc/passwd', 'https://docs.google.com/x" --y']) {
+    assert.throws(() => tiposGoogle.abrirNoNavegador(mau, { plataforma: 'linux', spawnImpl: falso }));
+  }
+  assert.strictEqual(chamadas.length, 2);
+  // O painel já não abre os links do Google na própria janela (perfil sem login).
+  const menus = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'cliente', '04-selecao-menus.js'), 'utf8');
+  assert.ok(!/window\.open\(it\.webViewLink/.test(menus), 'webViewLink tem de passar por abrirNoGoogle');
+  assert.ok(/'\/_api\/abrir-google': 'abrirNoGoogle'/.test(fs.readFileSync(path.join(__dirname, '..', 'src', 'webdav.js'), 'utf8')));
+
   console.log('✓ Todos os testes gdrive-atalhos passaram!');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

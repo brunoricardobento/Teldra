@@ -142,24 +142,57 @@ function Fmt-Vel([double]$bps) {
   if (@('pt','pt-BR','es','it','id','ru') -contains $idi) { $v = $v.Replace('.', ',') }
   return $v + ' MB/s'
 }
+# Nome comprido: fica o inicio e o fim (com a extensao), com reticencias no meio.
+$reticencias = [string][char]0x2026
+function Encurtar-Nome([string]$n, [int]$max) {
+  if ($n.Length -le $max) { return $n }
+  $fim = [Math]::Min(10, [int]($max / 3))
+  return $n.Substring(0, $max - $fim - 1) + $reticencias + $n.Substring($n.Length - $fim)
+}
+function Linha-Ficheiro($f, [int]$max) {
+  if (-not $f -or -not $f.nome) { return '' }
+  $extra = ''
+  if ($null -ne $f.pct) { $extra += ' (' + $f.pct + '%)' }
+  if ($f.mais -gt 0) { $extra += ' +' + $f.mais }
+  return '  ' + $ponto + '  ' + (Encurtar-Nome ([string]$f.nome) ($max - $extra.Length)) + $extra
+}
+# A dica do NotifyIcon do .NET 4 recusa mais de 63 caracteres, mas o Windows aceita 127: escreve-se direto
+# no campo interno (como fazem outros programas). Se falhar, corta nos 63.
+$script:DicaLonga = $true
+function Por-Dica([string]$texto) {
+  if ($script:DicaLonga) {
+    if ($texto.Length -gt 127) { $texto = $texto.Substring(0, 127) }
+    try {
+      $tipo = [System.Windows.Forms.NotifyIcon]
+      $tipo.GetField('text', [System.Reflection.BindingFlags]'NonPublic,Instance').SetValue($icone, $texto)
+      if ($icone.Visible) { $tipo.GetMethod('UpdateIcon', [System.Reflection.BindingFlags]'NonPublic,Instance').Invoke($icone, @($true)) | Out-Null }
+      return
+    } catch { $script:DicaLonga = $false; [Console]::Error.WriteLine('Dica longa indisponivel: ' + $_.Exception.Message) }
+  }
+  if ($texto.Length -gt 63) { $texto = $texto.Substring(0, 63) }
+  $icone.Text = $texto
+}
+$script:DicaAtual = 'Teldra'
 function Atualizar-Velocidade($v) {
   $modo = ''
   $texto = 'Teldra'
   if ($v) {
     $up = [bool]$v.ativoEnvio; $down = [bool]$v.ativoRececao
     if ($up -and $down) { $modo = 'both' } elseif ($up) { $modo = 'up' } elseif ($down) { $modo = 'down' }
-    $partes = @()
-    if ($up -or ($v.pausaTelegram -and -not $down)) { $partes += ($setaCima + ' ' + (Fmt-Vel $v.envio)) }
-    if ($down) { $partes += ($setaBaixo + ' ' + (Fmt-Vel $v.rececao)) }
-    if ($partes.Count) { $texto = 'Teldra' + [Environment]::NewLine + ($partes -join ('  ' + $ponto + '  ')) }
+    $fs = $v.ficheiros
+    # Com as duas linhas, cada nome tem menos espaco (a dica do Windows vai ate 127 caracteres).
+    $maxNome = if ($up -and $down) { 34 } else { 48 }
+    if ($v.pausaTelegram) { $maxNome -= 5 }
+    $linhas = @()
+    if ($up -or ($v.pausaTelegram -and -not $down)) { $linhas += ($setaCima + ' ' + (Fmt-Vel $v.envio) + (Linha-Ficheiro $fs.envio $maxNome)) }
+    if ($down) { $linhas += ($setaBaixo + ' ' + (Fmt-Vel $v.rececao) + (Linha-Ficheiro $fs.rececao $maxNome)) }
+    if ($linhas.Count) { $texto = 'Teldra' + [Environment]::NewLine + ($linhas -join [Environment]::NewLine) }
     if ($v.pausaTelegram) {
       if (-not $modo) { $modo = 'up' }
       $texto += [Environment]::NewLine + (Txt 'Pausa pedida pelo Telegram' 'Paused by Telegram' '\u6309 Telegram \u8981\u6c42\u6682\u505c')
     }
   }
-  # O Windows (NET 4) recusa dicas com mais de 63 caracteres.
-  if ($texto.Length -gt 63) { $texto = $texto.Substring(0, 63) }
-  if ($icone.Text -ne $texto) { $icone.Text = $texto }
+  if ($script:DicaAtual -ne $texto) { $script:DicaAtual = $texto; Por-Dica $texto }
   if ($modo -ne $script:ModoIcone) { $script:ModoIcone = $modo; $icone.Icon = $script:Icones[$modo] }
 }
 

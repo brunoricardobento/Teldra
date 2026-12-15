@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Teldra: abre um atalho .gdoc/.gsheet/.glink/... do Google Drive no navegador por omissão (Linux).
+# Também abre um endereço vindo do painel: abrir-google.py --url <endereço> [<e-mail>].
 # Se o navegador for Chrome, Chromium, Brave, Edge ou Vivaldi, abre no perfil que tem a sessão da mesma
 # conta Google do atalho ("email"), em vez do perfil que o navegador escolher sozinho.
 # Só abre endereços https da Google; não descarrega nem grava nada.
@@ -79,7 +80,11 @@ def abrir(url, email):
 
 
 if __name__ == '__main__' and len(sys.argv) > 1:
-    d = ler_atalho(sys.argv[1])
+    if sys.argv[1] == '--url' and len(sys.argv) > 2:
+        # Chamado pelo painel do Teldra: abrir-google.py --url <endereço> [<e-mail da conta>]
+        d = {'url': sys.argv[2], 'email': sys.argv[3] if len(sys.argv) > 3 else ''}
+    else:
+        d = ler_atalho(sys.argv[1])
     url = endereco(d)
     if url:
         abrir(url, str(d.get('email') or ''))

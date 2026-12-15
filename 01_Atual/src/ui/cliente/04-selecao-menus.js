@@ -410,14 +410,21 @@ function openStandaloneDocWindow(it, mode = 'doc') {
   return false;
 }
 
+// Documentos do Google Drive: no navegador do utilizador, com a sessão Google dele. A janela do painel
+// tem um perfil próprio sem login, por isso só a usa se o servidor não conseguir (ex.: Teldra Live).
+async function abrirNoGoogle(url) {
+  try {
+    const r = await api('/_api/abrir-google', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: url }) });
+    if (r && r.ok) { toast('A abrir no navegador…'); return; }
+  } catch (e) {}
+  window.open(url, '_blank', 'noopener');
+}
+
 function openInBrowser(idx) {
   const it = state.items[idx];
   if (!it || it.type !== 'file') return;
   if (videoSoNoSistema(it)) return abrirNoSistema(it.path, { media: true });
-  if (it.webViewLink) {
-    window.open(it.webViewLink, '_blank', 'noopener');
-    return;
-  }
+  if (it.webViewLink) return abrirNoGoogle(it.webViewLink);
   const mode = isEditableDocName(it.name) ? 'doc' : 'viewer';
   if (it.category === 'image') prepararFilaImagens(it.path);
   const url = '/?popup=' + encodeURIComponent(mode) + '&path=' + encodeURIComponent(it.path);
@@ -463,7 +470,7 @@ function openInternalModalFallback(it) {
     body.innerHTML = '<div class="empty"><div style="font-size:44px">📝</div><h3 translate="no">' + esc(it.name) + '</h3>'
       + '<p>Documento nativo do Google Drive.</p>'
       + '<div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">'
-      + (it.webViewLink ? '<a class="btn primary" href="' + esc(it.webViewLink) + '" target="_blank" rel="noopener">🌐 Abrir no Google Docs</a>' : '')
+      + (it.webViewLink ? '<button class="btn primary" data-url="' + esc(it.webViewLink) + '" onclick="abrirNoGoogle(this.dataset.url)">🌐 Abrir no Google Docs</button>' : '')
       + '<a class="btn" href="' + url + '?download=1" download>↓ Exportar para o PC</a></div></div>';
   } else {
     body.innerHTML = '<div class="empty"><div style="font-size:44px">' + fileEmoji(it.category) + '</div><h3 translate="no">' + esc(it.name) + '</h3>'
@@ -491,7 +498,7 @@ async function loadDetails(p) {
     document.getElementById('detailsBody').innerHTML = ''
       + '<div style="display:flex;align-items:center;gap:10px"><div class="ico ' + info.category + '">' + fileEmoji(info.category) + '</div><b translate="no" style="word-break:break-word">' + esc(info.name) + '</b></div>'
       + '<div class="kv"><label>Nuvem</label><div class="val">' + cloudLbl + '</div></div>'
-      + '<div class="kv"><label>Tamanho</label><div class="val">' + (info.type === 'dir' ? 'Pasta' : fmtBytes(info.size) + (info.partCount > 1 ? (' (' + info.partCount + ' partes de 512 MiB)') : '')) + '</div></div>'
+      + '<div class="kv"><label>Tamanho</label><div class="val">' + (info.type === 'dir' ? 'Pasta' : fmtBytes(info.size) + (info.partCount > 1 ? (' (' + info.partCount + ' partes de 512 MiB)') : '') + (info.incompleto ? ' ' + partesBadgeHtml(info, true) : '')) + '</div></div>'
       + '<div class="kv"><label>Caminho no Drive</label><div class="val" translate="no">' + esc(info.path) + '</div></div>'
       + (info.mountPath ? '<div class="kv"><label>Caminho no Disco Virtual (VLC / Explorador)</label><div class="val">' + esc(info.mountPath) + '</div><button class="btn sm" data-cp="' + esc(info.mountPath) + '" onclick="copyText(this.dataset.cp)">📋 Copiar caminho</button></div>' : '')
       + '<div class="kv"><label>Modificado</label><div class="val">' + fmtDate(info.mtime) + '</div></div>'

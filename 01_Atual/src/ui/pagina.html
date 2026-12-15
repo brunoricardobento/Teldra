@@ -305,7 +305,12 @@
             <input type="checkbox" id="chkAtualizacoes" onchange="guardarAtualizacoesAuto(this.checked)">
             <span>Avisar quando houver uma versão nova do {{APP_NOME}}</span>
           </label>
-          <div style="font-size:12px;color:var(--muted)">O {{APP_NOME}} pergunta ao GitHub qual é a última versão, ao arrancar e uma vez por dia, sem enviar dados teus. Nunca instala nada sozinho: o botão «Descarregar» abre a página da versão no navegador.</div>
+          <div style="font-size:12px;color:var(--muted)">Ao arrancar, o {{APP_NOME}} pergunta ao GitHub qual é a última versão, sem enviar dados teus. Se houver uma nova, pergunta-te se queres atualizar; só descarrega e instala se aceitares.</div>
+          <label class="switch" id="lblAtualizacoesDescarregar" hidden>
+            <input type="checkbox" id="chkAtualizacoesDescarregar" onchange="guardarDescarregarAuto(this.checked)">
+            <span>Descarregar atualizações automaticamente</span>
+          </label>
+          <div style="font-size:12px;color:var(--muted)" id="txtAtualizacoesDescarregar" hidden>A versão nova é descarregada e verificada ao arrancar, mas nunca se instala sozinha: o {{APP_NOME}} instala-a quando carregares em «Instalar agora» ou quando saíres do {{APP_NOME}}.</div>
         </div>
 
         <div class="set-card" id="cardAoFechar">
@@ -885,6 +890,33 @@
 
 <div class="standalone-viewer" id="standaloneViewer"></div>
 
+<!-- Versão nova (cliente/19-atualizacoes.js): pergunta no arranque se quer atualizar -->
+<div class="modal-bg" id="atualizarModal">
+  <div class="modal" style="max-width:520px">
+    <div class="modal-hd"><h3 id="atualizarTitulo">Versão nova do {{APP_NOME}}</h3><button class="btn sm" onclick="responderAtualizar('depois')">✕</button></div>
+    <div class="modal-bd" style="gap:12px">
+      <div id="atualizarTxt" style="font-size:13.5px;color:var(--muted)"></div>
+      <div id="atualizarNovidadesTit" class="atualizar-novidades-tit" hidden>Novidades</div>
+      <div class="atualizar-notas" id="atualizarNotas" translate="no" hidden></div>
+      <div id="atualizarComo" style="font-size:12.5px;color:var(--muted);line-height:1.5"></div>
+      <label class="switch atualizar-auto" id="lblAtualizarAuto" hidden title="Descarrega e verifica as versões novas ao arrancar; instalar continua a ser contigo (agora ou ao sair do {{APP_NOME}}). Desliga-se nas Definições.">
+        <input type="checkbox" id="chkAtualizarAuto" onchange="guardarDescarregarAuto(this.checked)">
+        <span>Descarregar atualizações automaticamente</span>
+      </label>
+      <div id="atualizarProg" hidden>
+        <div class="cifra-barra"><div id="atualizarBarra" style="width:0%"></div></div>
+        <div id="atualizarProgTxt" style="font-size:12.5px;color:var(--muted)"></div>
+      </div>
+    </div>
+    <div class="modal-ft" id="atualizarBotoes">
+      <button class="btn" id="btnAtualizarIgnorar" onclick="responderAtualizar('ignorar')" title="Não volta a perguntar por esta versão">Ignorar esta versão</button>
+      <button class="btn" id="btnAtualizarDepois" onclick="responderAtualizar('depois')" title="Volta a perguntar no próximo arranque">Mais tarde</button>
+      <button class="btn" id="btnAtualizarCancelar" hidden onclick="cancelarAtualizar()">Cancelar</button>
+      <button class="btn primary" id="btnAtualizarSim" onclick="responderAtualizar('atualizar')">Atualizar agora</button>
+    </div>
+  </div>
+</div>
+
 <!-- Modal Sobre o Teldra -->
 <div class="modal-bg" id="aboutModal">
   <div class="modal">
@@ -906,7 +938,7 @@
       <div class="sobre-atual" id="sobreAtual">
         <div class="sobre-atual-txt" id="sobreAtualTxt">Ainda não procurei versões novas.</div>
         <div class="sobre-atual-btns">
-          <button class="btn sm primary" id="btnDescarregarVersao" hidden onclick="descarregarVersaoNova()" title="Abre a página da versão nova no navegador">⬇ Descarregar</button>
+          <button class="btn sm primary" id="btnDescarregarVersao" hidden onclick="abrirPerguntaAtualizar()" title="Descarrega e instala a versão nova">⬆ Atualizar</button>
           <button class="btn sm" id="btnProcurarAtual" onclick="procurarAtualizacoes()">Procurar atualizações</button>
         </div>
       </div>
@@ -962,6 +994,7 @@
         <div class="conflito-lado"><span>No disco</span><b id="conflitoExistente"></b></div>
         <div class="conflito-lado"><span>A enviar</span><b id="conflitoNovo"></b></div>
         <div id="conflitoIgualAviso" style="display:none;font-size:12px;color:#86efac">Parece o mesmo ficheiro.</div>
+        <div id="conflitoIncompletoAviso" style="display:none;font-size:12px;color:#fcd34d"></div>
       </div>
       <label id="conflitoTodosBox" style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="conflitoTodos"> <span>Fazer o mesmo para todos os restantes <span id="conflitoTodosN"></span></span></label>
     </div>
@@ -969,7 +1002,7 @@
       <button class="btn" onclick="cancelarConflitos()">Cancelar</button>
       <button class="btn" onclick="decidirConflito('saltar')" title="Não envia este ficheiro">Saltar</button>
       <button class="btn" onclick="decidirConflito('manter')" title="Envia com outro nome: «nome (cópia)»">Manter os dois</button>
-      <button class="btn primary" onclick="decidirConflito('substituir')" title="O novo troca o que está no disco">Substituir</button>
+      <button class="btn primary" id="conflitoSubstituir" onclick="decidirConflito('substituir')" title="O novo troca o que está no disco">Substituir</button>
     </div>
   </div>
 </div>

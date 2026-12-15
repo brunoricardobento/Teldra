@@ -301,6 +301,28 @@ caso('arranque: releitura completa só passadas 12 h e, em segundo plano, devaga
   assert.strictEqual(opcoes.minId, 5);
 });
 
+caso('pedaços pequenos (128/256 KB) pesam pelo tamanho: o limite de 20/s já não trava os envios em 2,5 MB/s', async () => {
+  const { RateLimiter } = require('../src/telegram');
+  const medir = async (peso, n) => {
+    const rl = new RateLimiter({ intervalMs: 50, burst: 10 });
+    const t0 = Date.now();
+    for (let i = 0; i < n; i++) await rl.acquire(peso);
+    return Date.now() - t0;
+  };
+  // 40 pedaços de 128 KB (5 MB): antes 40 tokens (~1,5 s); agora 10 tokens, cabem na rajada.
+  assert.ok(await medir(0.25, 40) < 300, '128 KB não deve esperar como 512 KB');
+  assert.ok(await medir(1, 20) >= 450, '512 KB continua a contar 1 token');
+  const { st } = novo();
+  const pesos = [];
+  st.rateLimiter.acquire = async (p) => { pesos.push(p); };
+  st.client.getSender = async () => ({ send: async () => 'ok' });
+  st._wrapSender();
+  const s = await st.client.getSender(2);
+  await s.send({ className: 'upload.SaveBigFilePart', bytes: Buffer.alloc(128 * 1024) });
+  await s.send({ className: 'upload.SaveFilePart', bytes: Buffer.alloc(512 * 1024) });
+  assert.deepStrictEqual(pesos, [0.25, 1]);
+});
+
 Promise.all(pendentes).then(() => {
   if (falhas) { console.log(falhas + ' caso(s) falharam'); process.exit(1); }
   console.log('anti-flood: tudo verde');

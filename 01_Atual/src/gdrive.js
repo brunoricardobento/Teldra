@@ -59,6 +59,10 @@ const GDOC_EXPORT = {
   'application/vnd.google-apps.drawing': { ext: '.png', mime: 'image/png' },
 };
 
+// Um só Collator: localeCompare(…, 'pt') cria um por comparação (30 000 itens → segundos num PC fraco).
+const ORDEM_NOMES = new Intl.Collator('pt');
+const ORDEM_IDS = new Intl.Collator();
+
 function ehGoogleDoc(mime) {
   return String(mime || '').startsWith('application/vnd.google-apps.') && mime !== FOLDER_MIME;
 }
@@ -548,7 +552,7 @@ class PonteGoogleDrive {
     const ehAtalhoPasta = (it) => it.mimeType === SHORTCUT_MIME && it.alvoMime === FOLDER_MIME && !!it.alvoId;
 
     // Pastas primeiro (ordem estável por id)
-    const all = Object.values(items).sort((a, b) => a.name.localeCompare(b.name, 'pt') || a.id.localeCompare(b.id));
+    const all = Object.values(items).sort((a, b) => ORDEM_NOMES.compare(a.name, b.name) || ORDEM_IDS.compare(a.id, b.id));
     for (const it of all) {
       if (it.trashed || it.mimeType !== FOLDER_MIME) continue;
       const p = resolverCaminho(it);
@@ -666,7 +670,6 @@ class PonteGoogleDrive {
         }
       } catch {}
     }
-    index.saveNow();
     return { subRaiz: sr, ficheiros: ficheiros.length, pastas: pastas.length };
   }
 

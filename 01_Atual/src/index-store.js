@@ -4,7 +4,12 @@
 const fs = require('fs');
 const path = require('path');
 
+// Caminho já normalizado («/a/b», sem «\\», «//», «.», «..» nem «/» no fim): devolve-se tal como está.
+// A reconstrução do índice chama isto centenas de milhares de vezes (30 000 ficheiros × várias funções).
+const JA_NORMAL = /^\/(?:[^/\\]+(?:\/[^/\\]+)*)?$/;
+const SEG_PONTO = /(?:^|\/)\.\.?(?:\/|$)/;
 function norm(p) {
+  if (typeof p === 'string' && JA_NORMAL.test(p) && !SEG_PONTO.test(p)) return p;
   p = String(p || '/').replace(/\\/g, '/');
   const parts = [];
   for (const seg of p.split('/')) {
@@ -71,10 +76,11 @@ class IndexStore {
     if (node.type === 'dir' && !this.children.has(k)) this.children.set(k, new Set());
   }
 
+  // O ficheiro do índice (indice*.json) nunca é lido: no arranque o índice refaz-se a partir das caches do
+  // Telegram e do Google Drive. Gravá-lo a cada alteração (13 MB, 30 000 nós) prendia o servidor meio segundo
+  // de cada vez, e a reconstrução fazia-o duas vezes seguidas. Agora só se grava quando alguém pede (saveNow).
   changed() {
     this.rev++;
-    clearTimeout(this._saveTimer);
-    this._saveTimer = setTimeout(() => this.saveNow(), 500);
     if (this.onChange) this.onChange();
   }
 

@@ -210,4 +210,38 @@ function registarNoSistema({ appDir, log = () => {} }) {
   return fn({ appDir, log }).catch((e) => { log('[Tipos Google] Não consegui registar os tipos:', e.message); return null; });
 }
 
-module.exports = { TIPOS, GENERICO, EXTENSOES, EXT_EXPORT, tipoGoogle, tipoPorExt, urlDoc, nomeNoDisco, conteudo, registarNoSistema, registarWindows, registarLinux };
+/** Só endereços https da Google (docs.google.com, drive.google.com…): nada mais sai do painel por aqui. */
+function ehEnderecoGoogle(url) {
+  return /^https:\/\/([a-z0-9-]+\.)*google\.com\//i.test(String(url || '')) && !/[\s"'<>]/.test(String(url));
+}
+
+/**
+ * Abre um documento do Google Drive no navegador do utilizador, com a sessão dele.
+ * O painel é uma janela com perfil próprio (dados/janela), sem login na Google: abrir lá dava
+ * «inicie sessão». Linux: abrir-google.py escolhe o perfil do Chrome/Chromium/Brave/Edge com a
+ * mesma conta; senão, o navegador por omissão. Windows/macOS: o navegador por omissão.
+ */
+function abrirNoNavegador(url, { email = '', appDir, plataforma = process.platform, spawnImpl } = {}) {
+  if (!ehEnderecoGoogle(url)) throw Object.assign(new Error('Endereço inválido.'), { code: 'EINVAL' });
+  const alvo = email && !/[?&]authuser=/.test(url) ? url + (url.includes('?') ? '&' : '?') + 'authuser=' + encodeURIComponent(email) : url;
+  const { spawn } = require('child_process');
+  const lancar = spawnImpl || spawn;
+  let cmd, args;
+  if (plataforma === 'win32') {
+    cmd = 'rundll32.exe'; args = ['url.dll,FileProtocolHandler', alvo];
+  } else if (plataforma === 'darwin') {
+    cmd = 'open'; args = [alvo];
+  } else {
+    const py = path.join(appDir || path.join(__dirname, '..'), 'scripts', 'tipos-google', 'abrir-google.py');
+    cmd = 'python3'; args = ['-I', py, '--url', alvo, email || ''];
+  }
+  const filho = lancar(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
+  if (filho && typeof filho.on === 'function') {
+    // Linux sem python3: o navegador por omissão.
+    filho.on('error', () => { if (plataforma !== 'win32' && plataforma !== 'darwin') { try { lancar('xdg-open', [alvo], { detached: true, stdio: 'ignore' }).unref(); } catch {} } });
+  }
+  if (filho && typeof filho.unref === 'function') filho.unref();
+  return { ok: true, url: alvo, cmd };
+}
+
+module.exports = { ehEnderecoGoogle, abrirNoNavegador, TIPOS, GENERICO, EXTENSOES, EXT_EXPORT, tipoGoogle, tipoPorExt, urlDoc, nomeNoDisco, conteudo, registarNoSistema, registarWindows, registarLinux };

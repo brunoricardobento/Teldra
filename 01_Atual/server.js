@@ -110,7 +110,9 @@ const { PonteTeleDrive, codificarManifesto } = require('./src/teledrive');
 const { PonteGoogleDrive } = require('./src/gdrive');
 const canais = require('./src/canais');
 const { Sincronizacao } = require('./src/sincronizacao');
+const { FilaReleitura, lerAoAbrir } = require('./src/releitura');
 const velocimetro = require('./src/velocimetro');
+const envios = require('./src/envios');
 const cifra = require('./src/cifra');
 const { MotorCifra } = require('./src/motor-cifra');
 const { lerChaveEmbutida, chaveDoAmbiente } = require('./src/chave-api');
@@ -388,10 +390,22 @@ async function iniciarServidor(cfg, opts) {
   }
 
   /** Reconstrói o IndexStore de forma adaptativa: só Telegram ('/'), só Google ('/'), ou ambos ('/Telegram' + '/GoogleDrive'). */
-  function reaplicarIndice() {
+  // so = 'gdrive' | 'telegram': só essa nuvem mudou. Com as duas no índice («Vista Fundida»), refaz-se só a
+  // subárvore dela, em vez de as ~30 000 entradas das duas. A reconstrução é síncrona e, num PC fraco, cada
+  // segundo dela é um segundo em que o gestor de ficheiros, o painel e os envios ficam à espera.
+  let disposicaoIndice = '';
+  function reaplicarIndice(so) {
     metaInfo.versaoIndice = (metaInfo.versaoIndice || 0) + 1; // o painel volta a listar a pasta quando muda
     const temTd = !!(ponte && ponte.estado?.canal);
     const temGd = !!(gdrive && gdrive.estaConectado());
+    const disposicao = (temTd ? 'td' : '') + (temGd ? 'gd' : '');
+    const parcial = (so === 'gdrive' || so === 'telegram') && disposicao === 'tdgd' && disposicaoIndice === 'tdgd' && !!index.get('/Telegram') && !!index.get('/GoogleDrive');
+    disposicaoIndice = disposicao;
+    if (parcial) {
+      if (so === 'gdrive') gdrive.aplicar(index, '/GoogleDrive');
+      else ponte.aplicar(index, '/Telegram');
+      return;
+    }
     index._reset();
     if (temTd && temGd) {
       ponte.aplicar(index, '/Telegram');
@@ -493,7 +507,8 @@ async function iniciarServidor(cfg, opts) {
   }
 
   let releituraTotalPendente = false;
-  let releituraEmCurso = null; // ponte com a releitura completa em segundo plano a correr
+  // Releituras completas dos canais em segundo plano, um disco de cada vez (src/releitura.js).
+  const filaReleitura = new FilaReleitura({ log: (...m) => log(...m), aoMudar: (v) => { metaInfo.releituraEmCurso = v; } });
   async function ligarSessaoTelegram(storagePronto, { arranque = false, aoAbrirCanal = null } = {}) {
     if (tg && tg !== storagePronto) { try { await tg.disconnect(); } catch {} }
     tg = storagePronto || novoStorage(cfg, (m) => log(m));
@@ -575,6 +590,23 @@ async function iniciarServidor(cfg, opts) {
     return { montar: { tipo }, nome: tipo === 'gdrive' ? 'Google Drive' : 'Telegram' };
   }
 
+  /** Com vários discos Telegram no painel, a vista junta as pastas de todos (/Vídeos/...). Se a pasta ou o
+   *  ficheiro não existe no disco principal nem no Google Drive, mas existe num disco do painel, devolve o
+   *  caminho desse disco (/_disco/<id>/...), para «Copiar caminho» dar a letra certa (ex.: N:\Vídeos). */
+  function caminhoNoDiscoCerto(caminho) {
+    if (caminho === '/' || caminho.startsWith('/_disco/') || !painel.size) return caminho;
+    const existe = (srv, kind) => {
+      try {
+        const n = srv.index.get(caminho) || srv.index.get(srv._realPathFor(kind, caminho));
+        return !!n;
+      } catch { return false; }
+    };
+    if (server && (existe(server, 'telegram') || (gdrive && gdrive.estaConectado() && existe(server, 'gdrive')))) return caminho;
+    for (const [id, q] of painel) {
+      if (q && q.srv && existe(q.srv, 'telegram')) return '/_disco/' + id + caminho;
+    }
+    return caminho;
+  }
   function pontosExtras() { return [...extras.values()].map((x) => x.mount && x.mount.ponto).filter(Boolean); }
   function idAtivo() { return ponte && ponte.estado && ponte.estado.canal ? String(ponte.estado.canal.id) : ''; }
   function acharDisco(id) {
@@ -706,7 +738,12 @@ async function iniciarServidor(cfg, opts) {
     const base = painel.get(d.id);
     const p = base ? base.ponte : new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: logCanal(d), canal: d });
     if (!base && !(await p.preparar({ criarSeAusente: false }))) throw erroCanal(`O canal "${d.title}" já não existe no Telegram.`, 'ENOENT');
-    await sincronizarPonte(p);
+    // Só as novidades; a releitura completa (se faltar) vai para segundo plano (arranque rápido, 14/12).
+    await lerAoAbrir(p, {
+      fila: filaReleitura, nome: d.title,
+      reaplicar: () => { const e = extras.get(d.id); if (e && e.ponte === p) reaplicarExtra(e); const q = painel.get(d.id); if (q && q.ponte === p && q !== e) reaplicarExtra(q); },
+      ativa: () => [...extras.values(), ...painel.values()].some((o) => o.ponte === p),
+    });
     const idx = base ? base.index : new IndexStore(path.join(DIR, `indice-${d.id}.json`));
     const srv = new DriveServer({
       index: idx, storage: tg, ponte: p, gdrive: null, tmpDir,
@@ -801,7 +838,13 @@ async function iniciarServidor(cfg, opts) {
       p = ponteExistente || new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: logCanal(d), canal: d });
       if (!ponteExistente) {
         if (!(await p.preparar({ criarSeAusente: false }))) throw erroCanal(`O canal "${d.title}" já não existe no Telegram.`, 'ENOENT');
-        await sincronizarPonte(p);
+        // Caso real de 14/12: o «NAS Drive» (canal grande) no painel fazia cada arranque esperar pela releitura
+        // completa antes de o painel abrir. Agora lê só as novidades e relê o canal todo em segundo plano.
+        await lerAoAbrir(p, {
+          fila: filaReleitura, nome: d.title,
+          reaplicar: () => { const q = painel.get(d.id); if (q && q.ponte === p) reaplicarExtra(q); },
+          ativa: () => [...painel.values(), ...extras.values()].some((o) => o.ponte === p),
+        });
       }
       idx = new IndexStore(path.join(DIR, `indice-${d.id}.json`));
       idx._reset();
@@ -848,7 +891,7 @@ async function iniciarServidor(cfg, opts) {
     const pronta = q ? q.ponte : (ext ? ext.ponte : null);
     const p = pronta || new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: (m) => log('[Telegram]', m), canal: d });
     if (!pronta && !(await p.preparar({ criarSeAusente: false }))) throw erroCanal(`O canal "${d.title}" já não existe no Telegram.`, 'ENOENT');
-    await sincronizarPonte(p);
+    await lerAoAbrir(p, { fila: filaReleitura, nome: d.title, reaplicar: () => { if (ponte === p) reaplicarIndice(); }, ativa: () => ponte === p });
     const pontoPrincipal = montagens.telegram ? montagens.telegram.ponto : '';
     if (pontoPrincipal) await desmontarDisco('telegram');
     if (q) painel.delete(d.id);
@@ -1133,6 +1176,16 @@ async function iniciarServidor(cfg, opts) {
       catch (e) { throw erroCanal('Não consegui abrir o gestor de ficheiros: ' + e.message, 'EIO'); }
       return { ok: true, ponto };
     },
+    /** Documento do Google Drive no navegador do utilizador (com a sessão dele), não na janela do painel. */
+    async abrirNoGoogle(body = {}) {
+      const tg = require('./src/tipos-google');
+      const url = String(body.url || '');
+      if (!tg.ehEnderecoGoogle(url)) throw erroCanal('Endereço inválido.', 'EINVAL');
+      if (quiosque.emQuiosque()) return { ok: false, painel: true };
+      const r = tg.abrirNoNavegador(url, { email: (gdrive && gdrive.auth && gdrive.auth.email) || '', appDir: __dirname });
+      log('[GoogleDrive] Aberto no navegador: ' + url.split('?')[0]);
+      return { ok: true, via: r.cmd };
+    },
     /**
      * Abre um ficheiro no programa do sistema. Vídeo/áudio com VLC: abre pelo endereço local (não precisa do disco).
      * Sem VLC (ou outro tipo de ficheiro): abre pelo disco montado com o programa associado.
@@ -1174,6 +1227,7 @@ async function iniciarServidor(cfg, opts) {
       try { caminho = decodeURIComponent(caminho); } catch {}
       caminho = path.posix.normalize('/' + caminho.replace(/\\/g, '/'));
       if (caminho.length > 1) caminho = caminho.replace(/\/+$/, '');
+      caminho = caminhoNoDiscoCerto(caminho);
       let alvo;
       try { alvo = ficheiroNoDisco(caminho); } catch { return { ok: true, montado: false }; }
       if (!alvo.ficheiro) return { ok: true, montado: false, nome: alvo.nome };
@@ -1361,16 +1415,34 @@ async function iniciarServidor(cfg, opts) {
     if (!r || !r.ok) janelaAbrirAte = 0;
     return r;
   };
-  // Aviso de versão nova: GitHub releases/latest no arranque e uma vez por dia (desliga-se nas Definições).
-  const vigiaAtualizacoes = atualizacoes.criarVigia({ ligado: () => cfg.atualizacoesAuto !== false, log });
+  // Versão nova: GitHub releases/latest só no arranque (desliga-se nas Definições). O painel pergunta se quer
+  // atualizar; se sim, descarrega e abre o instalador certo (só quando o Teldra foi instalado, não no portátil
+  // nem no Teldra Live). A versão ignorada fica em cfg.atualizacaoIgnorada.
+  const vigiaAtualizacoes = atualizacoes.criarVigia({
+    ligado: () => cfg.atualizacoesAuto !== false && !quiosque.emQuiosque(),
+    podeInstalar: () => fs.existsSync(path.join(__dirname, 'instalado.txt')) && !quiosque.emQuiosque(),
+    ignorada: () => cfg.atualizacaoIgnorada || '',
+    ignorar: (v) => { cfg.atualizacaoIgnorada = String(v); gravarConfig(cfg); },
+    // «Descarregar atualizações automaticamente» (desligado por omissão): só descarrega; instalar é com o utilizador
+    descarregarAuto: () => cfg.atualizacoesDescarregar === true,
+    pastaDescargas: path.join(DIR, 'atualizacoes'),
+    log,
+  });
   const ctrlJanela = {
     atualizacoesEstado() { return vigiaAtualizacoes.estado(); },
     async atualizacoesProcurar() { return await vigiaAtualizacoes.procurar({ manual: true }); },
+    async atualizacoesResponder(body = {}) {
+      const acao = ['atualizar', 'depois', 'ignorar'].includes(body.acao) ? body.acao : 'depois';
+      return await vigiaAtualizacoes.responder(acao);
+    },
+    async atualizacoesCancelar() { return vigiaAtualizacoes.cancelar(); },
     janelaEstado() {
       // A bandeja pergunta isto a cada segundo: a velocidade de envio e receção vai junto (ícone e dica).
       return { abertas: server.janelas ? server.janelas.size : 0, aSair: aSair || reiniciando, ficaNaBandeja: cfg.aoFecharJanela !== 'sair', velocidade: Object.assign(velocimetro.estado(), {
         // Pausa pedida pelo Telegram (FloodWait ou limite sem Premium): a dica diz porque está a 0.
         pausaTelegram: !!(tg && typeof tg.pausaFloodSeg === 'function' && (() => { try { return tg.pausaFloodSeg() > 0; } catch { return false; } })()),
+        // Nome do ficheiro a subir e a descer, para a dica (pedido do Bruno, 15/12).
+        ficheiros: (() => { try { return envios.ficheirosEmCurso(); } catch { return { envio: null, rececao: null }; } })(),
       }) };
     },
     async janelaAbrir() {
@@ -1427,7 +1499,7 @@ async function iniciarServidor(cfg, opts) {
     async servidorSair(body = {}) {
       log(`Pedido para sair do ${TELDRA_NOME} (${body && body.origem ? String(body.origem).slice(0, 40) : 'sem origem'}).`);
       aSair = true;
-      setTimeout(() => { desligar({}); }, 300);
+      setTimeout(() => { desligar({ instalarAtualizacao: true }); }, 300);
       return { ok: true };
     },
   };
@@ -1438,7 +1510,7 @@ async function iniciarServidor(cfg, opts) {
     if (n > 0 || reiniciando) return;
     temporizadorJanela = setTimeout(() => {
       if ((server.janelas ? server.janelas.size : 0) > 0 || reiniciando) return;
-      if (cfg.aoFecharJanela === 'sair') { log('Janela do painel fechada: a sair (definição «Ao fechar o painel: sair»).'); desligar({}); }
+      if (cfg.aoFecharJanela === 'sair') { log('Janela do painel fechada: a sair (definição «Ao fechar o painel: sair»).'); desligar({ instalarAtualizacao: true }); }
       else if (!bandeja) log('Janela do painel fechada; o Teldra continua a correr em segundo plano.');
     }, 5000);
   };
@@ -2258,6 +2330,8 @@ async function iniciarServidor(cfg, opts) {
         syncPaused: !!cfg.syncPaused,
         aoFecharJanela: cfg.aoFecharJanela === 'sair' ? 'sair' : 'bandeja',
         atualizacoesAuto: cfg.atualizacoesAuto !== false,
+        atualizacoesDescarregar: cfg.atualizacoesDescarregar === true,
+        atualizacoesPodeInstalar: fs.existsSync(path.join(__dirname, 'instalado.txt')) && !quiosque.emQuiosque(),
         miniaturasVideo: cfg.miniaturasVideo !== false,
         conversaoVideo: conversaoVideo.obterPreferencia(),
         conversaoGuardar: conversaoVideo.obterGuardar(),
@@ -2293,6 +2367,12 @@ async function iniciarServidor(cfg, opts) {
         cfg.atualizacoesAuto = body.atualizacoesAuto;
         gravarConfig(cfg);
         if (body.atualizacoesAuto) vigiaAtualizacoes.procurar().catch(() => {});
+      }
+      if (typeof body.atualizacoesDescarregar === 'boolean') {
+        cfg.atualizacoesDescarregar = body.atualizacoesDescarregar;
+        gravarConfig(cfg);
+        log(`[Atualizações] Descarregar automaticamente: ${body.atualizacoesDescarregar ? 'ligado' : 'desligado'}.`);
+        if (body.atualizacoesDescarregar) vigiaAtualizacoes.descarregarSeFor();
       }
       if (typeof body.miniaturasVideo === 'boolean') {
         cfg.miniaturasVideo = body.miniaturasVideo;
@@ -2640,12 +2720,28 @@ async function iniciarServidor(cfg, opts) {
   const sincronizacao = new Sincronizacao({
     ficheiro: path.join(DIR, 'sincronizacao.json'),
     log: (...m) => log(...m),
-    servidorDe: (caminho) => {
-      const m = /^\/_disco\/(-?[0-9]+)(\/.*)?$/.exec(String(caminho || ''));
-      if (!m) return { srv: server, caminho };
-      const q = painel.get(String(m[1]));
-      return q ? { srv: q.srv, caminho: m[2] || '/' } : null;
+    // Cada sincronização guarda o disco Telegram (discoId) onde está o destino. Com vários discos no painel, o disco
+    // ativo pode mudar (caso real de 13/12: «/Telegram/Vídeos» passou a apontar para outro disco e a comparação
+    // queria reenviar 3 TB). Com discoId, o destino segue sempre o mesmo disco, seja ele o ativo ou um do painel.
+    servidorDe: (caminho, discoId) => {
+      const c = String(caminho || '/');
+      const m = /^\/_disco\/(-?[0-9]+)(\/.*)?$/.exec(c);
+      const sr = ponte && ponte.subRaiz && ponte.subRaiz !== '/' ? ponte.subRaiz : '';
+      const gsr = gdrive && gdrive.subRaiz && gdrive.subRaiz !== '/' ? gdrive.subRaiz : '';
+      const dentroDe = (p, raiz) => (raiz && (p.toLowerCase() === raiz.toLowerCase() || p.toLowerCase().startsWith(raiz.toLowerCase() + '/')) ? (p.slice(raiz.length) || '/') : null);
+      const ehDrive = !m && gsr && dentroDe(c, gsr) !== null;
+      const dentro = m ? (m[2] || '/') : (dentroDe(c, sr) !== null ? dentroDe(c, sr) : c);
+      const idCaminho = m ? String(m[1]) : (ehDrive ? '' : idAtivo());
+      const principal = () => ({ srv: server, caminho: sr ? (dentro === '/' ? sr : sr + dentro) : dentro, discoId: idAtivo(), discoNome: ponte?.estado?.canal?.title || '' });
+      const doPainel = (id) => { const q = painel.get(String(id)); return q ? { srv: q.srv, caminho: dentro, discoId: String(id), discoNome: q.disco.title || '' } : null; };
+      const id = discoId ? String(discoId) : idCaminho;
+      if (ehDrive && !discoId) return { srv: server, caminho: c, discoId: '', discoNome: 'Google Drive' };
+      if (id && id === idAtivo()) return m ? principal() : { ...principal(), caminho: c };
+      if (id) return doPainel(id);
+      return { srv: server, caminho: c, discoId: '', discoNome: '' };
     },
+    // Todos os discos Telegram abertos, com o mesmo caminho dentro de cada um (para descobrir o disco das sincronizações antigas).
+    discosAbertos: () => [idAtivo(), ...painel.keys()].filter(Boolean),
   });
   server.sincronizacao = sincronizacao;
   sincronizacao.iniciarAgendamento();
@@ -2724,24 +2820,9 @@ async function iniciarServidor(cfg, opts) {
     log('Janela do painel aberta.');
   }
 
-  // Releitura completa e lenta (3 s por página) numa cópia do índice; só uma de cada vez.
+  // Releitura completa e lenta (3 s por página) numa cópia do índice; um disco de cada vez (src/releitura.js).
   function releituraEmSegundoPlano(p) {
-    if (!p || releituraEmCurso === p) return;
-    releituraEmCurso = p;
-    metaInfo.releituraEmCurso = true;
-    (async () => {
-      try {
-        log('[Telegram] A reler o canal todo em segundo plano...');
-        const r = await p.varreduraTotalSombra();
-        if (ponte !== p) return;
-        if (r.ok) { reaplicarIndice(); log(`[Telegram] Canal relido: ${r.lidas} mensagem(ns).`); }
-        else if (r.motivo) log('[Telegram] Releitura do canal adiada:', r.motivo);
-      } catch (e) {
-        log('[Telegram] Falha ao reler o canal em segundo plano:', e.message);
-      } finally {
-        if (releituraEmCurso === p) { releituraEmCurso = null; metaInfo.releituraEmCurso = false; }
-      }
-    })();
+    filaReleitura.pedir(p, () => { if (ponte === p) reaplicarIndice(); }, { ativa: () => ponte === p });
   }
 
   // Releitura completa do canal do Telegram em segundo plano (o arranque usou o índice guardado).
@@ -2760,7 +2841,7 @@ async function iniciarServidor(cfg, opts) {
         if (gdrive.cache.startPageToken) await gdrive.varreduraIncremental();
         else await gdrive.varreduraTotal();
         gdrive.lastError = '';
-        reaplicarIndice();
+        reaplicarIndice('gdrive');
         const rz = gdrive.resumo();
         log(`[GoogleDrive] Ativo em "${gdrive.subRaiz}": ${rz.ficheiros} ficheiro(s), ${rz.pastas} pasta(s).`);
       } catch (e) {
@@ -2784,7 +2865,7 @@ async function iniciarServidor(cfg, opts) {
         const r = await gdrive.varreduraIncremental();
         gdrive.lastError = '';
         if (r.ok && r.mudancas > 0) {
-          reaplicarIndice();
+          reaplicarIndice('gdrive');
           log(`[GoogleDrive] Tempo real: +${r.mudancas} alteração(ões) sincronizada(s).`);
         }
       } catch (e) {
@@ -2797,7 +2878,7 @@ async function iniciarServidor(cfg, opts) {
       try {
         const r = await ponte.varreduraIncremental();
         if (r.ok && r.lidas > 0) {
-          reaplicarIndice();
+          reaplicarIndice('telegram');
           log(`[Telegram] Novidades detetadas (+${r.lidas} msg); árvore atualizada.`);
         } else if (r && !r.ok && r.motivo === 'canal não encontrado') {
           reaplicarIndice();
@@ -2823,7 +2904,9 @@ async function iniciarServidor(cfg, opts) {
   }, 15 * 1000);
 
   let saindo = false;
-  const desligar = async ({ manterJanela = false, codigo = 0 } = {}) => {
+  // instalarAtualizacao: saída pedida pelo utilizador (Sair, fechar o painel com «sair»); se houver uma versão
+  // descarregada à espera, o instalador abre no fim, já com os discos desmontados (nunca nos sinais nem no reiniciar).
+  const desligar = async ({ manterJanela = false, codigo = 0, instalarAtualizacao = false } = {}) => {
     if (saindo) return;
     saindo = true;
     aSair = true;
@@ -2840,6 +2923,7 @@ async function iniciarServidor(cfg, opts) {
     try { await server.close(); } catch {}
     try { fs.rmSync(ARQ_SERVIDOR, { force: true }); } catch {}
     try { if (tg) await tg.disconnect(); } catch {}
+    if (instalarAtualizacao) { try { await vigiaAtualizacoes.instalarAoSair(); } catch {} }
     process.exit(codigo);
   };
   process.on('SIGINT', () => { log('Sinal SIGINT recebido (Ctrl+C ou consola)'); desligar({}); });

@@ -318,9 +318,23 @@ function mostrarConflitoAtual() {
   if (!resto.length) return terminarConflitos();
   const c = resto[0];
   document.getElementById('conflitoNome').textContent = c.rel;
-  document.getElementById('conflitoExistente').textContent = bytesLegiveis(c.existente.tamanho) + ' · ' + dataLegivel(c.existente.mtime);
+  document.getElementById('conflitoExistente').textContent = bytesLegiveis(c.existente.tamanho) + ' · ' + dataLegivel(c.existente.mtime)
+    + (c.existente.incompleto ? ' · ⚠ ' + i18n('incompleto') + ' (' + c.existente.partesVisiveis + '/' + c.existente.partCount + ' ' + i18n('partes') + ')' : '');
   document.getElementById('conflitoNovo').textContent = bytesLegiveis(c.novo.tamanho) + ' · ' + dataLegivel(c.novo.mtime);
   document.getElementById('conflitoIgualAviso').style.display = c.igual ? 'block' : 'none';
+  // Envio cortado a meio do mesmo tamanho: o botão principal continua o envio (o servidor confirma que é o
+  // mesmo ficheiro e sobe só as partes em falta; se não for, envia-o inteiro).
+  const ex = c.existente || {};
+  const continuar = !!ex.incompleto && ex.tamanho === c.novo.tamanho;
+  const faltam = Math.max(0, (ex.partCount || 0) - (ex.partesVisiveis || 0));
+  const avisoInc = document.getElementById('conflitoIncompletoAviso');
+  avisoInc.style.display = ex.incompleto ? 'block' : 'none';
+  avisoInc.textContent = !ex.incompleto ? '' : continuar
+    ? i18n('O envio anterior ficou a meio. «Continuar envio» sobe só as partes em falta, se o ficheiro for o mesmo; se não for, envia-o inteiro.')
+    : i18n('O envio anterior ficou a meio e o ficheiro novo é diferente: «Substituir» envia-o inteiro e apaga o incompleto.');
+  const bSub = document.getElementById('conflitoSubstituir');
+  bSub.textContent = continuar ? i18n('Continuar envio (faltam ' + faltam + ' partes)') : i18n('Substituir');
+  bSub.title = continuar ? i18n('Sobe só as partes que faltam') : i18n('O novo troca o que está no disco');
   document.getElementById('conflitoTodosN').textContent = resto.length > 1 ? '(' + resto.length + ')' : '';
   document.getElementById('conflitoTodosBox').style.display = resto.length > 1 ? 'flex' : 'none';
 }

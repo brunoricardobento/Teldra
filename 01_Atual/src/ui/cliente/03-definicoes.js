@@ -427,10 +427,24 @@ function tituloDiscoAtivo() {
   const pt = state.status && state.status.mounts ? state.status.mounts.telegram : '';
   return d.nome + (pt ? ' (' + pt + ')' : '');
 }
+/** Com 2 ou mais discos Telegram no painel, o topo diz o que se vê (os nomes, ou «N discos Telegram»)
+ *  em vez de só o disco de destino, que enganava. Devolve '' com um só disco. */
+function tituloVariosDiscos() {
+  const d = discoAtivoAtual();
+  const outros = discosSecundariosNoPainel();
+  if (!d || !outros.length) return '';
+  const nomes = [d.nome].concat(outros.map(function (x) { return x.nome; }));
+  const juntos = nomes.join(' + ');
+  return (nomes.length <= 3 && juntos.length <= 48) ? juntos : i18n('{} discos Telegram').replace('{}', nomes.length);
+}
 /** Nome da raiz: "Meu Drive" na vista fundida; o nome e a letra do disco quando só se vê o Telegram. */
 function nomeRaizDrive() {
   const eff = new Set(state.activeSources && state.activeSources.length ? state.activeSources : effectiveSources());
-  if (eff.has('telegram') && !eff.has('gdrive')) return tituloDiscoAtivo() || i18n('Meu Drive');
+  if (eff.has('telegram') && !eff.has('gdrive')) {
+    const varios = tituloVariosDiscos();
+    if (varios) return i18n('Meu Drive') + ' · ' + varios;
+    return tituloDiscoAtivo() || i18n('Meu Drive');
+  }
   return i18n('Meu Drive');
 }
 function telegramNoPainel() {
@@ -845,6 +859,12 @@ async function refreshSettings() {
 
     document.getElementById('chkAutoStart').checked = !!s.autoStart;
     { const c = document.getElementById('chkAtualizacoes'); if (c) c.checked = s.atualizacoesAuto !== false; }
+    {
+      // «Descarregar atualizações automaticamente»: só no Teldra instalado (o portátil atualiza-se à mão)
+      const c = document.getElementById('chkAtualizacoesDescarregar');
+      if (c) c.checked = s.atualizacoesDescarregar === true;
+      for (const id of ['lblAtualizacoesDescarregar', 'txtAtualizacoesDescarregar']) { const el = document.getElementById(id); if (el) el.hidden = !s.atualizacoesPodeInstalar; }
+    }
     document.getElementById(s.aoFecharJanela === 'sair' ? 'radFecharSair' : 'radFecharBandeja').checked = true;
     const cmv = document.getElementById('chkMiniVideo');
     if (cmv) { cmv.checked = s.miniaturasVideo !== false; cmv.disabled = !(s.componentes && s.componentes.ffmpeg); }

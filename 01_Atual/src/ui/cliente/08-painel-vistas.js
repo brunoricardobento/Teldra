@@ -253,7 +253,7 @@ function renderDetalhes(el, mostrarPasta) {
       + '<td class="c-nome" title="' + esc(it.name) + '"><div class="row-name">'
       + '<button class="star-btn ' + (it.fav ? 'on' : '') + '" onclick="event.stopPropagation();toggleStar(' + idx + ')" title="Estrela">' + (it.fav ? '★' : '☆') + '</button>'
       + '<span>' + fileEmoji(it.category) + '</span><span class="nome-txt" translate="no">' + esc(it.name) + '</span>'
-      + cloudBadgeHtml(it) + (it.partCount > 1 ? '<span class="badge td">' + it.partCount + 'p</span>' : '')
+      + cloudBadgeHtml(it) + partesBadgeHtml(it)
       + '</div></td>'
       + (mostrarPasta ? '<td onclick="event.stopPropagation()" title="' + esc(locPath) + '"><span class="crumb" data-path="' + esc(locPath) + '" onclick="go(this.dataset.path)">📁 ' + esc(locPath === '/' ? i18n('Meu Drive') : locPath) + '</span></td>' : '')
       + '<td>' + fmtDataCompleta(it.mtime) + '</td>'

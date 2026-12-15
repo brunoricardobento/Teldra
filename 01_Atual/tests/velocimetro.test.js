@@ -53,11 +53,34 @@ const pst = ps.toString();
 assert.ok(pst.includes('$vigia.Interval = 1000'));
 assert.ok(pst.includes("foreach ($m in 'up', 'down', 'both')"));
 assert.ok(pst.includes('Atualizar-Velocidade $e.velocidade'));
-assert.ok(pst.includes('$texto.Length -gt 63'));
 
 // Bandeja Linux: setas de rede no ícone, velocidade ao lado no Cinnamon (XApp), a cada segundo.
 const py = ler('scripts/bandeja-linux.py');
 assert.ok(py.includes("'network-transmit-receive'") && py.includes('icone.set_label(rotulo)'));
 assert.ok(py.includes('GLib.timeout_add(1000, vigiar)'));
+
+// Nome do ficheiro na dica (15/12): o servidor diz qual sobe e qual desce; as bandejas mostram-no.
+const envios = require('../src/envios');
+envios._repor();
+const t0b = Date.now();
+const falso = { _activeList: () => [
+  { type: 'enviando (Telegram td1:)', name: 'b.mkv', done: 0, total: 100, started: t0b - 5000 },
+  { type: 'enviando (Telegram td1:)', name: 'a.mkv', done: 43, total: 100, started: t0b - 1000 },
+  { type: 'sincronização', name: 'c.jpg', done: 1, total: 10, started: t0b },
+  { type: 'baixando', name: 'filme.mp4', done: 5, total: 50, started: t0b },
+  { type: 'baixando', name: 'filme.mp4', done: 0, total: 50, started: t0b },
+  { type: 'recebendo', name: 'nao-conta.bin', done: 5, total: 50, started: t0b - 9000 },
+] };
+envios.registarServidor(falso);
+const fe = envios.ficheirosEmCurso();
+assert.deepStrictEqual(fe.envio, { nome: 'a.mkv', mais: 2, pct: 43 }, 'o que já anda, com % e +N');
+assert.deepStrictEqual(fe.rececao, { nome: 'filme.mp4', mais: 0 }, 'leituras do mesmo ficheiro contam uma vez, sem %');
+envios._repor();
+assert.deepStrictEqual(envios.ficheirosEmCurso(), { envio: null, rececao: null });
+assert.ok(/ficheiros: \(\(\) => \{ try \{ return envios\.ficheirosEmCurso\(\)/.test(ler('server.js')), 'janela/estado leva os nomes');
+const ps2 = ps.toString();
+assert.ok(ps2.includes('Linha-Ficheiro $fs.envio') && ps2.includes('Linha-Ficheiro $fs.rececao'), 'Windows: nome na dica');
+assert.ok(ps2.includes("GetField('text'") && ps2.includes('$texto.Length -gt 127'), 'Windows: dica até 127 caracteres');
+assert.ok(py.includes("linha_ficheiro(fs.get('envio'))") && py.includes("linha_ficheiro(fs.get('rececao'))"), 'Linux: nome na dica');
 
 console.log('velocimetro: OK');

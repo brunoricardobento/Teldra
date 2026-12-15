@@ -50,6 +50,8 @@ fi
 # Arranca o servidor em segundo plano, desligado deste terminal, para a janela
 # poder fechar sozinha (os discos continuam montados).
 mkdir -p "$DADOS"
+# Guarda os registos da sessão anterior (se o Teldra caiu, o erro fica em servidor-err-anterior.log).
+for f in servidor servidor-err; do [ -f "$DADOS/$f.log" ] && cp -f "$DADOS/$f.log" "$DADOS/$f-anterior.log"; done
 ANTES=$(stat -c %Y "$SRV" 2>/dev/null || echo 0)
 setsid nohup node "$DIR/server.js" serve --porta 8388 --montar auto --abrir-ui \
   >"$DADOS/servidor.log" 2>"$DADOS/servidor-err.log" < /dev/null &

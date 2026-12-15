@@ -141,4 +141,28 @@ async function panorama() {
 
 function _repor() { lote = null; servidores.clear(); montagens.clear(); fontesFila.clear(); }
 
-module.exports = { registarServidor, retirarServidor, registarFonteFila, registarMontagem, retirarMontagem, envioTerminado, panorama, _repor };
+const TIPO_SUBIDA = /^(enviando|guardando|sincroniza)/;
+const TIPO_DESCIDA = /^(baixando|a transmitir)/;
+
+/**
+ * Para a dica do ícone da bandeja: o ficheiro que está a subir e o que está a descer.
+ * { envio: { nome, pct, mais } | null, rececao: { nome, mais } | null }. «mais» = outros ao mesmo tempo.
+ * Escolhe o que já começou a andar e, entre esses, o mais antigo (o que está a correr há mais tempo).
+ * As leituras (rececao) são pedaços do disco montado: a percentagem não diz nada, por isso não vai.
+ */
+function ficheirosEmCurso() {
+  const ativos = ativosDeTodos();
+  const escolher = (re, comPct) => {
+    const l = ativos.filter((t) => re.test(String(t.type || '')) && t.name);
+    if (!l.length) return null;
+    l.sort((a, b) => ((Number(b.done) > 0) - (Number(a.done) > 0)) || ((a.started || 0) - (b.started || 0)));
+    const t = l[0];
+    const nomes = new Set(l.map((x) => x.name));
+    const r = { nome: String(t.name), mais: nomes.size - 1 };
+    if (comPct && Number(t.total) > 0) r.pct = Math.max(0, Math.min(100, Math.floor((Number(t.done) || 0) * 100 / Number(t.total))));
+    return r;
+  };
+  return { envio: escolher(TIPO_SUBIDA, true), rececao: escolher(TIPO_DESCIDA, false) };
+}
+
+module.exports = { ficheirosEmCurso, registarServidor, retirarServidor, registarFonteFila, registarMontagem, retirarMontagem, envioTerminado, panorama, _repor };

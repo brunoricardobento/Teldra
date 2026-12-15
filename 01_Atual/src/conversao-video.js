@@ -319,11 +319,15 @@ async function verificarMp4(mp4, duracaoOriginal) {
   if (!v || String(v.codec_name).toLowerCase() !== 'h264') return { ok: false, motivo: 'o MP4 não tem imagem H.264' };
   const d = Number(j.format && j.format.duration) || 0;
   const o = Number(duracaoOriginal) || 0;
-  if (o > 0 && Math.abs(d - o) > Math.max(2, o * 0.01)) return { ok: false, motivo: `duração diferente (${Math.round(d)} s em vez de ${Math.round(o)} s)` };
+  if (o > 0 && Math.abs(d - o) > Math.max(2, o * 0.01)) return { ok: false, motivo: `duração diferente (${Math.round(d)} s em vez de ${Math.round(o)} s)`, duracao: d, original: o };
   return { ok: true, motivo: '' };
 }
 
 const PASTA_CONVERSAO = '.teldra-conversao';
+// Discos sem Reciclagem (pens, cartões SD, discos de rede): o original vai para esta pasta na raiz do disco.
+const PASTA_ORIGINAIS = 'Teldra - originais convertidos';
+// MP4 que chumbaram na verificação: ficam aqui (na raiz do disco do original) para o utilizador os ver e decidir.
+const PASTA_COM_ERRO = '.teldra-com-erro';
 const FOLGA_ESPACO = 512 * 1024 * 1024;
 
 /** Raiz do disco (ponto de montagem) onde está [ficheiro]: sobe enquanto o dispositivo for o mesmo. */
@@ -398,9 +402,28 @@ function paraReciclagemDoPc(ficheiro) {
     const fim = (e) => (e ? reject(e) : (fs.existsSync(ficheiro) ? reject(new Error('o ficheiro continua no sítio')) : resolve()));
     if (process.platform === 'win32') {
       // Caminho passado por variável de ambiente (sem problemas de aspas nem acentos). Só ASCII no script (PowerShell 5.1).
-      const ps = 'Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:TELDRA_RECICLAR, \'OnlyErrorDialogs\', \'SendToRecycleBin\')';
-      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps],
-        { windowsHide: true, timeout: 60000, env: { ...process.env, TELDRA_RECICLAR: ficheiro } }, (e) => fim(e));
+      // Só os discos fixos têm Reciclagem: numa pen, cartão SD ou disco de rede o Windows apagaria de vez sem
+      // perguntar. Aí sai com o código 3 e o ficheiro fica intacto (quem chama decide o que fazer).
+      const ps = 'try { $d = New-Object System.IO.DriveInfo([System.IO.Path]::GetPathRoot($env:TELDRA_RECICLAR)); if ($d.DriveType -ne \'Fixed\') { exit 3 } } catch { exit 3 }; '
+        + 'Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:TELDRA_RECICLAR, \'OnlyErrorDialogs\', \'SendToRecycleBin\')';
+      // spawn com stdio ignorado e prazo próprio: com execFile, uma janela do Windows aberta pelo DeleteFile (ficheiro em
+      // uso, confirmação…) podia deixar a promessa por resolver para sempre e o envio da sincronização parado (caso real 15/12).
+      const { spawn } = require('child_process');
+      const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps],
+        { windowsHide: true, stdio: 'ignore', env: { ...process.env, TELDRA_RECICLAR: ficheiro } });
+      let acabou = false;
+      const prazo = setTimeout(() => {
+        if (acabou) return;
+        acabou = true;
+        try { execFile('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true }, () => {}); } catch {}
+        reject(Object.assign(new Error('o Windows não respondeu em 60 s (pode ter aberto uma janela a pedir confirmação)'), { code: 'ETIMEDOUT' }));
+      }, 60000);
+      p.on('error', (e) => { if (acabou) return; acabou = true; clearTimeout(prazo); reject(e); });
+      p.on('exit', (code) => {
+        if (acabou) return; acabou = true; clearTimeout(prazo);
+        if (code === 3) return reject(Object.assign(new Error('este disco não tem Reciclagem'), { code: 'ESEMRECICLAGEM' }));
+        fim(code ? new Error('o PowerShell terminou com o código ' + code) : null);
+      });
     } else {
       execFile('gio', ['trash', ficheiro], { timeout: 60000 }, (e) => {
         if (e && e.code === 'ENOENT') return execFile('trash-put', [ficheiro], { timeout: 60000 }, (e2) => fim(e2));
@@ -415,7 +438,7 @@ function paraReciclagemDoPc(ficheiro) {
  * com as legendas de texto embutidas passadas para mov_text. Devolve o caminho do MP4.
  * Com remux, a imagem H.264 é copiada tal como está (só muda o contentor e, se preciso, o som).
  */
-async function converter(entrada, info, { onProgresso, sinal, pastaTmp, leve = false, remux = false } = {}) {
+async function converter(entrada, info, { onProgresso, sinal, pastaTmp, leve = false, remux = false, onCodificador } = {}) {
   const saida = path.join(pastaTmp || path.dirname(entrada), 'conv-' + crypto.randomBytes(6).toString('hex') + '.mp4');
   const duracao = (info && info.duracao) || 0;
   let ultimoErro = null;
@@ -427,6 +450,7 @@ async function converter(entrada, info, { onProgresso, sinal, pastaTmp, leve = f
     '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', saida];
   for (const cod of (remux ? ['copy'] : codificadores())) {
     // Primeiro com as legendas de texto embutidas; se não passarem para mov_text (imagens), sem elas.
+    if (onCodificador) try { onCodificador(cod); } catch {}
     for (const legendas of [true, false]) {
       try {
         await correrFfmpeg(montar(cod, legendas), duracao, onProgresso, sinal);
@@ -479,5 +503,5 @@ module.exports = {
   perguntar, responder, listaPerguntas,
   configurarGuardar, obterGuardar, definirGuardar, guardarCopia, PASTA_MP4_PADRAO,
   FORMATO_NATIVO, decidirMp4, analisarParaMp4, estimarSegundos, verificarMp4,
-  PASTA_CONVERSAO, raizDoDisco, pastaTemporariaPara, limparPastaConversao, moverFicheiro, paraReciclagemDoPc,
+  PASTA_CONVERSAO, PASTA_ORIGINAIS, PASTA_COM_ERRO, raizDoDisco, espacoLivre, pastaTemporariaPara, limparPastaConversao, moverFicheiro, paraReciclagemDoPc,
 };

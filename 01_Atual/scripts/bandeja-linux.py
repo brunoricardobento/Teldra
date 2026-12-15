@@ -212,19 +212,42 @@ def por_icone(nome):
         pass
 
 
+def encurtar(n, maxi):
+    if len(n) <= maxi:
+        return n
+    fim = min(10, maxi // 3)
+    return n[:maxi - fim - 1] + '…' + n[-fim:]
+
+
+def linha_ficheiro(f, maxi=48):
+    # Nome do ficheiro a subir ou a descer (pedido do Bruno, 15/12), com % e «+N» se houver mais.
+    if not f or not f.get('nome'):
+        return ''
+    extra = ''
+    if f.get('pct') is not None:
+        extra += ' (%s%%)' % f['pct']
+    if f.get('mais'):
+        extra += ' +%s' % f['mais']
+    return '  ·  ' + encurtar(str(f['nome']), maxi - len(extra)) + extra
+
+
 def mostrar_velocidade(v):
     modo, dica, rotulo = '', 'Teldra', ''
     if v:
         up, down = bool(v.get('ativoEnvio')), bool(v.get('ativoRececao'))
         modo = 'both' if up and down else 'up' if up else 'down' if down else ''
-        partes = []
+        fs = v.get('ficheiros') or {}
+        partes, linhas = [], []
         if up or (v.get('pausaTelegram') and not down):
             partes.append('↑ ' + fmt_vel(v.get('envio')))
+            linhas.append(partes[-1] + linha_ficheiro(fs.get('envio')))
         if down:
             partes.append('↓ ' + fmt_vel(v.get('rececao')))
+            linhas.append(partes[-1] + linha_ficheiro(fs.get('rececao')))
         if partes:
+            # Ao lado do ícone (Cinnamon) só a velocidade; os nomes ficam na dica.
             rotulo = '  '.join(partes)
-            dica = 'Teldra\n' + '  ·  '.join(partes)
+            dica = 'Teldra\n' + '\n'.join(linhas)
         if v.get('pausaTelegram'):
             modo = modo or 'up'
             dica += '\n' + txt('Pausa pedida pelo Telegram', 'Paused by Telegram', '按 Telegram 要求暂停')

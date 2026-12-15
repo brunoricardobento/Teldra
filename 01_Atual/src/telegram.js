@@ -67,8 +67,13 @@ class RateLimiter {
     this.last = Date.now();
   }
 
-  async acquire() {
-    // Fast path: há pelo menos 1 token disponível?
+  /**
+   * `peso`: quantos tokens custa o pedido (1 por omissão). Os pedaços de envio pesam pelo tamanho
+   * (512 KB = 1): o gramJS usa pedaços de 128 KB até 100 MB e de 256 KB até 750 MB, e a contar 1 token
+   * por pedaço o limite de 20/s travava esses envios em 2,5 e 5 MB/s.
+   */
+  async acquire(peso = 1) {
+    const custo = Math.min(1, Math.max(0.05, Number(peso) || 1));
     for (;;) {
       const now = Date.now();
       const elapsed = now - this.last;
@@ -76,14 +81,20 @@ class RateLimiter {
         this.tokens = Math.min(this.burst, this.tokens + elapsed / this.intervalMs);
         this.last = now;
       }
-      if (this.tokens >= 1) {
-        this.tokens -= 1;
+      if (this.tokens >= custo) {
+        this.tokens -= custo;
         return;
       }
-      const faltaMs = (1 - this.tokens) * this.intervalMs;
+      const faltaMs = (custo - this.tokens) * this.intervalMs;
       await new Promise((r) => setTimeout(r, Math.max(1, Math.ceil(faltaMs))));
     }
   }
+}
+
+/** Peso de um pedaço de envio nos Limites de Taxa: o tamanho em relação a 512 KB (máximo 1). */
+function pesoPedaco(req) {
+  const n = req && req.bytes ? req.bytes.length : 0;
+  return n > 0 ? Math.min(1, n / (512 * 1024)) : 1;
 }
 
 /** Valida e normaliza a configuração de rate limiting (padrão do projeto: 50 ms · burst 10 · 8 workers). */
@@ -221,7 +232,7 @@ class TelegramStorage {
         if (!/^Save(Big)?FilePart$/.test(tipo)) return s.send(req, ...rest);
         const t0 = Date.now();
         self._atualizarRecuperacao();
-        await self.rateLimiter.acquire();
+        await self.rateLimiter.acquire(pesoPedaco(req));
         cronometro.estat.taxaMs += Date.now() - t0;
         cronometro.estat.rpcN++;
         cronometro.estat.tipos[tipo] = (cronometro.estat.tipos[tipo] || 0) + 1;
@@ -551,13 +562,32 @@ class TelegramStorage {
     }
     const size = fs.statSync(localPath).size;
     const file = new CustomFile(displayName || path.basename(localPath), size, localPath);
-    const msg = await this.client.sendFile(ref ? this._peerDe(ref) : this.peer, {
+    // Vigia: o gramJS pode ficar à espera para sempre numa ligação morta (caso real 15/12: um MP4 parado a 44 MB e
+    // a sincronização encravada, nem «Cancelar já» a soltava). Sem progresso durante ENVIO_PARADO_MS (fora das
+    // pausas do Telegram), desiste com ETIMEDOUT; se o envio abandonado ainda acabar, a mensagem é apagada.
+    const peer = ref ? this._peerDe(ref) : this.peer;
+    let ultimo = Date.now(), abandonado = false, vigia = null;
+    const envio = this.client.sendFile(peer, {
       file,
       caption: (caption || '').slice(0, 1024),
       forceDocument: true,
       workers: this.uploadWorkersEfetivos(),
-      progressCallback: onProgress ? (p) => onProgress(Number(p)) : undefined,
+      progressCallback: (p) => { ultimo = Date.now(); if (onProgress) onProgress(Number(p)); },
     });
+    const parado = new Promise((_, reject) => {
+      vigia = setInterval(() => {
+        if (this.floodState.active && Date.now() < (this.floodState.cooldownUntil || 0)) { ultimo = Date.now(); return; }
+        if (Date.now() - ultimo < (this.envioParadoMs || 120000)) return;
+        abandonado = true;
+        reject(Object.assign(new Error('o envio parou (sem progresso há ' + Math.round((Date.now() - ultimo) / 1000) + ' s): ligação ao Telegram presa'), { code: 'ETIMEDOUT' }));
+      }, 5000);
+    });
+    envio.then((m) => {
+      if (!abandonado || !m) return;
+      this.client.deleteMessages(peer, [m.id], { revoke: true }).then(() => { if (typeof this.log === 'function') this.log(`[Envio] "${displayName}": o envio abandonado acabou por chegar; apaguei a mensagem duplicada.`); }, () => {});
+    }, () => {});
+    let msg;
+    try { msg = await Promise.race([envio, parado]); } finally { clearInterval(vigia); }
     this._msgCache.set((ref ? `${ref.type}${ref.id || ''}` : 'tdc') + ':' + msg.id, { msg, at: Date.now() });
     return { msgId: msg.id, size };
   }

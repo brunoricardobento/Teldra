@@ -145,7 +145,7 @@ t('Os avisos reais do Telegram (gramJS) são traduzidos para apagadas / editada 
 t('O servidor liga os avisos ao entrar no Telegram e o painel volta a listar quando o índice muda', async () => {
   const srv = fs.readFileSync(path.join(RAIZ, 'server.js'), 'utf8');
   assert.ok(/await tg\.connect\(\);\s*\n\s*ligarVigiaTelegram\(tg\);/.test(srv), 'ligarVigiaTelegram(tg) depois de ligar');
-  assert.ok(/function reaplicarIndice\(\) \{\s*\n\s*metaInfo\.versaoIndice/.test(srv), 'reaplicarIndice muda a versão do índice');
+  assert.ok(/function reaplicarIndice\(so\) \{\s*\n\s*metaInfo\.versaoIndice/.test(srv), 'reaplicarIndice muda a versão do índice');
   const wd = fs.readFileSync(path.join(RAIZ, 'src/webdav.js'), 'utf8');
   assert.ok(wd.includes('versaoIndice: this.metaInfo.versaoIndice'), '/_api/transferencias manda a versão do índice');
   const cl = fs.readFileSync(path.join(RAIZ, 'src/ui/cliente/13-transferencias.js'), 'utf8');

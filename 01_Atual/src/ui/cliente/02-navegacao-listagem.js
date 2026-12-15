@@ -109,7 +109,11 @@ async function loadStatus() {
     const rootPill = document.getElementById('rootCloudPill');
     if (eff.has('telegram') && eff.has('gdrive')) rootPill.textContent = 'Fundido';
     else if (eff.has('gdrive')) rootPill.textContent = 'Google Drive';
-    else if (eff.has('telegram')) rootPill.textContent = tituloDiscoAtivo() || 'Telegram';
+    else if (eff.has('telegram')) {
+      // Com vários discos no painel, o selo diz o disco de destino (para onde vão os ficheiros novos).
+      const dDest = discoAtivoAtual();
+      rootPill.textContent = (dDest && discosSecundariosNoPainel().length) ? i18n('Destino: {}').replace('{}', dDest.nome) : (tituloDiscoAtivo() || 'Telegram');
+    }
     else rootPill.textContent = '—';
 
     const partsStats = [];
@@ -348,7 +352,7 @@ function updateChrome() {
   const eff = new Set(state.activeSources.length ? state.activeSources : effectiveSources());
   const modeLabel = (eff.has('telegram') && eff.has('gdrive'))
     ? '🔀 Vista Fundida · Telegram + Google Drive'
-    : (eff.has('gdrive') ? '☁️ Google Drive · Tempo real (API v3)' : ('✈️ ' + (tituloDiscoAtivo() || 'Telegram') + ' (compatível com o formato TeleDrive)'));
+    : (eff.has('gdrive') ? '☁️ Google Drive · Tempo real (API v3)' : ('✈️ ' + (tituloVariosDiscos() || tituloDiscoAtivo() || 'Telegram') + ' (compatível com o formato TeleDrive)'));
 
   if (state.isTrash) {
     badge.className = 'banner-mode';
@@ -368,7 +372,9 @@ function updateChrome() {
   }
 
   const crumbsEl = document.getElementById('crumbs');
-  if (state.isTrash) {
+  if (crumbsEl.classList.contains('a-editar')) {
+    // A caixa do caminho está aberta (editarCaminho): não a apagar a meio da escrita.
+  } else if (state.isTrash) {
     crumbsEl.innerHTML = '<span class="crumb current">♻️ Reciclagem</span>';
   } else if (state.path === '/_recent') {
     crumbsEl.innerHTML = '<span class="crumb current">🕐 Recentes</span>';
@@ -441,6 +447,16 @@ function seloChaveAntigaHtml(it, curto) {
   if (t === 'retirada') return '<span class="badge antiga" title="Cifrado com uma chave retirada: só abre neste PC. Clique direito → Atualizar cifra">⚠ Chave retirada' + dt + '</span>';
   return '';
 }
+/** Selo das partes no Telegram. Envio cortado a meio: «6/12p» a vermelho (o ficheiro não abre até voltar a subir). */
+function partesBadgeHtml(it, longo) {
+  if (!(it.partCount > 1)) return '';
+  if (it.incompleto) {
+    return '<span class="badge incompleto" title="' + esc(i18n('Envio incompleto: faltam partes no Telegram. Volta a enviar o ficheiro (a sincronização fá-lo sozinha).')) + '">⚠ '
+      + (it.partesVisiveis || 0) + '/' + it.partCount + (longo ? ' ' + i18n('partes') : 'p') + '</span>';
+  }
+  return '<span class="badge td">' + it.partCount + (longo ? ' ' + i18n('partes') : 'p') + '</span>';
+}
+
 function cloudBadgeHtml(it, curto) {
   return seloChaveAntigaHtml(it, curto) + origemBadgeHtml(it);
 }
@@ -498,7 +514,7 @@ function renderItems() {
     el.innerHTML = '<div class="grid">' + state.items.map((it, idx) => {
       const sel = state.selected.has(it.path);
       const cBadge = cloudBadgeHtml(it, true);
-      const badge = it.partCount > 1 ? '<span class="badge td">' + it.partCount + ' partes</span>' : '';
+      const badge = partesBadgeHtml(it, true);
       const dropAttr = it.type === 'dir'
         ? (it.merged ? (' data-drop-vpath="' + esc(it.vpath || it.path) + '"') : (' data-drop-path="' + esc(it.path) + '"'))
         : '';
@@ -640,3 +656,67 @@ function renderTrash(el) {
     }).join('') + '</tbody></table>';
 }
 
+// ---------- Caminho editável nas migalhas (como no Explorador do Windows) ----------
+// Clicar no espaço vazio das migalhas mostra o caminho numa caixa de texto, já selecionado para copiar
+// (o do disco montado, ex.: T:\Vídeos, ou o do painel se o disco não estiver montado). Escrever outro
+// caminho e carregar em Enter abre essa pasta; Esc ou clicar fora volta às migalhas.
+function pastaEditavel() {
+  return !state.isTrash && !state.globalFilter && !String(state.path || '/').startsWith('/_');
+}
+async function editarCaminho() {
+  const el = document.getElementById('crumbs');
+  if (!el || el.classList.contains('a-editar') || !pastaEditavel()) return;
+  const p = state.path || '/';
+  let txt = p;
+  try {
+    const r = await api('/_api/caminho-sistema', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ caminho: encodeURIComponent(p) }) });
+    if (r && r.montado && r.caminho) txt = r.caminho;
+  } catch (e) {}
+  el.classList.add('a-editar');
+  el.innerHTML = '<input type="text" class="crumbs-edit" spellcheck="false" autocomplete="off" translate="no" aria-label="' + esc(i18n('Caminho da pasta')) + '" title="' + esc(i18n('Escreva um caminho e carregue em Enter para abrir a pasta. Esc para cancelar.')) + '">';
+  const inp = el.querySelector('input');
+  inp.value = txt;
+  let feito = false;
+  const fechar = function (irPara) {
+    if (feito) return;
+    feito = true;
+    el.classList.remove('a-editar');
+    if (irPara !== undefined && irPara !== null) go(irPara);
+    else updateChrome();
+  };
+  inp.addEventListener('keydown', function (e) {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); fechar(caminhoDoTexto(inp.value)); }
+    else if (e.key === 'Escape') { e.preventDefault(); fechar(null); }
+  });
+  inp.addEventListener('blur', function () { fechar(null); });
+  inp.focus();
+  inp.select();
+}
+/** Texto escrito na caixa → caminho do painel. Aceita «/Vídeos/Séries», «Vídeos\Séries», «T:\Vídeos»
+ *  ou o ponto de montagem no Linux (/home/.../Telegram/Vídeos). */
+function caminhoDoTexto(t) {
+  let s = String(t || '').trim().replace(/^"(.*)"$/, '$1').replace(/\\/g, '/');
+  if (!s) return state.path || '/';
+  const mounts = (state.status && state.status.mounts) || {};
+  const pontos = [{ p: mounts.telegram }, { p: mounts.gdrive, gd: true }]
+    .concat((state.discos || []).map(function (d) { return { p: d.ponto }; }))
+    .filter(function (x) { return x.p; })
+    .map(function (x) { return { p: String(x.p).replace(/\\/g, '/').replace(/\/+$/, ''), gd: !!x.gd }; })
+    .sort(function (a, b) { return b.p.length - a.p.length; });
+  for (const x of pontos) {
+    const low = s.toLowerCase(), pl = x.p.toLowerCase();
+    if (low === pl || low.indexOf(pl + '/') === 0) {
+      s = s.slice(x.p.length) || '/';
+      if (x.gd) s = s.replace(/^\/o meu disco(?=\/|$)/i, '') || '/';
+      break;
+    }
+  }
+  if (/^[A-Za-z]:(\/|$)/.test(s)) s = s.slice(2) || '/';
+  s = '/' + s.replace(/^\/+/, '').replace(/\/+/g, '/').replace(/\/$/, '');
+  return s;
+}
+document.addEventListener('click', function (e) {
+  const el = document.getElementById('crumbs');
+  if (el && e.target === el) editarCaminho();
+});

@@ -215,7 +215,15 @@ const parentPath = (p) => {
   return i <= 0 ? '/' : p.slice(0, i);
 };
 
+/** O servidor recusou a sessão do painel (401): fica um aviso fixo a explicar, em vez de toasts de erro. */
+let _sessaoTerminou = false;
+function sessaoTerminou() {
+  if (_sessaoTerminou) return;
+  _sessaoTerminou = true;
+  mostrarAvisoServidor('🔒', 'A sessão deste painel terminou', 'O Teldra foi aberto de novo e esta janela ficou com a sessão antiga. Feche-a e abra o painel pelo ícone do Teldra na bandeja (ou pelo atalho Iniciar-Teldra).');
+}
 function toast(msg, ms = 3400) {
+  if (_sessaoTerminou) return;
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.classList.add('show');
@@ -294,6 +302,7 @@ async function api(url, opts = {}) {
   } finally { apiPendentes.delete(id); }
   let data = null;
   try { data = JSON.parse(txt); } catch { data = { error: txt }; }
+  if (r.status === 401) sessaoTerminou();
   if (!r.ok) {
     const err = new Error(data?.error || ('HTTP ' + r.status));
     err.data = data;
