@@ -628,17 +628,21 @@ class TelegramStorage {
     // teldra: cópias da Chave Teldra (chave própria de um disco), que têm outro nome e outra legenda.
     const nome = teldra ? 'teldra.keybackup' : 'teledrive.keybackup';
     const marca = teldra ? '#teldra-keybackup' : '#teledrive-keybackup';
+    // Cópia da chave própria do disco feita pelo TeleDrive 1.8+: documento teledrive.keybackup com
+    // "#teledrive-keybackup #drivekey" na legenda. Conta como Chave Teldra, nunca como Chave TeleDrive.
+    const ehDoDisco = (m) => !!(m && m.media && m.media.document && String(m.message || '').startsWith('#teledrive-keybackup') && String(m.message || '').includes('#drivekey'));
     const eCopia = (m) => {
       if (!m) return false;
       // A cópia da Chave Teldra é uma mensagem de texto (o TeleDrive só lista documentos e média).
-      if (teldra) return !m.media && String(m.message || '').startsWith(marca);
-      if (!m.media || !m.media.document) return false;
+      if (teldra) return (!m.media && String(m.message || '').startsWith(marca)) || ehDoDisco(m);
+      if (!m.media || !m.media.document || ehDoDisco(m)) return false;
       const info = infoMidia(m);
       return (info && String(info.name || '').toLowerCase() === nome) || String(m.message || '').startsWith(marca);
     };
     const achadas = new Map();
     const juntar = (lista) => { for (const m of lista || []) if (eCopia(m)) achadas.set(m.id, m); };
     juntar(await this.client.getMessages(peer, { limit: 50, search: marca }));
+    if (teldra) { try { juntar(await this.client.getMessages(peer, { limit: 50, search: '#drivekey' })); } catch {} }
     const conhecidos = [...new Set(ids)].filter((x) => Number.isInteger(x) && x > 0 && !achadas.has(x));
     if (conhecidos.length) { try { juntar(await this.client.getMessages(peer, { ids: conhecidos })); } catch {} }
     if (!achadas.size && historico > 0) {

@@ -23,6 +23,7 @@ const cronometro = require('./cronometro');
 
 const TD1 = 'td1:';
 const TDE1 = 'tde1:';
+const TDK1 = 'tdk1:'; // TeleDrive 1.8+: manifesto cifrado com a chave própria do disco
 // Releitura completa em segundo plano: 3 s entre páginas de 100 mensagens (~20 pedidos/min).
 const ESPERA_RELEITURA_SEG = 3;
 let PARTE_512 = 512 * 1024 * 1024;             // 536 870 912 B (FileParts.PART_SIZE)
@@ -443,7 +444,7 @@ class PonteTeleDrive {
           if (!m || !m.media) return false;
           const cap = String(m.message || m.caption || '');
           const nome = m.media.document?.attributes?.find((a) => a.fileName)?.fileName || '';
-          return cap.startsWith(TD1) || cap.startsWith(TDE1) || nome.startsWith('teledrive.');
+          return cap.startsWith(TD1) || cap.startsWith(TDE1) || cap.startsWith(TDK1) || nome.startsWith('teledrive.');
         });
         if (pista) { comPista.push({ e, ref, about }); continue; }
         // Igual ao adoptStorageChat do TeleDrive: adota canal privado próprio chamado "TeleDrive" mesmo vazio/sem descrição
@@ -541,7 +542,10 @@ class PonteTeleDrive {
     const nomeDoc = info?.name || '';
     if (ehProtegido(nomeDoc, cap)) {
       if (nomeDoc.toLowerCase() === ARQ_PASTAS || cap.startsWith(MARCA_PASTAS)) return 'pastas';
-      if (nomeDoc.toLowerCase() === cifra.ARQ_COPIA || cap.startsWith(cifra.MARCA_COPIA)) {
+      if (cifra.ehCopiaChaveDisco(cap)) {
+        // Cópia da chave própria deste disco feita pelo TeleDrive 1.8+ (#drivekey): conta como Chave Teldra.
+        if (!(this.estado.copiaTeldraMsgId > id)) this.estado.copiaTeldraMsgId = id;
+      } else if (nomeDoc.toLowerCase() === cifra.ARQ_COPIA || cap.startsWith(cifra.MARCA_COPIA)) {
         if (!(this.estado.copiaChaveMsgId > id)) this.estado.copiaChaveMsgId = id;
       } else if (nomeDoc.toLowerCase() === cifra.ARQ_COPIA_TELDRA || cap.startsWith(cifra.MARCA_COPIA_TELDRA)) {
         if (!(this.estado.copiaTeldraMsgId > id)) this.estado.copiaTeldraMsgId = id;
@@ -551,7 +555,7 @@ class PonteTeleDrive {
     let cifrado = false;
     let mf = null;
     let kid = null;
-    if (cap.startsWith(TDE1)) {
+    if (cap.startsWith(TDE1) || cap.startsWith(TDK1)) {
       // Ficheiro cifrado pelo TeleDrive: só aparece com a chave deste canal. Sem ela fica à espera
       // (cifradosPendentes) e nunca lhe tocamos; ao restaurar a chave volta a ser lido sem varrer o canal.
       const P = this.estado.cifradosPendentes || (this.estado.cifradosPendentes = {});
@@ -565,6 +569,12 @@ class PonteTeleDrive {
       delete P[id];
       cifrado = true;
       kid = cifra.idChave(r.chave);
+      if (cap.startsWith(TDK1)) {
+        // Chave própria do disco no formato do TeleDrive 1.8+: os ficheiros novos ou alterados com esta
+        // chave continuam com tdk1:, para o TeleDrive os abrir.
+        const K = this.estado.kidsTdk1 || (this.estado.kidsTdk1 = {});
+        K[kid] = true;
+      }
     } else if (cap.startsWith(TD1)) {
       mf = decodificarManifesto(cap);
       if (!mf) return 'legenda-invalida';
@@ -963,9 +973,21 @@ class PonteTeleDrive {
     const ordenado = {};
     for (const k of Object.keys(obj)) { if (k === 'ct') ordenado.e = true; ordenado[k] = obj[k]; }
     if (!ordenado.e) ordenado.e = true;
-    const leg = cifra.cifrarLegenda(chave, JSON.stringify(ordenado));
+    const leg = cifra.cifrarLegenda(chave, JSON.stringify(ordenado), this._prefixoCifrado(f.kid));
     if (leg.length > 1024) throw Object.assign(new Error('O nome ou a pasta são demasiado longos para guardar este ficheiro cifrado (limite de legenda do Telegram).'), { code: 'ENAMETOOLONG' });
     return leg;
+  }
+
+  /**
+   * Prefixo da legenda cifrada para um ficheiro com a chave `kid`: tdk1: quando essa chave é a chave
+   * própria do disco no formato do TeleDrive 1.8+ (vista em legendas tdk1: deste canal, ou Chave Teldra
+   * restaurada de uma cópia #drivekey); senão tde1:, como sempre.
+   */
+  _prefixoCifrado(kid) {
+    if (kid && this.estado.kidsTdk1 && this.estado.kidsTdk1[kid]) return TDK1;
+    const disco = this.idDisco();
+    if (kid && this.chaveiro.formatoTeleDrive(disco) && cifra.idChave(this.chaveiro.chavePropria(disco)) === kid) return TDK1;
+    return TDE1;
   }
 
   varreduraTotal() { return this.varrer(true); }
@@ -2203,7 +2225,7 @@ function copiarTrecho(src, dst, offset, length) {
 
 module.exports = {
   PonteTeleDrive,
-  TD1, TDE1, INTERNOS, MARCAS, PARTE_512, LIMITE_PARTE_UNICA, ARQ_PASTAS, MARCA_PASTAS,
+  TD1, TDE1, TDK1, INTERNOS, MARCAS, PARTE_512, LIMITE_PARTE_UNICA, ARQ_PASTAS, MARCA_PASTAS,
   CANAL_TITULO_PADRAO, CANAL_MARCA_STORAGE,
   ehProtegido, mimePorNome, sanitizarNome, caminhoRelativoTd, pastaComBarra,
   codificarManifesto, decodificarManifesto, mesclarEstadoPastas, construirMapaPastas,

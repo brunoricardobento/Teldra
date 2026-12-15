@@ -26,6 +26,8 @@ const CABECALHO = MAGIC.length + 1 + SAL; // 13
 const BLOCO_GUARDADO = BLOCO + 4 + TAG;   // 1 048 596
 const FINAL = 0x80000000;
 const PREFIXO_LEGENDA = 'tde1:';
+// TeleDrive 1.8+: legenda cifrada com a chave própria do disco (mesmo formato que tde1:).
+const PREFIXO_LEGENDA_DISCO = 'tdk1:';
 
 const MAGIC_COPIA = Buffer.from('TDKB', 'ascii');
 const ITERACOES = 310000;
@@ -37,6 +39,15 @@ const MARCA_COPIA = '#teledrive-keybackup';
 // TeleDrive não a confundir com a dele (só guarda uma chave e restaurava esta por engano).
 const ARQ_COPIA_TELDRA = 'teldra.keybackup';
 const MARCA_COPIA_TELDRA = '#teldra-keybackup';
+// TeleDrive 1.8+: a cópia da chave própria de um disco é o mesmo documento teledrive.keybackup, com esta
+// marca a seguir a #teledrive-keybackup na legenda, e TDKB versão 2 com âmbito 1.
+const MARCA_CHAVE_DISCO = '#drivekey';
+const LEGENDA_COPIA_DISCO = `${MARCA_COPIA} ${MARCA_CHAVE_DISCO}`;
+/** A legenda é de uma cópia da chave própria de um disco feita pelo TeleDrive 1.8+ (ou no formato dele). */
+function ehCopiaChaveDisco(legenda) {
+  const cap = String(legenda || '');
+  return cap.startsWith(MARCA_COPIA) && cap.includes(MARCA_CHAVE_DISCO);
+}
 
 // ---------- Blocos pequenos (legendas e cópia da chave) ----------
 function cifrarBytes(chave, claro) {
@@ -53,15 +64,24 @@ function decifrarBytes(chave, blob) {
   return Buffer.concat([d.update(blob.subarray(12, blob.length - TAG)), d.final()]);
 }
 
-function cifrarLegenda(chave, json) {
-  return PREFIXO_LEGENDA + cifrarBytes(chave, Buffer.from(String(json), 'utf8')).toString('base64');
+function cifrarLegenda(chave, json, prefixo = PREFIXO_LEGENDA) {
+  return (prefixo === PREFIXO_LEGENDA_DISCO ? PREFIXO_LEGENDA_DISCO : PREFIXO_LEGENDA) + cifrarBytes(chave, Buffer.from(String(json), 'utf8')).toString('base64');
 }
 
-/** Devolve o JSON (texto) de uma legenda tde1:, ou lança erro se a chave não serve. */
+/** Prefixo cifrado da legenda ('tde1:' ou 'tdk1:') ou null. */
+function prefixoCifrado(legenda) {
+  const cap = String(legenda || '');
+  if (cap.startsWith(PREFIXO_LEGENDA)) return PREFIXO_LEGENDA;
+  if (cap.startsWith(PREFIXO_LEGENDA_DISCO)) return PREFIXO_LEGENDA_DISCO;
+  return null;
+}
+
+/** Devolve o JSON (texto) de uma legenda tde1: ou tdk1:, ou lança erro se a chave não serve. */
 function decifrarLegenda(chave, legenda) {
   const cap = String(legenda || '');
-  if (!cap.startsWith(PREFIXO_LEGENDA)) throw new Error('Não é uma legenda cifrada');
-  return decifrarBytes(chave, Buffer.from(cap.slice(PREFIXO_LEGENDA.length), 'base64')).toString('utf8');
+  const pre = prefixoCifrado(cap);
+  if (!pre) throw new Error('Não é uma legenda cifrada');
+  return decifrarBytes(chave, Buffer.from(cap.slice(pre.length), 'base64')).toString('utf8');
 }
 
 // ---------- Partes de ficheiro (stream em blocos de 1 MiB) ----------
@@ -256,32 +276,46 @@ function derivar(frase, sal, iteracoes) {
   return new Promise((res, rej) => crypto.pbkdf2(Buffer.from(String(frase), 'utf8'), sal, iteracoes, 32, 'sha256', (e, k) => (e ? rej(e) : res(k))));
 }
 
-async function codificarCopia(chave, frase, dica = '') {
+/**
+ * `ambito`: null = TDKB versão 1 (como até ao TeleDrive 1.7, lida por todos); 'teledrive' ou 'disco' =
+ * versão 2 do TeleDrive 1.8+ com o byte de âmbito (0 chave partilhada, 1 chave própria do disco).
+ */
+async function codificarCopia(chave, frase, dica = '', { ambito = null } = {}) {
   const sal = crypto.randomBytes(SAL_COPIA);
   const kek = await derivar(frase, sal, ITERACOES);
   const env = cifrarBytes(kek, chave);
   const d = Buffer.from(Array.from(String(dica || '')).slice(0, MAX_DICA).join(''), 'utf8');
-  const cab = Buffer.alloc(4 + 1 + 4 + SAL_COPIA + 2);
+  const v2 = ambito === 'teledrive' || ambito === 'disco';
+  const o = v2 ? 1 : 0;
+  const cab = Buffer.alloc(4 + 1 + o + 4 + SAL_COPIA + 2);
   MAGIC_COPIA.copy(cab, 0);
-  cab[4] = 1;
-  cab.writeUInt32BE(ITERACOES, 5);
-  sal.copy(cab, 9);
-  cab.writeUInt16BE(d.length, 9 + SAL_COPIA);
+  cab[4] = v2 ? 2 : 1;
+  if (v2) cab[5] = ambito === 'disco' ? 1 : 0;
+  cab.writeUInt32BE(ITERACOES, 5 + o);
+  sal.copy(cab, 9 + o);
+  cab.writeUInt16BE(d.length, 9 + o + SAL_COPIA);
   return Buffer.concat([cab, d, env]);
 }
 
 function lerCopia(blob) {
   const b = Buffer.from(blob || []);
   if (b.length < 27 || !b.subarray(0, 4).equals(MAGIC_COPIA)) throw new Error('Não é uma cópia de chave do TeleDrive');
-  if (b[4] !== 1) throw new Error('Versão da cópia de chave não suportada');
-  const iteracoes = b.readUInt32BE(5);
+  // Versão 1: TeleDrive até 1.7 e Teldra. Versão 2 (TeleDrive 1.8+): mais um byte de âmbito a seguir
+  // (0 = chave partilhada, 1 = chave própria do disco); o resto é igual.
+  const versao = b[4];
+  if (versao !== 1 && versao !== 2) throw new Error('Versão da cópia de chave não suportada');
+  const o = versao === 2 ? 1 : 0;
+  if (versao === 2 && b[5] !== 0 && b[5] !== 1) throw new Error('Cópia de chave inválida');
+  const ambito = versao === 2 && b[5] === 1 ? 'disco' : 'teledrive';
+  if (b.length < 27 + o) throw new Error('Cópia de chave inválida');
+  const iteracoes = b.readUInt32BE(5 + o);
   if (iteracoes < 10000 || iteracoes > 10000000) throw new Error('Cópia de chave inválida');
-  const sal = b.subarray(9, 9 + SAL_COPIA);
-  const dl = b.readUInt16BE(9 + SAL_COPIA);
+  const sal = b.subarray(9 + o, 9 + o + SAL_COPIA);
+  const dl = b.readUInt16BE(9 + o + SAL_COPIA);
   if (dl > 512) throw new Error('Cópia de chave inválida');
-  const ini = 9 + SAL_COPIA + 2;
+  const ini = 9 + o + SAL_COPIA + 2;
   const dica = b.subarray(ini, ini + dl).toString('utf8');
-  return { iteracoes, sal, dica: dica || null, envelope: b.subarray(ini + dl) };
+  return { versao, ambito, iteracoes, sal, dica: dica || null, envelope: b.subarray(ini + dl) };
 }
 
 /** Devolve a chave (Buffer de 32 bytes) ou null se a frase está errada. */
@@ -389,6 +423,8 @@ class Chaveiro {
   // ---- Chave Teldra: chave própria de um disco (deixa de ser compatível com o TeleDrive) ----
   _disco(id) { const d = (this.dados.discos || {})[String(id)]; return d && d.chave ? d : null; }
   temChavePropria(discoId) { return !!this._disco(discoId); }
+  /** A Chave Teldra deste disco é a chave própria do TeleDrive 1.8+ (formato tdk1: / #drivekey). */
+  formatoTeleDrive(discoId) { const d = this._disco(discoId); return !!(d && d.tdk); }
   chavePropria(discoId) { const d = this._disco(discoId); return d ? Buffer.from(d.chave, 'base64') : null; }
   /** Discos com Chave Teldra (ids). */
   discosComChavePropria() { return Object.keys(this.dados.discos || {}).filter((id) => this._disco(id)); }
@@ -436,13 +472,16 @@ class Chaveiro {
     this.dados.chavesAntigas = antigas;
   }
   /** Dá (ou troca) a Chave Teldra de um disco. A anterior fica guardada como retirada. */
-  definirPropria(discoId, chave) {
+  definirPropria(discoId, chave, { formatoTeleDrive } = {}) {
     if (!Buffer.isBuffer(chave) || chave.length !== 32) throw new Error('Chave inválida');
     const nova = chave.toString('base64');
     const d = this._disco(discoId);
     if (d && d.chave !== nova) this._retirar(d.chave, d.desde);
     this.dados.discos = this.dados.discos || {};
-    this.dados.discos[String(discoId)] = { chave: nova, desde: Date.now() };
+    // formatoTeleDrive: a chave veio de uma cópia #drivekey do TeleDrive 1.8+, por isso o disco continua
+    // no formato dele (legendas tdk1:, cópia em documento) para o TeleDrive o continuar a abrir.
+    const tdk = formatoTeleDrive === undefined ? !!(d && d.tdk) : !!formatoTeleDrive;
+    this.dados.discos[String(discoId)] = tdk ? { chave: nova, desde: Date.now(), tdk: true } : { chave: nova, desde: Date.now() };
     this.cacheSal.clear(); this.cacheChave.clear();
     this.guardar();
   }
@@ -566,6 +605,7 @@ function obterChaveiro(dadosDir) {
 module.exports = {
   MAGIC, BLOCO, TAG, CABECALHO, BLOCO_GUARDADO, PREFIXO_LEGENDA, ITERACOES, ARQ_COPIA, MARCA_COPIA, MAX_DICA,
   ARQ_COPIA_TELDRA, MARCA_COPIA_TELDRA,
+  PREFIXO_LEGENDA_DISCO, MARCA_CHAVE_DISCO, LEGENDA_COPIA_DISCO, ehCopiaChaveDisco, prefixoCifrado,
   cifrarBytes, decifrarBytes, cifrarLegenda, decifrarLegenda,
   tamanhoCifrado, tamanhoClaro, cifrarFicheiro, decifrarTudo, decifrarIntervalo, salDe,
   codificarCopia, decodificarCopia, lerCopia, variantesFrase, abrirCopia,

@@ -1573,9 +1573,12 @@ async function iniciarServidor(cfg, opts) {
     for (const m of msgs.slice(0, 10)) {
       try {
         const blob = tg.lerCopiaChave ? await tg.lerCopiaChave(m) : await tg.downloadMessage(m);
-        let dica = null;
-        try { dica = cifra.lerCopia(blob).dica; } catch { continue; }
-        out.push({ blob, dica, msgId: m.id, data: m.date ? m.date * 1000 : null, disco: d });
+        let info;
+        try { info = cifra.lerCopia(blob); } catch { continue; }
+        // TDKB v2 do TeleDrive 1.8+: uma cópia de chave própria de disco nunca serve como Chave TeleDrive.
+        if (!teldra && info.ambito === 'disco') continue;
+        const doTeleDrive = !!(m.media && m.media.document); // #drivekey (documento), não a mensagem de texto do Teldra
+        out.push({ blob, dica: info.dica, msgId: m.id, data: m.date ? m.date * 1000 : null, disco: d, doTeleDrive });
       } catch (e) { log(`[Telegram] Não consegui descarregar a cópia da chave (mensagem ${m.id}):`, e.message); }
     }
     return out;
@@ -1767,8 +1770,21 @@ async function iniciarServidor(cfg, opts) {
    * TeleDrive não mostra nem deixa apagar, e confirma que ficou lá.
    */
   async function guardarCopiaTeldra(d, chave, frase, dica) {
-    const blob = await cifra.codificarCopia(chave, frase, dica);
     let r;
+    if (chaveiro.formatoTeleDrive(d.id)) {
+      // Disco com a chave própria do TeleDrive 1.8+: a cópia vai no formato dele (documento
+      // teledrive.keybackup, legenda «#teledrive-keybackup #drivekey», TDKB v2 com âmbito 1).
+      const blob = await cifra.codificarCopia(chave, frase, dica, { ambito: 'disco' });
+      try {
+        const ref = refDoDisco(d);
+        r = await tg.uploadBuffer(blob, cifra.ARQ_COPIA, cifra.LEGENDA_COPIA_DISCO, ref);
+        const [ok] = await tg.mensagensExistem(ref, [r.msgId]);
+        if (!ok) throw new Error('a mensagem não ficou no canal');
+      } catch (e) { throw erroCanal(`O Telegram não confirmou a cópia da chave do disco "${d.title}": ${e.message}`, 'EIO'); }
+      lembrarCopia(d.id, r.msgId, true);
+      return r.msgId;
+    }
+    const blob = await cifra.codificarCopia(chave, frase, dica);
     try { r = await tg.enviarCopiaChaveTexto(refDoDisco(d), blob, cifra.MARCA_COPIA_TELDRA); }
     catch (e) { throw erroCanal(`O Telegram não confirmou a cópia da Chave Teldra no disco "${d.title}": ${e.message}`, 'EIO'); }
     lembrarCopia(d.id, r.msgId, true);
@@ -2174,11 +2190,12 @@ async function iniciarServidor(cfg, opts) {
       const todas = await copiasDoCanal(d, true);
       if (!todas.length) throw erroCanal('Este disco não tem cópia da Chave Teldra no Telegram (teldra.keybackup).', 'ENOENT');
       let achado = null;
-      for (const c of todas) { const r = await cifra.abrirCopia(c.blob, body.frase); if (r) { achado = r; break; } }
+      for (const c of todas) { const r = await cifra.abrirCopia(c.blob, body.frase); if (r) { achado = { ...r, copia: c }; break; } }
       if (!achado) throw erroCanal('A frase não abre a cópia da Chave Teldra deste disco.', 'EACCES');
       const atual = chaveiro.chavePropria(d.id);
       if (atual && !atual.equals(achado.chave) && !body.substituir) throw erroCanal('Este disco já tem outra Chave Teldra neste PC. Confirma a troca para continuar.', 'ECONFLICT');
-      chaveiro.definirPropria(d.id, achado.chave);
+      // Cópia #drivekey do TeleDrive 1.8+: o disco fica no formato dele (tdk1:), para continuar a abrir lá.
+      chaveiro.definirPropria(d.id, achado.chave, { formatoTeleDrive: !!achado.copia.doTeleDrive });
       const lidos = await relerCifrados();
       log(`[Cifra] Chave Teldra do disco "${d.title}" restaurada (${lidos} ficheiro(s) passaram a abrir).`);
       return { ok: true, lidos, variante: achado.variante, ...(await ctrlCifra.cifraEstado()) };
