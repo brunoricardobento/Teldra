@@ -107,6 +107,12 @@ Teldra also has an Android app. It uses the same Telegram drives and the same en
 - **Cast to your TV** (Chromecast), with subtitles.
 - **Telegram proxy** for countries where Telegram is blocked, and 8 languages.
 
+<p>
+<img src="docs/screenshots/android-01-home.jpg" width="200" alt="Teldra for Android: home">
+<img src="docs/screenshots/android-04-music-player.jpg" width="200" alt="Teldra for Android: music player">
+<img src="docs/screenshots/android-06-video.jpg" width="420" alt="Teldra for Android: video player">
+</p>
+
 **Install:** download `Teldra-Android.apk` from the [latest release](../../releases/latest) and open it on your phone (Android 8.0 or newer). The app checks that same page for updates.
 
 **Source code:** [brunoricardobento/teldra-android](https://github.com/brunoricardobento/teldra-android), a fork of [TeleDrive](https://github.com/Mahmud0808/TeleDrive) under the Apache 2.0 license.
