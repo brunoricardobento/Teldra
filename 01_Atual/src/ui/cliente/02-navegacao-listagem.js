@@ -96,6 +96,7 @@ async function loadStatus() {
       const tgNoPainel = !!s.telegramLoggedIn && effectiveSources().indexOf('telegram') >= 0 && !!discoAtivo;
       document.getElementById('mountRowTg').classList.toggle('no-painel', tgNoPainel);
       document.getElementById('seloPainelTg').style.display = tgNoPainel ? '' : 'none';
+      document.getElementById('mountLblTg').title = discoAtivo ? (tgNoPainel ? 'Clica no nome para o tirar do painel' : 'Clica no nome para o mostrar no painel') : '';
       const varios = tgNoPainel && discosSecundariosNoPainel().length > 0;
       document.getElementById('seloPainelTg').textContent = varios ? 'Painel · Destino' : 'Painel';
       document.getElementById('seloPainelTg').title = varios

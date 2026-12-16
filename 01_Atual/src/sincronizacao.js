@@ -25,6 +25,9 @@ const FOLGA_MTIME_MS = 2000;     // FAT/exFAT guardam a data com 2 s de resoluç
 const MAX_TENTATIVAS_FLOOD = 6;
 const MAX_ERROS_SEGUIDOS = 10;   // o mesmo erro 10 vezes seguidas: pausa em vez de marcar o resto com erro
 const MAX_ITENS_PLANO = 400;     // itens mostrados na pré-visualização
+// Verificações (ffprobe) guardadas entre arranques. Subir VERSAO_SONDAS se mudar a regra do que é compatível.
+const VERSAO_SONDAS = 1;
+const MAX_SONDAS = 50000;
 const CONVERSAO_A_FRENTE = 2;    // MP4 temporários à espera de envio, no máximo (sem «guardar na pasta do original»)
 const MIN_LIVRE_GB = 20;         // por omissão, a conversão pausa com menos de 20 GB livres no disco do original
 const ORCAMENTO_ANALISE_MS = 20000; // na comparação, o ffprobe corre no máximo 20 s (o resto estima-se pela amostra)
@@ -364,9 +367,16 @@ class Sincronizacao {
     this.servidorDe = servidorDe;
     this.log = log || (() => {});
     this.dados = { pares: [], memoria: {}, convertidos: {}, pastasConversao: [], comErro: {} };
-    this.tarefa = null;
+    // Uma tarefa por sincronização: várias podem correr ao mesmo tempo (pedido do Bruno, 15/12). Os envios passam
+    // todos pelo mesmo cliente do Telegram, por isso os Limites de Taxa e o anti-FloodWait valem para a soma.
+    this.tarefas = new Map();
+    this._ultimaTarefa = null;
+    this._filaConversao = Promise.resolve(); // uma conversão de cada vez no PC, seja de que sincronização for
     this._agenda = null;
     this._sondas = new Map(); // ffprobe dos vídeos (caminho|tamanho|data → info), para não repetir
+    // Guardado em disco (pedido do Bruno, 16/12): ao reiniciar o Teldra, os vídeos já verificados não se verificam outra vez.
+    this._ficheiroSondas = ficheiro ? path.join(path.dirname(ficheiro), 'sondas-video.json') : null;
+    this._carregarSondas();
     this._carregar();
     this._limparPastasConversao();
   }
@@ -455,12 +465,21 @@ class Sincronizacao {
     this._guardar();
     return { ...p };
   }
+  /** Tarefa de uma sincronização; sem id, a ativa mais recente (ou a última que correu). */
+  _tarefaDe(id) {
+    if (id) return this.tarefas.get(id) || null;
+    const todas = [...this.tarefas.values()].sort((a, b) => b.inicio - a.inicio);
+    return todas.find((t) => t.ativa) || this._ultimaTarefa || null;
+  }
+  get tarefa() { return this._tarefaDe(); }
   apagarPar(id) {
-    if (this.tarefa && this.tarefa.parId === id && this.tarefa.ativa) throw Object.assign(new Error('Esta sincronização está a correr. Cancela-a primeiro.'), { code: 'EBUSY' });
+    const tp = this.tarefas.get(id);
+    if (tp && tp.ativa) throw Object.assign(new Error('Esta sincronização está a correr. Cancela-a primeiro.'), { code: 'EBUSY' });
     this.dados.pares = this.dados.pares.filter((x) => x.id !== id);
     delete this.dados.memoria[id];
     delete this.dados.convertidos[id];
     delete this.dados.comErro[id];
+    this.tarefas.delete(id);
     this._guardar();
     return { ok: true };
   }
@@ -567,9 +586,34 @@ class Sincronizacao {
     const k = local + '|' + st.size + '|' + Math.floor(st.mtimeMs);
     if (this._sondas.has(k)) return this._sondas.get(k);
     const info = await conversao.analisarParaMp4(local, rel).catch(() => null);
-    if (this._sondas.size > 5000) this._sondas.clear();
+    if (!info) return null; // ffprobe falhou ou não há ffmpeg: tenta-se outra vez da próxima
+    if (this._sondas.size >= MAX_SONDAS) this._sondas.delete(this._sondas.keys().next().value);
     this._sondas.set(k, info);
+    this._guardarSondasDepois();
     return info;
+  }
+  _carregarSondas() {
+    if (!this._ficheiroSondas) return;
+    try {
+      const j = JSON.parse(fs.readFileSync(this._ficheiroSondas, 'utf8'));
+      if (j && j.versao === VERSAO_SONDAS && j.sondas && typeof j.sondas === 'object') {
+        for (const [k, v] of Object.entries(j.sondas)) if (v && typeof v === 'object') this._sondas.set(k, v);
+      }
+    } catch {}
+  }
+  _guardarSondasDepois() {
+    if (!this._ficheiroSondas || this._tSondas) return;
+    this._tSondas = setTimeout(() => { this._tSondas = null; this._guardarSondas(); }, this.guardarSondasMs || 10000);
+    if (this._tSondas.unref) this._tSondas.unref();
+  }
+  _guardarSondas() {
+    if (!this._ficheiroSondas) return;
+    try {
+      fs.mkdirSync(path.dirname(this._ficheiroSondas), { recursive: true });
+      const tmp = this._ficheiroSondas + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify({ versao: VERSAO_SONDAS, sondas: Object.fromEntries(this._sondas) }));
+      fs.renameSync(tmp, this._ficheiroSondas);
+    } catch (e) { this.log('[Sincronizar] Não consegui guardar as verificações dos vídeos:', e.message); }
   }
 
   /**
@@ -638,8 +682,12 @@ class Sincronizacao {
   // ---------- Sincronizar ----------
   /** Arranca em segundo plano. `confirmarApagar` autoriza apagar acima do limite de 10%. */
   iniciar(id, { confirmarApagar = false, automatico = false } = {}) {
-    if (this.tarefa && this.tarefa.ativa) throw Object.assign(new Error('Já há uma sincronização a correr: «' + this.tarefa.nome + '».'), { code: 'EBUSY' });
     const par = this._par(id);
+    const jaCorre = this.tarefas.get(par.id);
+    if (jaCorre && jaCorre.ativa) throw Object.assign(new Error('Já há uma sincronização a correr: «' + jaCorre.nome + '».'), { code: 'EBUSY' });
+    // Duas sincronizações para a mesma pasta do disco ao mesmo tempo baralhavam-se: só uma de cada vez.
+    const mesmoDestino = [...this.tarefas.values()].find((x) => x.ativa && x.destinoChave && x.destinoChave === ((par.discoId || '') + '|' + chave(par.destino)));
+    if (mesmoDestino) throw Object.assign(new Error('Já há uma sincronização a correr para a mesma pasta do disco: «' + mesmoDestino.nome + '».'), { code: 'EBUSY' });
     const plano = this.comparar(id);
     const opIni = normConversao(par.conversao);
     if (opIni.soConverter && conversao.disponivel()) {
@@ -671,7 +719,7 @@ class Sincronizacao {
       const videos = t.fila.filter((x) => ehVideo(x) && !semConv.has(chave(x.origem || x.rel)));
       if (videos.length) {
         for (const v of videos) v.conv = { estado: 'pendente' };
-        t.conv = { opcoes: op, videos, total: videos.length, feitos: 0, convertidos: 0, falhados: 0, atual: null, ctl: null, avisos: [], pastas: new Set(), semEspaco: null };
+        t.conv = { opcoes: op, videos, total: videos.length, feitos: 0, convertidos: 0, falhados: 0, falhadosRels: [], atual: null, ctl: null, avisos: [], pastas: new Set(), semEspaco: null };
       }
       if (op.soConverter) {
         t.soConverter = true; t.fase = 'a converter'; t.fila = [];
@@ -680,14 +728,16 @@ class Sincronizacao {
     }
     if (plano.apagar.length && plano.resumo.requerConfirmacao && !confirmarApagar) t.apagamentosAdiados = plano.apagar.length;
     else t.apagarTotal = plano.apagar.length;
-    this.tarefa = t;
+    t.destinoChave = (par.discoId || '') + '|' + chave(par.destino);
+    this.tarefas.set(par.id, t);
+    this._ultimaTarefa = t;
     this.log(`[Sincronizar] «${par.nome}» (${par.modo}): ${t.ficheirosTotal} ficheiro(s) a enviar, ${t.apagarTotal} a mover para a Reciclagem${t.apagamentosAdiados ? `, ${t.apagamentosAdiados} adiado(s) à espera de confirmação` : ''}${t.conv ? `, ${t.conv.total} vídeo(s) a verificar para MP4` : ''}.`);
     this._correr(par, plano, t).catch((e) => {
       t.erros.push({ rel: '', erro: e.message });
       t.fase = 'erro'; t.ativa = false; t.fim = Date.now();
       this.log('[Sincronizar] Falhou:', e.stack || e.message);
     });
-    return this.estadoTarefa();
+    return this.estadoTarefa(par.id);
   }
 
   async _esperarSePausada(t, par) {
@@ -748,7 +798,10 @@ class Sincronizacao {
     const tabela = this.dados.convertidos[par.id] || (this.dados.convertidos[par.id] = {});
     const reservados = new Set(); // nomes de MP4 já escolhidos nesta sincronização
     const alternativa = path.join((srv && srv.tmpDir) || require('os').tmpdir(), 'conversao-sincronizacao');
-    for (const item of c.videos) {
+    // Próximo vídeo: primeiro os que só mudam de contentor (segundos cada), depois pela ordem das pastas.
+    const proximo = () => c.videos.find((x) => x.conv.estado === 'pendente' && x.conv.info && x.conv.info.acao === 'remux')
+      || c.videos.find((x) => x.conv.estado === 'pendente');
+    for (let item = proximo(); item; item = proximo()) {
       // No máximo N vídeos convertidos à espera de subir; em pausa não começa outro.
       // Com o MP4 guardado na pasta do original, a fila de conversão corre à frente sem limite (ao ritmo da
       // placa gráfica); só com MP4 temporários fica a no máximo CONVERSAO_A_FRENTE do envio.
@@ -779,13 +832,20 @@ class Sincronizacao {
           c.pastas.add(tmp.pasta);
           if (!this.dados.pastasConversao.includes(tmp.pasta)) { this.dados.pastasConversao.push(tmp.pasta); this._guardar(); }
         }
+        // Uma conversão de cada vez no PC, mesmo com várias sincronizações a correr (o processador é um só).
+        const vez = this._filaConversao;
+        let libertar;
+        this._filaConversao = new Promise((r) => { libertar = r; });
+        c.aEsperarVez = true;
+        try { await vez; } finally { c.aEsperarVez = false; }
+        if (t.cancelada || t.terminou) { libertar(); throw Object.assign(new Error('cancelada'), { code: 'ECANCELED' }); }
         c.atual = { rel: relOrig, pct: 0, acao: info.acao, formato: info.formato || '' };
         c.ctl = new AbortController();
-        tmpMp4 = await conversao.converter(local, info, {
+        try { tmpMp4 = await conversao.converter(local, info, {
           remux: info.acao === 'remux', pastaTmp: tmp.pasta, sinal: c.ctl.signal,
           onProgresso: (f) => { if (c.atual) c.atual.pct = Math.round(f * 100); },
           onCodificador: (cod) => { if (c.atual) c.atual.codificador = cod; },
-        });
+        }); } finally { libertar(); }
         const ver = await conversao.verificarMp4(tmpMp4, info.duracao);
         if (!ver.ok) throw Object.assign(new Error('o MP4 não passou na verificação: ' + ver.motivo), { mp4Falhado: true, durMp4: ver.duracao || 0, durOrig: ver.original || info.duracao || 0 });
         const relMp4 = item.origem ? item.rel : nomeMp4Livre(relOrig, (r) => reservados.has(r.toLowerCase()) || fs.existsSync(path.join(par.local, ...r.split('/'))));
@@ -827,7 +887,7 @@ class Sincronizacao {
         if (e.code === 'ECANCELED' || t.cancelada) { item.conv = { estado: 'pendente' }; break; }
         const enviar = op.seFalhar === 'enviar' && !op.soConverter;
         item.conv = { estado: enviar ? 'falhou' : 'excluido' };
-        c.falhados++;
+        c.falhados++; c.falhadosRels.push(chave(relOrig));
         this._registarComErro(par, relOrig, local, e.message, false, { mp4Erro, durMp4: e.durMp4 || 0, durOrig: e.durOrig || 0 });
         const msg = enviar ? `Não converti ${relOrig} (vai como está): ${e.message}`
           : `Não converti ${relOrig} (não vai ser enviado; está em «Vídeos com erro»): ${e.message}`;
@@ -976,7 +1036,7 @@ class Sincronizacao {
   }
   /** Junta à sincronização em curso desta pasta um ficheiro a enviar já (sem conversão). Devolve true se entrou. */
   _juntarAoEnvio(par, rel) {
-    const t = this.tarefa;
+    const t = this.tarefas.get(par.id);
     if (!t || !t.ativa || t.parId !== par.id || t.soConverter || t.cancelada || t.cancelarNoFim || t.fase !== 'a enviar') return false;
     let st; try { st = fs.statSync(this._localDe(par, rel)); } catch { return false; }
     if (t.fila.some((x) => chave(x.origem || x.rel) === chave(rel))) return true;
@@ -1061,6 +1121,25 @@ class Sincronizacao {
   }
 
   /**
+   * Corre à frente da conversão e analisa (ffprobe, rápido) os vídeos ainda por converter. Os que já estão em MP4
+   * compatível ficam logo prontos para subir, em vez de esperarem atrás de conversões lentas (caso real 15/12:
+   * o envio parado à espera de .rmvb, com MP4 compatíveis mais abaixo na fila).
+   */
+  async _sondadorConversao(par, t) {
+    const c = t.conv;
+    for (const item of c.videos) {
+      while (!t.cancelada && !t.terminou && t.pausada) await esperar(this.esperaOrigemMs || 300);
+      if (t.cancelada || t.terminou || t.cancelarNoFim) return;
+      if (item.conv.estado !== 'pendente' || item.conv.info) continue;
+      const relOrig = item.origem || item.rel;
+      const info = await this._sondarVideo(path.join(par.local, ...relOrig.split('/')), relOrig);
+      if (!info || item.conv.estado !== 'pendente') continue;
+      if (info.acao === 'nada') { item.conv = { estado: 'nada' }; c.feitos++; }
+      else item.conv.info = info;
+    }
+  }
+
+  /**
    * Antes de converter: há pelo menos minLivreGB livres no disco do original? Se não, marca a pausa por falta
    * de espaço (o ecrã avisa) e espera, verificando de 15 em 15 s. Devolve false se a tarefa acabou entretanto.
    */
@@ -1107,6 +1186,7 @@ class Sincronizacao {
     let guardadoEm = Date.now();
     const tabela = this.dados.convertidos[par.id] || (this.dados.convertidos[par.id] = {});
     const trabalhador = t.conv ? this._trabalhadorConversao(par, t, srv).catch((e) => this.log('[Sincronizar] Conversão parou:', e.message)) : null;
+    const sondador = t.conv ? this._sondadorConversao(par, t).catch((e) => this.log('[Sincronizar] Análise dos vídeos parou:', e.message)) : null;
     try {
     if (t.soConverter && trabalhador) await trabalhador; // só converter: não há envios, espera pela fila de conversão
     while (t.fila.length && !t.cancelada) {
@@ -1235,6 +1315,7 @@ class Sincronizacao {
         if (t.conv.ctl && (t.cancelarImediato || !t.conv.opcoes.guardarAoLado || !t.cancelada)) try { t.conv.ctl.abort(); } catch {}
         else if (t.conv.ctl) { t.esperaFimConversao = true; this.log('[Sincronizar] A cancelar: à espera que a conversão em curso acabe.'); }
         if (trabalhador) await trabalhador;
+        if (sondador) await sondador;
         t.esperaFimConversao = false;
         for (const v of t.conv.videos) if (v.conv && v.conv.estado === 'pronto' && v.conv.temporario) try { fs.rmSync(v.conv.ficheiro, { force: true }); } catch {}
         for (const p of t.conv.pastas) conversao.limparPastaConversao(p);
@@ -1316,22 +1397,22 @@ class Sincronizacao {
     }
   }
 
-  pausar(pausada) {
-    const t = this.tarefa;
-    if (!t || !t.ativa) return this.estadoTarefa();
+  pausar(pausada, id) {
+    const t = this._tarefaDe(id);
+    if (!t || !t.ativa) return this.estadoTarefa(id);
     if (pausada && !t.pausada) t._pausaDesde = Date.now();
     if (!pausada && t.pausada && t._pausaDesde) { t._tempoPausa += Date.now() - t._pausaDesde; t._pausaDesde = 0; }
     t.pausada = !!pausada;
     if (!pausada) { t.interromper = false; t.motivoPausa = null; }
-    return this.estadoTarefa();
+    return this.estadoTarefa(t.parId);
   }
   /**
    * Cancelar, como a pausa: com um ficheiro a meio, espera que ele acabe de subir e só então para
    * («A cancelar…»). Sem ficheiro a meio (ou com imediato, «Cancelar já»), para logo e descarta o envio em curso.
    */
-  cancelar(imediato) {
-    const t = this.tarefa;
-    if (!t || !t.ativa) return this.estadoTarefa();
+  cancelar(imediato, id) {
+    const t = this._tarefaDe(id);
+    if (!t || !t.ativa) return this.estadoTarefa(id);
     if (t.pausada && t._pausaDesde) { t._tempoPausa += Date.now() - t._pausaDesde; t._pausaDesde = 0; }
     t.pausada = false;
     // Cancelar: não começa nada novo (nem envio nem conversão) e espera que o envio e a conversão em curso acabem.
@@ -1343,23 +1424,27 @@ class Sincronizacao {
     } else {
       t.cancelarNoFim = true;
     }
-    return this.estadoTarefa();
+    return this.estadoTarefa(t.parId);
   }
   /** Desiste do cancelamento pedido enquanto o ficheiro em curso ainda sobe. */
-  naoCancelar() {
-    const t = this.tarefa;
+  naoCancelar(id) {
+    const t = this._tarefaDe(id);
     if (t && t.ativa && t.cancelarNoFim && !t.cancelada) t.cancelarNoFim = false;
-    return this.estadoTarefa();
+    return this.estadoTarefa(t ? t.parId : id);
   }
   /** Em pausa, sem esperar pelo fim do ficheiro em curso: interrompe-o (recomeça do zero ao retomar). */
-  interromperAgora() {
-    const t = this.tarefa;
+  interromperAgora(id) {
+    const t = this._tarefaDe(id);
     if (t && t.ativa && t.pausada && t.atual) t.interromper = true;
-    return this.estadoTarefa();
+    return this.estadoTarefa(t ? t.parId : id);
   }
 
-  estadoTarefa() {
-    const t = this.tarefa;
+  /** Todas as tarefas (uma por sincronização): as que correm primeiro, depois as que acabaram, mais recentes primeiro. */
+  estadoTarefas() {
+    return [...this.tarefas.values()].sort((a, b) => (b.ativa - a.ativa) || (b.inicio - a.inicio)).map((t) => this.estadoTarefa(t.parId));
+  }
+  estadoTarefa(id) {
+    const t = this._tarefaDe(id);
     if (!t) return null;
     const agora = t.fim || Date.now();
     const decorrido = Math.max(1, agora - t.inicio - t._tempoPausa - (t._pausaDesde ? agora - t._pausaDesde : 0));
@@ -1383,21 +1468,27 @@ class Sincronizacao {
       esperaFloodSeg: t.esperaFloodAte ? Math.max(0, Math.ceil((t.esperaFloodAte - Date.now()) / 1000)) : 0,
       erros: t.erros.slice(-30), totalErros: t.erros.length, errosResumo: resumirErros(t.erros), inicio: t.inicio, fim: t.fim,
       conversao: t.conv ? {
-        total: t.conv.total, feitos: t.conv.feitos, convertidos: t.conv.convertidos, falhados: t.conv.falhados,
+        total: t.conv.total, feitos: t.conv.feitos, convertidos: t.conv.convertidos,
+        // Os que já foram resolvidos na janela «Vídeos com erro» deixam de contar (antes o aviso ficava até ao fim).
+        falhados: t.conv.opcoes.seFalhar === 'enviar' && !t.conv.opcoes.soConverter ? t.conv.falhados
+          : (t.conv.falhadosRels || []).filter((k) => { const ce = this.dados.comErro[t.parId]; return ce && ce[k] && !ce[k].enviado; }).length,
         atual: t.conv.atual ? { rel: t.conv.atual.rel, pct: t.conv.atual.pct, acao: t.conv.atual.acao, formato: t.conv.atual.formato, codificador: t.conv.atual.codificador || '' } : null,
         prontos: t.conv.videos.filter((x) => x.conv && x.conv.estado === 'pronto').length,
         aEsperar: !!t.esperaConversao, avisos: t.conv.avisos.slice(-5), formato: conversao.FORMATO_NATIVO,
-        semEspaco: t.conv.semEspaco, soConverter: !!t.soConverter, independente: !!t.conv.opcoes.guardarAoLado, seFalhar: t.conv.opcoes.seFalhar || 'nao-enviar',
+        semEspaco: t.conv.semEspaco, aEsperarVez: !!t.conv.aEsperarVez, soConverter: !!t.soConverter, independente: !!t.conv.opcoes.guardarAoLado, seFalhar: t.conv.opcoes.seFalhar || 'nao-enviar',
       } : null,
     };
   }
 
   /** Ficheiros que ainda faltam enviar (para o panorama de envios do painel). */
   listarFila() {
-    const t = this.tarefa;
-    if (!t || !t.ativa) return [];
-    const par = this.dados.pares.find((x) => x.id === t.parId);
-    return t.fila.map((x) => ({ nome: baseOf(x.rel), caminho: par ? norm(par.destino + '/' + x.rel) : x.rel, bytes: x.bytes, origem: 'sincronizacao', par: t.nome }));
+    const out = [];
+    for (const t of this.tarefas.values()) {
+      if (!t.ativa) continue;
+      const par = this.dados.pares.find((x) => x.id === t.parId);
+      for (const x of t.fila) out.push({ nome: baseOf(x.rel), caminho: par ? norm(par.destino + '/' + x.rel) : x.rel, bytes: x.bytes, origem: 'sincronizacao', par: t.nome });
+    }
+    return out;
   }
 
   // ---------- Agendamento ----------
@@ -1408,19 +1499,21 @@ class Sincronizacao {
   }
   pararAgendamento() { if (this._agenda) clearInterval(this._agenda); this._agenda = null; }
   _verificarAgenda(agora = Date.now()) {
-    if (this.tarefa && this.tarefa.ativa) return null;
+    let r = null;
     for (const p of this.dados.pares) {
       if (!p.intervaloMin) continue;
+      const tp = this.tarefas.get(p.id);
+      if (tp && tp.ativa) continue;
       const ultima = (p.ultimo && p.ultimo.quando) || p.criado || 0;
       if (agora - ultima < p.intervaloMin * 60000) continue;
-      try { return this.iniciar(p.id, { automatico: true }); }
+      try { r = this.iniciar(p.id, { automatico: true }); continue; }
       catch (e) {
         p.ultimo = { quando: agora, fase: 'não correu', erroMsg: e.message, enviados: 0, bytes: 0, apagados: 0, erros: 1 };
         this._guardar();
         this.log(`[Sincronizar] «${p.nome}» agendada não correu: ${e.message}`);
       }
     }
-    return null;
+    return r;
   }
 
   // ---------- Escolher pasta (janela nativa do sistema) ----------
@@ -1462,9 +1555,9 @@ class Sincronizacao {
     const base = '/_api/sincronizar-pastas';
     if (p === base && req.method === 'GET') {
       try { this._importarComErroDoRegisto(); } catch (e) { this.log('[Sincronizar] Vídeos com erro do registo:', e.message); }
-      return srv._json(res, 200, { pares: this.listarPares(), tarefa: this.estadoTarefa(), exclusoesPadrao: EXCLUSOES_PADRAO });
+      return srv._json(res, 200, { pares: this.listarPares(), tarefa: this.estadoTarefa(), tarefas: this.estadoTarefas(), exclusoesPadrao: EXCLUSOES_PADRAO });
     }
-    if (p === base + '/estado' && req.method === 'GET') return srv._json(res, 200, { tarefa: this.estadoTarefa() });
+    if (p === base + '/estado' && req.method === 'GET') return srv._json(res, 200, { tarefa: this.estadoTarefa(), tarefas: this.estadoTarefas() });
     if (req.method !== 'POST') return srv._json(res, 405, { error: 'Método não suportado.' });
     const b = await corpo();
     if (p === base + '/guardar') return srv._json(res, 200, { ok: true, par: this.guardarPar(b) });
@@ -1481,11 +1574,13 @@ class Sincronizacao {
       const par = this._par(String(b.id || ''));
       return srv._json(res, 200, { ok: true, par: this.guardarPar({ ...par, local: String(b.local || '') }) });
     }
-    if (p === base + '/iniciar') return srv._json(res, 200, { ok: true, tarefa: this.iniciar(String(b.id || ''), { confirmarApagar: !!b.confirmarApagar }) });
-    if (p === base + '/pausar') return srv._json(res, 200, { ok: true, tarefa: this.pausar(!!b.pausada) });
-    if (p === base + '/interromper') return srv._json(res, 200, { ok: true, tarefa: this.interromperAgora() });
-    if (p === base + '/cancelar') return srv._json(res, 200, { ok: true, tarefa: this.cancelar(!!b.imediato) });
-    if (p === base + '/nao-cancelar') return srv._json(res, 200, { ok: true, tarefa: this.naoCancelar() });
+    const tid = b.id ? String(b.id) : undefined;
+    const comTodas = (tarefa) => ({ ok: true, tarefa, tarefas: this.estadoTarefas() });
+    if (p === base + '/iniciar') return srv._json(res, 200, comTodas(this.iniciar(String(b.id || ''), { confirmarApagar: !!b.confirmarApagar })));
+    if (p === base + '/pausar') return srv._json(res, 200, comTodas(this.pausar(!!b.pausada, tid)));
+    if (p === base + '/interromper') return srv._json(res, 200, comTodas(this.interromperAgora(tid)));
+    if (p === base + '/cancelar') return srv._json(res, 200, comTodas(this.cancelar(!!b.imediato, tid)));
+    if (p === base + '/nao-cancelar') return srv._json(res, 200, comTodas(this.naoCancelar(tid)));
     if (p === base + '/subpastas') {
       const local = String(b.local || '').trim();
       if (!local || !path.isAbsolute(local)) return srv._json(res, 400, { error: 'Indica primeiro a pasta do PC com o caminho completo.' });

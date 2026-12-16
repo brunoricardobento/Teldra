@@ -73,7 +73,7 @@
       <div class="lat-sec-bd">
         <div class="stats" id="statsBox">
           <div class="mount-row" id="mountRowTg">
-            <span class="m-lbl"><span class="dot off" id="mountDotTg"></span><span class="selo-painel" id="seloPainelTg" style="display:none" title="Este é o disco Telegram mostrado no painel">Painel</span><b id="mountInfoTg">✈️ Telegram: OFF</b></span>
+            <span class="m-lbl" id="mountLblTg" style="cursor:pointer" onclick="clicarDiscoPrincipal()"><span class="dot off" id="mountDotTg"></span><span class="selo-painel" id="seloPainelTg" style="display:none" title="Este é o disco Telegram mostrado no painel">Painel</span><b id="mountInfoTg">✈️ Telegram: OFF</b></span>
             <button class="btn sm" id="quickMountTgBtn" onclick="quickToggleMount('telegram')" title="Ligar/Desligar disco virtual Telegram">Ligar</button>
           </div>
           <div id="mountRowsExtra" style="display:flex;flex-direction:column;gap:4px"></div>
@@ -628,6 +628,51 @@
           </div>
           <div><button class="btn primary sm" onclick="saveTelegramRate()">Guardar Limites de Taxa</button></div>
           <div style="font-size:11.5px;color:var(--muted)">Podes escolher um dos dois modos acima (preenche as caixas) ou escrever os teus valores nas caixas; ao escrever à mão, nenhum dos modos fica marcado. Ambos os padrões ficam a ≈ 20 pedidos/s (o Telegram trava a ~5/s sustentado, rajadas de ~10). Em FloodWait o Teldra espera o tempo pedido pelo Telegram, retoma com 1 worker e o dobro do intervalo e volta sozinho ao ritmo normal (os workers dobram a cada 2 minutos sem novo FloodWait). A caixa de transferências mostra-o de forma discreta.</div>
+        </div>
+
+        <!-- Proxy (cliente/20-proxy.js), igual à app Android: só o Telegram passa por ele -->
+        <div class="set-card" id="cardProxy">
+          <b>Proxy</b>
+          <div style="font-size:12px;color:var(--muted)">Chega ao Telegram onde ele está bloqueado. Só o Telegram passa pelo proxy; o Google Drive continua direto.</div>
+          <label class="switch">
+            <input type="checkbox" id="chkProxyLigado" onchange="proxyLigar(this.checked)">
+            <span>Encaminhar por um proxy</span>
+          </label>
+          <div style="font-size:12px;color:var(--muted)" id="txtProxyLigado">—</div>
+          <div><b style="font-size:12.5px">Servidores guardados</b></div>
+          <div id="listaProxies" style="display:flex;flex-direction:column;gap:6px"></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn sm" onclick="proxyAbrirForm()">➕ Adicionar proxy</button>
+            <button class="btn sm" onclick="proxyAbrirLink()">🔗 Colar link</button>
+          </div>
+          <div id="proxyLinkCaixa" style="display:none;flex-direction:column;gap:6px">
+            <div style="font-size:12px;color:var(--muted)">Os proxies costumam ser partilhados como links tg:// ou t.me. Cola um aqui e os dados ficam preenchidos sozinhos.</div>
+            <div class="field"><label>Link do proxy</label><input id="inpProxyLink" type="text" placeholder="tg://proxy?server=…&amp;port=…&amp;secret=…" onkeydown="if(event.key==='Enter')proxyImportar()"></div>
+            <div style="display:flex;gap:6px"><button class="btn primary sm" onclick="proxyImportar()">Importar</button><button class="btn sm" onclick="proxyFecharCaixas()">Cancelar</button></div>
+          </div>
+          <div id="proxyForm" style="display:none;flex-direction:column;gap:6px">
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <div class="field" style="flex:1;min-width:120px"><label>Tipo</label>
+                <select id="selProxyTipo" onchange="proxyTipoMudou()"><option value="socks5">SOCKS5</option><option value="mtproto">MTProto</option><option value="http">HTTP</option></select>
+              </div>
+              <div class="field" style="flex:2;min-width:160px"><label>Nome (opcional)</label><input id="inpProxyNome" type="text"></div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <div class="field" style="flex:3;min-width:160px"><label>Servidor</label><input id="inpProxyHost" type="text" placeholder="proxy.example.com"></div>
+              <div class="field" style="flex:1;min-width:90px"><label>Porta</label><input id="inpProxyPorta" type="number" min="1" max="65535"></div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap" id="proxyCamposLogin">
+              <div class="field" style="flex:1;min-width:140px"><label>Nome de utilizador (opcional)</label><input id="inpProxyUtil" type="text" autocomplete="off"></div>
+              <div class="field" style="flex:1;min-width:140px"><label>Palavra-passe (opcional)</label><input id="inpProxySenha" type="password" autocomplete="new-password"></div>
+            </div>
+            <div class="field" id="proxyCampoSegredo"><label>Segredo</label><input id="inpProxySegredo" type="text" autocomplete="off"></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+              <button class="btn primary sm" onclick="proxyGuardarForm()">Guardar</button>
+              <button class="btn sm" onclick="proxyTestarForm()">Testar</button>
+              <button class="btn sm" onclick="proxyFecharCaixas()">Cancelar</button>
+              <span style="font-size:12px;color:var(--muted)" id="txtProxyTesteForm"></span>
+            </div>
+          </div>
         </div>
 
         <div class="set-card" id="loginCard">

@@ -1355,6 +1355,14 @@ class DriveServer {
       if (!this.ctrl) return this._json(res, 400, { error: 'Controlador indisponível.' });
       return this._json(res, 200, await this.ctrl.updateSettings(JSON.parse((await this._readBody(req)) || '{}')));
     }
+    if (p === '/_api/proxy' && req.method === 'POST') {
+      if (!this.ctrl || !this.ctrl.proxyAcao) return this._json(res, 400, { error: 'Controlador indisponível.' });
+      try {
+        return this._json(res, 200, await this.ctrl.proxyAcao(JSON.parse((await this._readBody(req)) || '{}')));
+      } catch (e) {
+        return this._json(res, e.status || 500, { error: e.message || String(e) });
+      }
+    }
     if (p === '/_api/mount/start' && req.method === 'POST') {
       if (!this.ctrl) return this._json(res, 400, { error: 'Controlador indisponível.' });
       const body = JSON.parse((await this._readBody(req)) || '{}');

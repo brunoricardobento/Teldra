@@ -11,6 +11,10 @@ const { computeCheck } = require('telegram/Password');
 const { Previas } = require('./previas');
 const cronometro = require('./cronometro');
 const velocimetro = require('./velocimetro');
+const proxyTg = require('./proxy');
+const { PromisedNetSockets } = require('telegram/extensions');
+const { ConnectionTCPFull } = require('telegram/network');
+const { ConnectionTCPMTProxyAbridged } = require('telegram/network/connection/TCPMTProxy');
 
 // O gramJS transforma FLOOD_WAIT_X e FLOOD_PREMIUM_WAIT_X no mesmo FloodWaitError e perde a diferença.
 // FLOOD_PREMIUM_WAIT = limite de velocidade das contas sem Premium (depois de dezenas de GB enviados):
@@ -131,7 +135,7 @@ function regiaoIconesPE(buf) {
 }
 
 class TelegramStorage {
-  constructor({ apiId, apiHash, session, log, cacheDir, previasMaxBytes, rate }) {
+  constructor({ apiId, apiHash, session, log, cacheDir, previasMaxBytes, rate, proxy }) {
     this.apiId = Number(apiId);
     this.apiHash = String(apiHash);
     this.log = log || (() => {});
@@ -143,7 +147,10 @@ class TelegramStorage {
       autoReconnect: true,
       // Como o Teldra aparece em Telegram > Definições > Dispositivos.
       ...identificacaoDispositivo(),
+      // Definições > Telegram > Proxy (src/proxy.js): só o Telegram passa por ele.
+      ...proxyTg.opcoesGramjs(proxy || null),
     });
+    this.proxy = proxy || null;
     this.client.setLogLevel('error');
     this.peer = null; // InputPeerChannel
     this._msgCache = new Map(); // msgId -> {msg, at}
@@ -420,6 +427,21 @@ class TelegramStorage {
   sessionString() { return this.client.session.save(); }
 
   async connect() { await this.client.connect(); }
+
+  /** Troca o proxy (ou volta à ligação direta) sem reiniciar o Teldra: religa o cliente pelo caminho novo.
+   *  As ligações às outras DCs (descargas) fecham-se e reabrem-se sozinhas pelo proxy novo. */
+  async aplicarProxy(servidor) {
+    const op = proxyTg.opcoesGramjs(servidor || null);
+    const c = this.client;
+    c._proxy = op.proxy;
+    c.networkSocket = op.networkSocket || PromisedNetSockets;
+    const mt = !!(op.proxy && op.proxy.MTProxy);
+    c._connection = mt ? ConnectionTCPMTProxyAbridged : ConnectionTCPFull;
+    if (c._initRequest) c._initRequest.proxy = mt ? new Api.InputClientProxy({ address: op.proxy.ip, port: op.proxy.port }) : undefined;
+    this.proxy = servidor || null;
+    try { await c.disconnect(); } catch {}
+    return await c.connect();
+  }
 
   /** true = logado; false = sessão encerrada pelo Telegram; lança erro se for problema de rede. */
   async sessaoValida() {

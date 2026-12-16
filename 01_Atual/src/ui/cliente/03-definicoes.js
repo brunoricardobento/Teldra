@@ -457,16 +457,46 @@ function desenharDiscosLaterais() {
   box.innerHTML = outros.map(function (d) {
     const id = escH(d.id);
     const vis = d.noPainel && telegramNoPainel();
-    return '<div class="mount-row' + (vis ? ' no-painel' : '') + '" data-disco="' + id + '" title="' + escH(d.nome + (d.ponto ? ' (' + d.ponto + ')' : ' (não montado)') + (vis ? ' · está no painel' : ' · clica no nome para o mostrar no painel') + ' · clique direito para mais opções') + '">'
+    return '<div class="mount-row' + (vis ? ' no-painel' : '') + '" data-disco="' + id + '" title="' + escH(d.nome + (d.ponto ? ' (' + d.ponto + ')' : ' (não montado)') + (vis ? ' · está no painel · clica no nome para o tirar do painel' : ' · clica no nome para o mostrar no painel') + ' · clique direito para mais opções') + '">'
       + '<span class="m-lbl" style="cursor:pointer" onclick="mostrarDiscoLateral(\'' + id + '\')">'
       + '<span class="dot' + (d.ponto ? '' : ' off') + '"></span>' + (vis ? '<span class="selo-painel">Painel</span>' : '') + '<b>✈️ ' + (d.ponto ? escH(d.ponto) + ' ' : '') + escH(d.nome) + (d.ponto ? '' : ': OFF') + '</b></span>'
       + '<button class="btn sm" onclick="ligarDiscoLateral(\'' + id + '\',' + (d.ponto ? 'false' : 'true') + ')">' + (d.ponto ? 'Desligar' : 'Ligar') + '</button>'
       + '</div>';
   }).join('');
 }
+/** Põe o disco no painel sem mudar o disco de destino (o mesmo que «Ativar no painel»). */
+async function discoParaPainel(d) {
+  if (!new Set(effectiveSources()).has('telegram')) {
+    // Com o Telegram escondido, este disco passa a ser o único (e o de destino) no painel.
+    if (!d.ativo) await acaoCanal('ativar', d.id);
+    await toggleUiSource('telegram');
+  } else {
+    await painelDisco(d.id, true);
+  }
+  await loadStatus();
+}
+/** Tira o disco do painel (o mesmo que «Desativar no painel»). Se era o de destino, o destino passa ao seguinte. */
+async function discoForaDoPainel(d) {
+  if (d.ativo && !discosSecundariosNoPainel().length) {
+    if (new Set(effectiveSources()).has('telegram')) await toggleUiSource('telegram');
+  } else {
+    await painelDisco(d.id, false);
+  }
+  await loadStatus();
+}
+/** Clique no nome de um disco na barra lateral: só o põe ou tira do painel. O destino muda-se no clique direito. */
 async function mostrarDiscoLateral(id) {
-  await acaoCanal('ativar', id);
-  try { await loadStatus(); } catch (e) {}
+  const d = (state.discos || []).find(function (x) { return x.id === id; });
+  if (!d) return;
+  const noPainel = telegramNoPainel() && (d.ativo || d.noPainel);
+  try {
+    if (noPainel) await discoForaDoPainel(d); else await discoParaPainel(d);
+  } catch (e) { toast('Erro: ' + e.message, 6000); }
+}
+/** Clique no nome do disco da linha de cima (o de destino): também só o põe ou tira do painel. */
+function clicarDiscoPrincipal() {
+  const d = discoAtivoAtual();
+  if (d) return mostrarDiscoLateral(d.id);
 }
 async function ligarDiscoLateral(id, ligar) {
   const d = (state.discos || []).find(function (x) { return x.id === id; });
@@ -572,24 +602,8 @@ function ctxDiscoTelegram(ev, d, linhaAtiva) {
   const noPainel = tgVisivel && (d.ativo || d.noPainel);
   const outrosNoPainel = discosSecundariosNoPainel().filter(function (x) { return x.id !== d.id; }).length;
   ctxMostrar(ev, [
-    { icone: '👁', texto: 'Ativar no painel', negrito: !noPainel, desativado: noPainel, fn: async function () {
-      if (!new Set(effectiveSources()).has('telegram')) {
-        // Com o Telegram escondido, este disco passa a ser o único (e o de destino) no painel.
-        if (!d.ativo) await acaoCanal('ativar', d.id);
-        await toggleUiSource('telegram');
-      } else {
-        await painelDisco(d.id, true);
-      }
-      await loadStatus();
-    } },
-    { icone: '🚫', texto: 'Desativar no painel', desativado: !noPainel, fn: async function () {
-      if (d.ativo && !discosSecundariosNoPainel().length) {
-        if (new Set(effectiveSources()).has('telegram')) await toggleUiSource('telegram');
-      } else {
-        await painelDisco(d.id, false);
-      }
-      await loadStatus();
-    } },
+    { icone: '👁', texto: 'Ativar no painel', negrito: !noPainel, desativado: noPainel, fn: function () { return discoParaPainel(d); } },
+    { icone: '🚫', texto: 'Desativar no painel', desativado: !noPainel, fn: function () { return discoForaDoPainel(d); } },
     (noPainel && !d.ativo)
       ? { icone: '🎯', texto: 'Usar como destino', fn: async function () { await acaoCanal('ativar', d.id, { manterAnterior: true }); await loadStatus(); await loadList(); } }
       : (d.ativo && noPainel && outrosNoPainel ? { icone: '🎯', texto: 'É o disco de destino', desativado: true, fn: function () {} } : null),
@@ -948,6 +962,9 @@ async function refreshSettings() {
         hist.innerHTML = h.length ? '<div>Últimos FloodWaits:</div>' + h.map(u => '<div>• ' + esc(detalheFlood(u)) + '</div>').join('') : '';
       }
     }
+
+    // Proxy (cliente/20-proxy.js)
+    if (typeof desenharProxy === 'function') desenharProxy(s.proxy);
 
     // Aba Cache
     if (s.cache) {

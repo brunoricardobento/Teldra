@@ -326,6 +326,25 @@ async function run() {
   assert.deepStrictEqual(fs.readdirSync(pc11).sort(), ['a1.avi', 'a1.mp4', 'a2.avi'], 'a conversão em curso acabou; a seguinte não começou');
   assert.strictEqual(reg.enviados.length, antes11, 'não começou nenhum envio novo');
 
+  // ---- 12. MP4 já compatível mais abaixo na fila: sobe logo, sem esperar pela conversão dos vídeos de cima ----
+  const pc12 = path.join(dir, 'pc12');
+  fs.mkdirSync(path.join(pc12, 'a'), { recursive: true }); fs.mkdirSync(path.join(pc12, 'z'), { recursive: true });
+  video(path.join(pc12, 'a', 'lento.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
+  video(path.join(pc12, 'z', 'pronto.mp4'), ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac']);
+  const par12 = s.guardarPar({ nome: 'Ordem', local: pc12, destino: '/Telegram/O', modo: 'atualizar', conversao: { ativo: true, guardarAoLado: true } });
+  const antes12 = reg.enviados.length;
+  const convOrig = conversao.converter;
+  let soltarConv; const travao = new Promise((r) => { soltarConv = r; });
+  conversao.converter = async (...a) => { await travao; return convOrig(...a); };
+  try {
+    s.iniciar(par12.id);
+    for (let i = 0; i < 500 && !reg.enviados.slice(antes12).includes('/Telegram/O/z/pronto.mp4'); i++) await esperar(10);
+    assert.ok(reg.enviados.slice(antes12).includes('/Telegram/O/z/pronto.mp4'), 'o MP4 compatível subiu enquanto o .avi ainda esperava pela conversão');
+    soltarConv();
+    t = await ateTerminar(s);
+    assert.ok(reg.enviados.includes('/Telegram/O/a/lento.mp4'));
+  } finally { conversao.converter = convOrig; soltarConv(); }
+
   // ---- 5. Conversão desligada: os vídeos vão como estão ----
   const pc4 = path.join(dir, 'pc4');
   fs.mkdirSync(pc4);

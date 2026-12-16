@@ -117,6 +117,7 @@ const cifra = require('./src/cifra');
 const { MotorCifra } = require('./src/motor-cifra');
 const { lerChaveEmbutida, chaveDoAmbiente } = require('./src/chave-api');
 const { normalizarRate } = require('./src/telegram');
+const proxyTg = require('./src/proxy');
 const { montarComRclone, abrirJanelaApp, encontrarRclone, rotuloVolume, pastaLivreLinux, limparMontagensOrfas } = require('./src/rclone-mount');
 const { abrirJanelaPainel, fecharJanelaPainel, focarJanelaPainel, iniciarBandeja, idiomaBandeja } = require('./src/janela');
 const { encontrarFerramentaMedia, encontrarVlc } = require('./src/media-subs');
@@ -171,6 +172,7 @@ function novoStorage(cfg, logFn) {
     cacheDir: path.join(DIR, 'previas'),
     previasMaxBytes: cc.previasMaxMb * 1024 * 1024,
     rate: normalizarRate(cfg.telegram),
+    proxy: proxyTg.proxyAtivo(cfg.proxy),
   });
 }
 
@@ -256,6 +258,11 @@ async function iniciarServidor(cfg, opts) {
     get() { return { telegram: ponte ? arranqueDisco(idAtivo()) : autoMountAtivo('telegram'), gdrive: autoMountAtivo('gdrive') }; },
   });
   let tg = null;
+  // Estado do proxy para o painel (src/proxy.js).
+  function estadoProxy() {
+    const c = proxyTg.normalizarConfigProxy(cfg.proxy);
+    return { ligado: c.ligado, ativo: c.ativo, servidores: c.servidores };
+  }
   let motorCifra = null; // definido mais abaixo, junto da encriptação
   let ponte = null;
   let gdrive = new PonteGoogleDrive({ dadosDir: DIR, log: (m) => log('[GoogleDrive]', m) });
@@ -2363,7 +2370,67 @@ async function iniciarServidor(cfg, opts) {
         },
         cache: estatisticasCache(DIR, cfg.cache),
         telegramRate: tg ? tg.rateInfo() : normalizarRate(cfg.telegram),
+        proxy: estadoProxy(),
       };
+    },
+
+    // Definições > Telegram > Proxy (igual à app Android). Só o Telegram passa pelo proxy.
+    async proxyAcao(body = {}) {
+      const atual = proxyTg.normalizarConfigProxy(cfg.proxy);
+      const antes = JSON.stringify(proxyTg.proxyAtivo(atual));
+      const resposta = {};
+      const guardar = (srv) => {
+        const i = atual.servidores.findIndex((x) => x.id === srv.id);
+        if (i >= 0) atual.servidores[i] = srv; else atual.servidores.push(srv);
+        if (!atual.ativo) atual.ativo = srv.id;
+      };
+      switch (body.acao) {
+        case 'guardar': guardar(proxyTg.normalizarServidor(body.servidor || {})); break;
+        case 'importar': {
+          const lido = proxyTg.lerLinkProxy(body.link);
+          if (!lido) { const e = new Error('Esse link não é um link de proxy válido'); e.status = 400; throw e; }
+          const srv = proxyTg.normalizarServidor(lido);
+          guardar(srv);
+          resposta.guardado = proxyTg.nomeServidor(srv);
+          break;
+        }
+        case 'apagar':
+          atual.servidores = atual.servidores.filter((x) => x.id !== body.id);
+          if (atual.ativo === body.id) atual.ativo = atual.servidores[0] ? atual.servidores[0].id : '';
+          break;
+        case 'escolher':
+          if (atual.servidores.some((x) => x.id === body.id)) atual.ativo = body.id;
+          break;
+        case 'ligar':
+          if (body.ligado && !atual.servidores.length) { const e = new Error('Guarda um proxy antes de ligar esta opção'); e.status = 400; throw e; }
+          atual.ligado = !!body.ligado;
+          break;
+        case 'testar': {
+          const srv = body.servidor ? body.servidor : atual.servidores.find((x) => x.id === body.id);
+          if (!srv) { const e = new Error('Esse proxy já não existe.'); e.status = 404; throw e; }
+          const k = chaveApi(cfg);
+          resposta.teste = await proxyTg.testarProxy(srv, k ? { apiId: k.apiId, apiHash: k.apiHash } : {});
+          log(`[Proxy] Teste de ${proxyTg.nomeServidor(proxyTg.normalizarServidor(srv))}: ${resposta.teste}.`);
+          return { ...estadoProxy(), ...resposta };
+        }
+        default: { const e = new Error('Ação de proxy desconhecida.'); e.status = 400; throw e; }
+      }
+      cfg.proxy = proxyTg.normalizarConfigProxy(atual);
+      gravarConfig(cfg);
+      const novo = proxyTg.proxyAtivo(cfg.proxy);
+      if (JSON.stringify(novo) !== antes) {
+        log(novo ? `[Proxy] O Telegram passa a ir por ${novo.tipo.toUpperCase()} ${novo.host}:${novo.porta}.` : '[Proxy] O Telegram passa a ligar-se diretamente.');
+        // Religa já o cliente atual pelo caminho novo. O painel espera até 25 s («Aguarde…»);
+        // se o proxy for lento, o gramJS continua a tentar em segundo plano.
+        if (tg) {
+          const t = tg;
+          const religar = t.aplicarProxy(novo)
+            .then(() => { log('[Proxy] Telegram religado.'); return 'ok'; })
+            .catch((e) => { log('[Proxy] Não foi possível religar o Telegram:', e.message || e); resposta.erroReligar = e.message || String(e); return 'erro'; });
+          resposta.religado = await Promise.race([religar, new Promise((r) => setTimeout(() => r('a-tentar'), 25000))]);
+        }
+      }
+      return { ...estadoProxy(), ...resposta };
     },
 
     async updateSettings(body) {
