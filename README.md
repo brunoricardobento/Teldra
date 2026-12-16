@@ -26,7 +26,7 @@ And it is not just Drive. Teldra brings together in one program things that used
 - **Drag between Telegram and Drive**, in the same panel.
 - **Cast to your TV** (Chromecast and DLNA), with subtitles and MP4 conversion for videos the TV cannot play.
 
-**Coming soon:** a Teldra app for Android, with the same Telegram drives and encryption.
+**Also on Android:** [Teldra for Android](#teldra-for-android) opens the same Telegram drives, with the same encryption, on your phone.
 
 ## If you use rclone to sync Drive
 
@@ -95,6 +95,22 @@ The full user guide is in [01_Atual/GUIA-DE-USO.md](01_Atual/GUIA-DE-USO.md).
 
 <sub>Sample media: Blender Foundation open movies (CC BY 3.0), music by Kevin MacLeod (incompetech.com, CC BY 3.0) and Musopen (public domain), photos CC0 from Wikimedia Commons.</sub>
 
+## Teldra for Android
+
+Teldra also has an Android app. It uses the same Telegram drives and the same encryption as the PC version, so a file uploaded on one opens on the other.
+
+- **Telegram drives** in the TeleDrive format, several at once, plus **Google Drive**.
+- **Encryption** compatible with Teldra for PC and with the TeleDrive app, with an optional per-drive key.
+- **Music player** with an "Up next" queue, lyrics, playlists, sleep timer and lock-screen controls.
+- **Video player** based on VLC, for formats the phone cannot play by itself, with subtitles.
+- **Gallery** of photos, videos and music from every drive.
+- **Cast to your TV** (Chromecast), with subtitles.
+- **Telegram proxy** for countries where Telegram is blocked, and 8 languages.
+
+**Install:** download `Teldra-Android.apk` from the [latest release](../../releases/latest) and open it on your phone (Android 8.0 or newer). The app checks that same page for updates.
+
+**Source code:** [brunoricardobento/teldra-android](https://github.com/brunoricardobento/teldra-android), a fork of [TeleDrive](https://github.com/Mahmud0808/TeleDrive) under the Apache 2.0 license.
+
 ## Install
 
 Download the latest version from **[Releases](../../releases)**.
@@ -105,6 +121,7 @@ Download the latest version from **[Releases](../../releases)**.
   sudo apt install ./teldra_<version>_amd64.deb ./teldra-ffmpeg_<version>_amd64.deb
   ```
   The second package is optional (embedded subtitles, video thumbnails and conversion).
+- **Android 8.0 or newer:** open `Teldra-Android.apk` on your phone. See [Teldra for Android](#teldra-for-android).
 
 > **Windows warning (SmartScreen):** the installer is not digitally signed yet (signing costs money), so Windows may show "Windows protected your PC". Click **More info**, then **Run anyway**. All the code is here, and each release says how it was built.
 
@@ -145,7 +162,7 @@ Teldra is free and open source. If you find it useful and would like to help kee
 
 Teldra started as a fork of **Xerife TeleDisco** 0.9.2 by Xerife Tech ([t.me/xerifetech](https://t.me/xerifetech)), released under the MIT License. It has since been heavily modified and extended: Google Drive, multiple drives, encryption, panel, media player, folder sync, Windows and Linux installers, and a cache that no longer fills up the disk. Parts of the Telegram code still descend from the original.
 
-It also uses the **TeleDrive** app format ([github.com/Mahmud0808/TeleDrive](https://github.com/Mahmud0808/TeleDrive), Apache 2.0), reimplemented from scratch for compatibility, including encryption. Thanks to both projects.
+It also uses the **TeleDrive** app format ([github.com/Mahmud0808/TeleDrive](https://github.com/Mahmud0808/TeleDrive), Apache 2.0), reimplemented from scratch for compatibility, including encryption. Thanks to both projects. The Android app, [teldra-android](https://github.com/brunoricardobento/teldra-android), is a fork of TeleDrive itself.
 
 ## License
 
