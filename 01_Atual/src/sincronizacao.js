@@ -80,7 +80,7 @@ function lerPastaLocal(raiz, excluido) {
     try { ents = fs.readdirSync(path.join(raiz, relPasta), { withFileTypes: true }); }
     catch (e) { erros.push({ rel: relPasta || '/', erro: e.message }); continue; }
     for (const d of ents) {
-      if (d.name === conversao.PASTA_CONVERSAO || d.name === conversao.PASTA_ORIGINAIS || d.name === conversao.PASTA_COM_ERRO) continue; // pastas do Teldra: nunca se sincronizam
+      if (conversao.ehPastaDoTeldra(d.name)) continue; // pastas do Teldra: nunca se sincronizam
       if (ehDoSistema(d.name)) continue; // Reciclagem, System Volume Information, found.000…
       const rel = relPasta ? relPasta + '/' + d.name : d.name;
       const regra = excluido(rel);
@@ -194,11 +194,34 @@ function calcularPlano({ local, remoto, memoria = {}, modo = 'espelho' }) {
  * Um original alterado desde a conversão (tamanho ou data) deixa de valer e volta a converter-se.
  * Devolve { local, ignorados }.
  */
-function aplicarConvertidos(local, tabela = {}) {
+/**
+ * Pastas de DVD nativo (VIDEO_TS, ou qualquer pasta com .IFO): os .VOB precisam dos .IFO/.BUP e dos menus para
+ * tocar num leitor de DVD, e partidos em 1 GB não convertem bem para MP4. Nunca se convertem: sobem como estão.
+ * Caso real (17/12): DVDs de karaoke em X:\Música convertidos e alguns .VOB dados como «com erro».
+ */
+function pastasDvd(lidos) {
+  const out = new Set();
+  for (const x of lidos.values()) {
+    if (!x || x.tipo !== 'file') continue;
+    const i = x.rel.lastIndexOf('/');
+    const dir = i < 0 ? '' : x.rel.slice(0, i);
+    const base = dir.slice(dir.lastIndexOf('/') + 1).toLowerCase();
+    if (base === 'video_ts' || /\.ifo$/i.test(x.rel)) out.add(chave(dir));
+  }
+  return out;
+}
+function naPastaDvd(rel, dvd) {
+  if (!dvd || !dvd.size) return false;
+  const i = String(rel).lastIndexOf('/');
+  return dvd.has(chave(i < 0 ? '' : rel.slice(0, i)));
+}
+
+function aplicarConvertidos(local, tabela = {}, dvd = null) {
   const out = new Map(local);
   let ignorados = 0;
   for (const [kOrig, ent] of Object.entries(tabela || {})) {
     const l = out.get(kOrig);
+    if (l && naPastaDvd(l.rel, dvd)) continue; // DVD nativo: o original volta a contar, mesmo que já tenha sido convertido
     if (!l || l.tipo !== 'file' || !ent || !ent.mp4) continue;
     if (l.size !== ent.size || Math.abs((l.mtime || 0) - (ent.mtime || 0)) > FOLGA_MTIME_MS) continue;
     const kMp4 = chave(ent.mp4);
@@ -257,7 +280,7 @@ function listarSubpastas(raiz, rel = '', orcamentoMs = 2500) {
   let ents;
   try { ents = fs.readdirSync(base, { withFileTypes: true }); } catch (e) { throw Object.assign(new Error('Não consegui ler a pasta: ' + base), { code: 'ENOENT' }); }
   const out = [];
-  const pastas = ents.filter((x) => x.isDirectory() && x.name !== conversao.PASTA_CONVERSAO && x.name !== conversao.PASTA_ORIGINAIS && x.name !== conversao.PASTA_COM_ERRO && !ehDoSistema(x.name)).sort((a, b) => a.name.localeCompare(b.name));
+  const pastas = ents.filter((x) => x.isDirectory() && !conversao.ehPastaDoTeldra(x.name) && !ehDoSistema(x.name)).sort((a, b) => a.name.localeCompare(b.name));
   // Cada subpasta tem a sua parte do tempo (uma pasta enorme não deixa as outras sem contagem).
   const porPasta = Math.max(30, orcamentoMs / Math.max(1, pastas.length));
   for (const d of pastas) {
@@ -379,9 +402,35 @@ class Sincronizacao {
     this._carregarSondas();
     this._carregar();
     this._limparPastasConversao();
+    setTimeout(() => this._limparComErroVazias(), 5000).unref?.();
   }
 
-  /** Arranque: esvazia as pastas «.teldra-conversao» que ficaram de uma sessão anterior (as dos discos ligados). */
+  /**
+   * Pastas vazias em <raiz>/.teldra-with-errors (de MP4 que já saíram, também à mão) não se acumulam.
+   * Antes disso, as pastas com os nomes antigos em português (.teldra-com-erro, .teldra-conversao,
+   * «Teldra - originais convertidos») passam para os nomes novos, e os caminhos guardados acompanham.
+   */
+  _limparComErroVazias(pares = this.dados.pares) {
+    const raizes = new Set();
+    for (const p of pares) { try { if (fs.existsSync(p.local)) { const r = conversao.raizDoDisco(path.join(p.local, 'x')); if (r) raizes.add(r); } } catch {} }
+    let migrou = 0;
+    for (const r of raizes) { try { migrou += conversao.migrarPastasAntigas(r); } catch (e) { this.log('[Sincronizar] Não consegui mudar o nome das pastas antigas em', r + ':', e.message); } }
+    if (migrou) this._migrarCaminhosGuardados();
+    for (const r of raizes) conversao.limparComErroVazias(r);
+  }
+  /** MP4 com erro guardados com o caminho antigo (.teldra-com-erro): passam para o caminho novo, se lá estiverem. */
+  _migrarCaminhosGuardados() {
+    let mudou = false;
+    for (const porPar of Object.values(this.dados.comErro || {})) {
+      for (const ent of Object.values(porPar || {})) {
+        if (!ent || !ent.mp4Erro) continue;
+        const novo = conversao.caminhoMigrado(ent.mp4Erro);
+        if (novo !== ent.mp4Erro && !fs.existsSync(ent.mp4Erro) && fs.existsSync(novo)) { ent.mp4Erro = novo; mudou = true; }
+      }
+    }
+    if (mudou) this._guardar();
+  }
+  /** Arranque: esvazia as pastas «.teldra-converting» que ficaram de uma sessão anterior (as dos discos ligados). */
   _limparPastasConversao() {
     const lista = this.dados.pastasConversao || [];
     if (!lista.length) return;
@@ -554,7 +603,14 @@ class Sincronizacao {
     const { srv, caminho, b, discoNome } = this._resolver(par);
     const excluido = filtroComPastas(criarFiltro(par.exclusoes), par.pastasExcluidas);
     const { itens: lidos, erros, contagem } = lerPastaLocal(par.local, excluido);
-    const { local, ignorados: jaConvertidos } = aplicarConvertidos(lidos, this.dados.convertidos[par.id]);
+    const dvd = pastasDvd(lidos);
+    const { local, ignorados: jaConvertidos } = aplicarConvertidos(lidos, this.dados.convertidos[par.id], dvd);
+    const ceDvd = this.dados.comErro[par.id];
+    if (ceDvd && dvd.size) { // DVD nativo que tinha falhado a conversão: sai de «Vídeos com erro» e sobe como está
+      let mudou = false;
+      for (const [k, ent] of Object.entries(ceDvd)) if (naPastaDvd(ent.rel, dvd) && !ent.enviado) { this._apagarMp4Erro(ent); delete ceDvd[k]; mudou = true; }
+      if (mudou) this._guardar();
+    }
     const comErro = this._tirarComErro(par, local);
     const no = srv.index.get(caminho);
     const remoto = no && no.type === 'dir' ? lerPastaRemota(srv.index, caminho, excluido) : new Map();
@@ -562,7 +618,9 @@ class Sincronizacao {
     plano.jaConvertidos = jaConvertidos;
     plano.comErro = comErro;
     plano.comErroLista = comErro ? (this._ultimosComErro || []) : [];
-    plano._semConversao = this._semConversao || new Set();
+    plano._semConversao = new Set(this._semConversao || []);
+    for (const x of local.values()) if (x.tipo === 'file' && !x.origem && naPastaDvd(x.rel, dvd) && conversao.ehVideoPeloNome(x.rel)) plano._semConversao.add(chave(x.rel));
+    plano.videosDvd = dvd.size ? [...local.values()].filter((x) => x.tipo === 'file' && naPastaDvd(x.rel, dvd) && conversao.ehVideoPeloNome(x.rel)).length : 0;
     plano._lidos = lidos;
     plano.errosLeitura = erros;
     plano.lidoNoPc = contagem;
@@ -625,7 +683,9 @@ class Sincronizacao {
     const op = normConversao(par.conversao);
     if (!op.ativo) return null;
     if (!conversao.disponivel()) return { disponivel: false };
-    const videos = op.soConverter ? Sincronizacao.videosParaSoConverter(plano) : plano.enviar.filter((x) => conversao.ehVideoPeloNome(x.origem || x.rel));
+    const semConv = plano._semConversao || new Set();
+    const videos = op.soConverter ? Sincronizacao.videosParaSoConverter(plano)
+      : plano.enviar.filter((x) => conversao.ehVideoPeloNome(x.origem || x.rel) && !semConv.has(chave(x.origem || x.rel)));
     const r = { disponivel: true, soConverter: op.soConverter, formato: conversao.FORMATO_NATIVO, videos: videos.length, analisados: 0, converter: 0, remux: 0,
       bytesOriginais: 0, bytesMp4: 0, segundos: 0, estimado: false };
     const ate = Date.now() + orcamentoMs;
@@ -657,7 +717,8 @@ class Sincronizacao {
 
   /** «Só converter»: todos os vídeos da pasta do PC (fora os já convertidos e as subpastas desmarcadas), enviados ou não. */
   static videosParaSoConverter(plano) {
-    return [...plano._local.values()].filter((x) => x.tipo === 'file' && x.size && !x.origem && conversao.ehVideoPeloNome(x.rel))
+    const sem = plano._semConversao || new Set();
+    return [...plano._local.values()].filter((x) => x.tipo === 'file' && x.size && !x.origem && conversao.ehVideoPeloNome(x.rel) && !sem.has(chave(x.rel)))
       .map((x) => ({ rel: x.rel, bytes: x.size, motivo: 'converter' }));
   }
 
@@ -788,7 +849,7 @@ class Sincronizacao {
 
   /**
    * Converte os vídeos da fila para MP4, um de cada vez e no máximo CONVERSAO_A_FRENTE à frente do envio.
-   * Por vídeo: converter (na «.teldra-conversao» do disco do original) → verificar (ffprobe, duração igual)
+   * Por vídeo: converter (na «.teldra-converting» do disco do original) → verificar (ffprobe, duração igual)
    * → mover para a pasta do original (se for para o guardar lá). O envio e a Reciclagem do original ficam
    * para o ciclo de envio. Qualquer falha antes do envio deixa o original como está (é enviado assim).
    */
@@ -847,6 +908,7 @@ class Sincronizacao {
           onCodificador: (cod) => { if (c.atual) c.atual.codificador = cod; },
         }); } finally { libertar(); }
         const ver = await conversao.verificarMp4(tmpMp4, info.duracao);
+        if (!ver.ok && ver.detalhe) this.log(`[Sincronizar] Verificação do MP4 de ${relOrig}: ${ver.detalhe}`);
         if (!ver.ok) throw Object.assign(new Error('o MP4 não passou na verificação: ' + ver.motivo), { mp4Falhado: true, durMp4: ver.duracao || 0, durOrig: ver.original || info.duracao || 0 });
         const relMp4 = item.origem ? item.rel : nomeMp4Livre(relOrig, (r) => reservados.has(r.toLowerCase()) || fs.existsSync(path.join(par.local, ...r.split('/'))));
         reservados.add(relMp4.toLowerCase());
@@ -869,7 +931,7 @@ class Sincronizacao {
         }
         this.log(`[Sincronizar] ${info.acao === 'remux' ? 'Contentor mudado para MP4' : 'Convertido para MP4'} (${info.motivo || info.formato}): ${relOrig} → ${relMp4}`);
       } catch (e) {
-        // MP4 chumbado na verificação: guarda-o em «.teldra-com-erro» (para o utilizador o ver e decidir).
+        // MP4 chumbado na verificação: guarda-o em «.teldra-with-errors» (para o utilizador o ver e decidir).
         let mp4Erro = null;
         if (tmpMp4 && e.mp4Falhado && !t.cancelada) {
           try {
@@ -918,7 +980,7 @@ class Sincronizacao {
   /** Comparação: os vídeos com erro (iguais a quando falharam e ainda não enviados) ficam de fora. Devolve quantos. */
   _tirarComErro(par, local) {
     const ce = this.dados.comErro[par.id];
-    if (!ce) return 0;
+    if (!ce) { this._ultimosComErro = []; this._semConversao = new Set(); return 0; }
     let n = 0;
     this._ultimosComErro = [];
     this._semConversao = new Set();
@@ -972,6 +1034,7 @@ class Sincronizacao {
     this._importarComErroDoRegisto();
     const ce = this.dados.comErro[par.id] || {};
     const pcLigado = fs.existsSync(par.local);
+    if (pcLigado) this._limparComErroVazias([par]);
     const itens = [];
     for (const [k, ent] of Object.entries(ce)) {
       const existe = fs.existsSync(this._localDe(par, ent.rel));
@@ -1022,7 +1085,7 @@ class Sincronizacao {
     return r;
   }
   _apagarMp4Erro(ent) {
-    if (ent && ent.mp4Erro) { try { fs.rmSync(ent.mp4Erro, { force: true }); } catch {} ent.mp4Erro = null; }
+    if (ent && ent.mp4Erro) { try { fs.rmSync(ent.mp4Erro, { force: true }); } catch {} conversao.podarComErro(ent.mp4Erro); ent.mp4Erro = null; }
   }
   /** «Enviar o original»: subiu (nesta sincronização ou noutra): sai da lista. */
   _depoisDeEnviarOriginal(par, rel) {
@@ -1073,6 +1136,7 @@ class Sincronizacao {
         const st0 = fs.statSync(local);
         const relMp4 = nomeMp4Livre(ent.rel, (x) => fs.existsSync(this._localDe(par, x)));
         const destino = conversao.moverFicheiro(ent.mp4Erro, this._localDe(par, relMp4));
+        conversao.podarComErro(ent.mp4Erro);
         const stMp4 = fs.statSync(destino);
         tabela[chave(ent.rel)] = { mp4: relMp4, size: st0.size, mtime: Math.floor(st0.mtimeMs), mp4Size: stMp4.size, mp4Mtime: Math.floor(stMp4.mtimeMs) };
         delete ce[chave(ent.rel)];
@@ -1370,7 +1434,7 @@ class Sincronizacao {
 
   /**
    * MP4 enviado e o original ainda na pasta: se a escolha for «Reciclagem», manda-o para a Reciclagem do PC.
-   * Num disco sem Reciclagem (pen, cartão SD, rede) move-o para «Teldra - originais convertidos» na raiz desse
+   * Num disco sem Reciclagem (pen, cartão SD, rede) move-o para «Teldra - converted originals» na raiz desse
    * disco, em vez de o apagar de vez. Também serve para MP4 convertidos numa sincronização anterior que só agora subiram.
    */
   async _reciclarOriginal(par, t, tabela, relOrig, origLocal) {
@@ -1599,4 +1663,4 @@ class Sincronizacao {
   }
 }
 
-module.exports = { Sincronizacao, calcularPlano, criarFiltro, sugestoesPastaEspecial, lerPastaLocal, lerPastaRemota, aplicarConvertidos, normConversao, ehDoSistema, nomeMp4Livre, normPastasExcluidas, filtroComPastas, listarSubpastas, EXCLUSOES_PADRAO, LIMITE_APAGAR };
+module.exports = { Sincronizacao, calcularPlano, criarFiltro, sugestoesPastaEspecial, lerPastaLocal, lerPastaRemota, aplicarConvertidos, pastasDvd, normConversao, ehDoSistema, nomeMp4Livre, normPastasExcluidas, filtroComPastas, listarSubpastas, EXCLUSOES_PADRAO, LIMITE_APAGAR };

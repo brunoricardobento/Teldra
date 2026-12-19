@@ -216,6 +216,8 @@ async function montarComRclone({
   const vfsMaxAge = (cacheOpts && cacheOpts.vfsMaxAge) || '5m';
   fs.mkdirSync(dadosDir, { recursive: true });
   fs.mkdirSync(cacheDir, { recursive: true });
+  // Uploads left over from a previous session wait for the user's choice instead of going up by themselves.
+  try { require('./cache-manager').reterPendentes(cacheDir, log); } catch {}
 
   let criouPasta = false;
   if (process.platform !== 'win32') {
@@ -268,6 +270,10 @@ async function montarComRclone({
     '--cache-dir', cacheDir,
     '--volname', volname,
     '--log-level', 'NOTICE',
+    // The Teldra only answers a PUT once the file is in Telegram/Drive, which can take hours for a big file.
+    // With rclone's default 5 min response timeout, rclone gave up, sent a DELETE (the copy went to the
+    // Recycle Bin) and uploaded the same file again, in a loop (Tech2AI report, 17/12: an 8.44 GB .iso).
+    '--timeout', '24h',
   ];
   // rc só em 127.0.0.1 e com palavra-passe: o servidor lê daqui a fila de envios (vfs/queue).
   let rc = null;

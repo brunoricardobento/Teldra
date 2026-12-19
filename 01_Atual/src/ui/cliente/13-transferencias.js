@@ -155,28 +155,49 @@ function renderTray(active) {
   const partes = [];
   const aberto = trayAberto();
 
-  if (p) {
+  const jaMostrado = p ? panoramaTray(p, active, partes, aberto) : null;
+  function panoramaTray(p, active, partes, aberto) {
     const faltam = Math.max(0, p.ficheirosTotal - p.ficheirosFeitos);
+    const emCurso = (p.emCurso || []);
+    // Just one file on its way and nothing waiting: one line only (the list repeated the same file, 18/12).
+    const unico = !p.terminado && emCurso.length === 1 && p.ficheirosTotal <= 1 && !(p.fila || []).some(f => !f.aPreparar);
+    // One file still being read from the disk (copy in File Explorer: rclone hands it to the Teldra first):
+    // one line with that progress and its ✕, not «0%» + «Em fila» + «recebendo» (18/12).
+    const filaNomes = (p.fila || []).map(f => f.nome);
+    const aLer = !p.terminado && !emCurso.length && p.ficheirosTotal <= 1 && filaNomes.length === 1
+      ? active.find(t => t.type === 'recebendo' && t.name === filaNomes[0]) : null;
+    if (aLer) {
+      const pctL = aLer.total ? Math.min(100, Math.round((aLer.done / aLer.total) * 100)) : 0;
+      const xL = aLer.cancelable ? '<button class="tray-cancel" data-tid="' + esc(aLer.id) + '" onclick="event.stopPropagation();cancelTransfer(this.dataset.tid)" title="Cancelar envio">✕</button>' : '';
+      partes.push('<div class="tray-pano">'
+        + '<div class="tray-row-hd"><b>' + esc('↑ A enviar: ' + aLer.name) + '</b><span style="display:flex;align-items:center;gap:6px"><span>' + pctL + '%</span>' + xL + '</span></div>'
+        + '<div class="tray-det">' + esc('A ler do disco: ' + bytesLegiveis(aLer.done) + ' de ' + bytesLegiveis(aLer.total)) + '</div>'
+        + '<div class="bar bar-global"><div style="width:' + pctL + '%"></div></div></div>');
+      if (state.flood) partes.push(linhaFlood(state.flood, aberto));
+      return aLer.id;
+    }
     let titulo, linha2;
     if (p.terminado) {
       titulo = '✓ Envios concluídos: ' + p.ficheirosFeitos + ' ficheiro' + (p.ficheirosFeitos === 1 ? '' : 's');
       linha2 = bytesLegiveis(p.bytesFeitos) + (p.falhados ? ' · ' + p.falhados + ' com erro' : '');
     } else {
-      titulo = '↑ A enviar: ' + p.ficheirosFeitos + ' de ' + p.ficheirosTotal + ' ficheiro' + (p.ficheirosTotal === 1 ? '' : 's') + (faltam ? ' (faltam ' + faltam + ')' : '');
+      titulo = unico ? '↑ A enviar: ' + (emCurso[0].nome || '…')
+        : '↑ A enviar: ' + p.ficheirosFeitos + ' de ' + p.ficheirosTotal + ' ficheiro' + (p.ficheirosTotal === 1 ? '' : 's') + (faltam ? ' (faltam ' + faltam + ')' : '');
       linha2 = bytesLegiveis(p.bytesFeitos) + ' de ' + bytesLegiveis(p.bytesTotal) + (p.filaSemTamanho ? '+' : '')
         + (p.velocidade > 0 ? ' · ' + bytesLegiveis(p.velocidade) + '/s' : '')
         + (p.segundosRestantes != null ? ' · faltam ~' + tempoLegivel(p.segundosRestantes) : (p.velocidade > 0 ? '' : ' · a calcular o tempo…'));
     }
+    const xUnico = unico && emCurso[0].cancelavel ? '<button class="tray-cancel" data-tid="' + esc(emCurso[0].id) + '" onclick="event.stopPropagation();cancelarEnvio(this.dataset.tid)" title="Cancelar envio">✕</button>' : '';
     partes.push('<div class="tray-pano" onclick="alternarTray()" title="' + (aberto ? 'Esconder a lista' : 'Ver a lista de envios') + '">'
-      + '<div class="tray-row-hd"><b>' + esc(titulo) + '</b><span style="display:flex;align-items:center;gap:6px"><span>' + p.pct + '%</span><span class="tray-seta">' + (aberto ? '▾' : '▸') + '</span></span></div>'
+      + '<div class="tray-row-hd"><b>' + esc(titulo) + '</b><span style="display:flex;align-items:center;gap:6px"><span>' + p.pct + '%</span>' + (unico ? xUnico : '<span class="tray-seta">' + (aberto ? '▾' : '▸') + '</span>') + '</span></div>'
       + '<div class="tray-det">' + esc(linha2) + '</div>'
       + '<div class="bar bar-global"><div style="width:' + p.pct + '%"></div></div></div>');
 
-    const emCurso = (p.emCurso || []);
     const fl = state.flood;
     if (fl) partes.push(linhaFlood(fl, aberto));
     else if (!p.terminado && !emCurso.length && (p.fila || []).length && !state.pendingUpload) partes.push('<div class="tray-det">Entre ficheiros: a preparar o próximo envio…</div>');
-    if (!aberto) {
+    if (unico) { /* the header already says it all, with its ✕ */ }
+    else if (!aberto) {
       const atual = emCurso[0] || (p.fila && p.fila[0]);
       if (atual && !p.terminado) partes.push('<div class="tray-det">Agora: ' + esc(atual.nome || '…') + (emCurso.length > 1 ? ' e mais ' + (emCurso.length - 1) : '') + '</div>');
     } else {
@@ -209,6 +230,7 @@ function renderTray(active) {
   for (const t of active) {
     if (/^(enviando|guardando|sincroniza)/.test(t.type)) continue;
     if (t.type === 'recebendo' && state.pendingUpload && t.name === state.pendingUpload.nomeServidor) continue;
+    if (jaMostrado && t.id === jaMostrado) continue;
     const pct = t.total ? Math.min(100, Math.round((t.done / t.total) * 100)) : 0;
     const b = t.cancelable ? '<button class="tray-cancel" data-tid="' + esc(t.id) + '" onclick="cancelTransfer(this.dataset.tid)" title="Cancelar transferência">✕</button>' : '';
     partes.push(linhaTransferencia(t.type + ': ' + t.name, pct, '', b));
@@ -222,10 +244,78 @@ function renderTray(active) {
 
   // Pausa do Telegram sem lote de envios à vista (ex.: só a sincronização): a linha aparece na mesma.
   if (!p && state.flood && state.flood.pausaSeg > 0) partes.push(linhaFlood(state.flood, aberto));
+  linhasPendentesRclone().forEach(function (l) { partes.push(l); });
 
   if (!partes.length) { el.classList.remove('show'); el.innerHTML = ''; return; }
   el.innerHTML = partes.join('');
   el.classList.add('show');
+}
+
+// Uploads rclone still holds from a previous session, for a disk that is not mounted (18/12).
+// Discreet line in the box, with «Enviar agora» (mounts the disk) and «Descartar».
+function linhasPendentesRclone() {
+  return (state.pendentesRclone || []).map(function (x) {
+    const txt = '⏸ ' + bytesLegiveis(x.bytes) + ' por enviar de uma sessão anterior («' + x.nome + '»)';
+    const det = 'O Teldra foi fechado ou reiniciado a meio de uma cópia para este disco. A cópia está guardada na cache e fica à espera da sua decisão.';
+    return '<div class="tray-flood ativo tray-pend" title="' + esc(det) + '"><span class="tray-nome">' + esc(txt) + '</span>'
+      + '<span class="tray-pend-bts">'
+      + (x.podeEnviar ? '<button class="tray-bt" data-sub="' + esc(x.sub) + '" onclick="event.stopPropagation();enviarPendentesRclone(this.dataset.sub)">Enviar agora</button>' : '')
+      + '<button class="tray-bt" data-sub="' + esc(x.sub) + '" onclick="event.stopPropagation();descartarPendentesRclone(this.dataset.sub)">Descartar</button>'
+      + '</span></div>';
+  });
+}
+// The same question in plain sight: a window when the panel finds one, until it is answered or put off.
+const pendentesUi = { depois: new Set(), atual: null };
+function mostrarPerguntaPendentes() {
+  const modal = document.getElementById('pendentesModal');
+  if (!modal) return;
+  const lista = (state.pendentesRclone || []).filter(function (x) { return !pendentesUi.depois.has(x.sub); });
+  if (!lista.length) {
+    if (pendentesUi.atual) { pendentesUi.atual = null; closeModal('pendentesModal'); }
+    return;
+  }
+  const x = lista[0];
+  if (pendentesUi.atual && pendentesUi.atual.sub === x.sub && modal.classList.contains('show')) return;
+  pendentesUi.atual = x;
+  document.getElementById('pendentesNomes').textContent = (x.nomes || []).join(', ') + (x.ficheiros > (x.nomes || []).length ? ' …' : '');
+  document.getElementById('pendentesDisco').textContent = x.nome;
+  document.getElementById('pendentesTamanho').textContent = bytesLegiveis(x.bytes);
+  modal.querySelector('.btn.primary').style.display = x.podeEnviar ? '' : 'none';
+  modal.classList.add('show');
+}
+async function responderPendentes(escolha) {
+  const x = pendentesUi.atual;
+  pendentesUi.atual = null;
+  closeModal('pendentesModal');
+  if (!x) return;
+  if (escolha === 'depois') { pendentesUi.depois.add(x.sub); mostrarPerguntaPendentes(); return; }
+  if (escolha === 'enviar') await enviarPendentesRclone(x.sub);
+  else await descartarPendentesRclone(x.sub, true);
+  mostrarPerguntaPendentes();
+}
+async function enviarPendentesRclone(sub) {
+  const x = (state.pendentesRclone || []).find(function (k) { return k.sub === sub; });
+  try {
+    await emCurso('A retomar o envio para «' + (x ? x.nome : sub) + '»…', function () {
+      return api('/_api/pendentes/enviar', { method: 'POST', body: JSON.stringify({ sub: sub }) });
+    }, 'pendentes-' + sub);
+    state.pendentesRclone = (state.pendentesRclone || []).filter(function (k) { return k.sub !== sub; });
+    renderTray((state.status && state.status.active) || []);
+    try { await loadStatus(); } catch (e) {}
+  } catch (e) { toast('Não foi possível montar o disco: ' + e.message, 8000); }
+}
+async function descartarPendentesRclone(sub, jaPerguntado) {
+  const x = (state.pendentesRclone || []).find(function (k) { return k.sub === sub; });
+  if (!x) return;
+  if (!jaPerguntado && !confirm('Descartar ' + bytesLegiveis(x.bytes) + ' por enviar para «' + x.nome + '»?\nA cópia guardada na cache é apagada, e também a parte que já tinha subido para o disco. O original no PC não é tocado.')) return;
+  try {
+    await emCurso('A descartar o envio por acabar…', function () {
+      return api('/_api/pendentes/descartar', { method: 'POST', body: JSON.stringify({ sub: sub }) });
+    }, 'pendentes-' + sub);
+    state.pendentesRclone = (state.pendentesRclone || []).filter(function (k) { return k.sub !== sub; });
+    renderTray((state.status && state.status.active) || []);
+    try { await loadList(); } catch (e) {}
+  } catch (e) { toast('Não foi possível descartar: ' + e.message, 8000); }
 }
 
 // ---------- Vigiar as transferências sempre ----------
@@ -238,12 +328,15 @@ async function lerTransferencias() {
     if (state.status) state.status.active = r.active || [];
     state.envios = r.envios || null;
     state.flood = r.flood || null;
+    state.pendentesRclone = r.pendentesRclone || [];
+    try { mostrarPerguntaPendentes(); } catch (e) {}
     for (const so of (r.operacoes || [])) {
       const op = (state.operacoes || []).find(x => x.id === so.id);
       if (op) { op.total = so.total || 0; op.feitos = so.feitos || 0; }
     }
     renderTray(r.active || []);
     if (typeof mostrarPerguntasConversao === 'function') mostrarPerguntasConversao(r.perguntasConversao || []);
+    if (typeof avisarErrosEnvioDoPc === 'function') avisarErrosEnvioDoPc(r.envioDoPc);
     if (typeof r.montagens === 'string') {
       // Primeira resposta (painel acabado de abrir) ou servidor de volta depois de Reiniciar:
       // relê sempre, porque os discos podem ter montado entretanto.

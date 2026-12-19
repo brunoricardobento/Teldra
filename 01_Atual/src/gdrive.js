@@ -823,7 +823,8 @@ class PonteGoogleDrive {
   }
 
   /** Upload resumível em blocos de 8 MiB (atualiza in-place se já existir o mesmo nome na pasta). */
-  async uploadArquivo({ caminhoLocal, caminhoDrive, onProgress, index }) {
+  async uploadArquivo({ caminhoLocal, caminhoDrive, onProgress, index, desistir = null }) {
+    if (desistir && desistir()) throw Object.assign(new Error('Upload dropped: the client gave up before it started.'), { code: 'ECANCELED' });
     const interno = this.caminhoInterno(caminhoDrive);
     const nome = baseOf(interno);
     const pastaInt = parentOf(interno);

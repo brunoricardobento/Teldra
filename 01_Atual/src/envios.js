@@ -20,6 +20,11 @@ function novoLote() {
 }
 
 function registarServidor(srv) { servidores.add(srv); }
+/** The server (any disk) that has transfer `id` in its list: the panel's ✕ reaches the other disks too. */
+function servidorDaTransferencia(id) {
+  for (const s of servidores) if (s && s.active && s.active.has(id)) return s;
+  return null;
+}
 function retirarServidor(srv) { servidores.delete(srv); }
 /** Junta uma fila própria ao panorama: fn() devolve [{ nome, caminho, bytes, origem, par }] só com o que falta. */
 function registarFonteFila(fn) { if (typeof fn === 'function') fontesFila.add(fn); return () => fontesFila.delete(fn); }
@@ -165,4 +170,5 @@ function ficheirosEmCurso() {
   return { envio: escolher(TIPO_SUBIDA, true), rececao: escolher(TIPO_DESCIDA, false) };
 }
 
-module.exports = { ficheirosEmCurso, registarServidor, retirarServidor, registarFonteFila, registarMontagem, retirarMontagem, envioTerminado, panorama, _repor };
+module.exports = {
+  servidorDaTransferencia, ficheirosEmCurso, registarServidor, retirarServidor, registarFonteFila, registarMontagem, retirarMontagem, envioTerminado, panorama, _repor };

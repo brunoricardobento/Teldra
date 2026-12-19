@@ -581,8 +581,8 @@ function ctxAreaVazia(ev) {
     state.isTrash ? { icone: '🗑', texto: 'Esvaziar reciclagem', perigo: true, fn: function () { return confirmEmptyTrash(); } } : null,
     !especial ? { icone: '📁', texto: 'Nova pasta', fn: function () { return openMkdir(); } } : null,
     !especial ? { icone: '📃', texto: 'Novo ficheiro de texto', fn: function () { return novoFicheiroTexto(); } } : null,
-    !especial ? { icone: '⬆', texto: 'Carregar ficheiros', fn: function () { document.getElementById('filePicker').click(); } } : null,
-    !especial ? { icone: '📂', texto: 'Carregar pasta', fn: function () { document.getElementById('folderPicker').click(); } } : null,
+    !especial ? { icone: '⬆', texto: 'Carregar ficheiros', fn: function () { pickUpload(); } } : null,
+    !especial ? { icone: '📂', texto: 'Carregar pasta', fn: function () { pickFolderUpload(); } } : null,
     '-',
     state.selected.size ? { icone: '✂️', texto: 'Cortar seleção (' + state.selected.size + ')', atalho: 'Ctrl+X', fn: function () { return cortarSelecao(); } } : null,
     state.selected.size ? { icone: '⧉', texto: 'Copiar seleção (' + state.selected.size + ')', atalho: 'Ctrl+C', fn: function () { return copiarSelecao(); } } : null,
@@ -968,10 +968,7 @@ async function refreshSettings() {
 
     // Aba Cache
     if (s.cache) {
-      document.getElementById('cacheTotalLbl').textContent = 'Espaço local em cache: ' + fmtBytes(s.cache.totalBytes);
-      document.getElementById('cacheBreakLbl').textContent = 'VFS rclone: ' + fmtBytes(s.cache.vfsBytes)
-        + ' · Prévias: ' + fmtBytes(s.cache.previasBytes)
-        + ' · Temporários: ' + fmtBytes(s.cache.tempBytes);
+      desenharCartoesCache(s.cache);
       if (s.cache.limits) {
         document.getElementById('selVfsSize').value = s.cache.limits.vfsMaxSize || '1G';
         document.getElementById('selVfsAge').value = s.cache.limits.vfsMaxAge || '5m';
@@ -1015,6 +1012,32 @@ async function refreshSettings() {
   } catch (e) { toast('Erro ao ler definições: ' + e.message); }
 }
 
+// Cache tab: reading cache (copies, with limits) apart from the uploads on their way (Bruno, 18/12).
+function desenharCartoesCache(c) {
+  const lim = c.limits || {};
+  const limVfs = { '256M': 256 * 1048576, '512M': 512 * 1048576, '1G': 1073741824, '2G': 2147483648, '4G': 4294967296, '8G': 8589934592, '16G': 17179869184 }[lim.vfsMaxSize || '1G'] || 1073741824;
+  document.getElementById('cacheLeituraLbl').textContent = '📥 Cache de leitura: ' + fmtBytes(c.leituraBytes || 0);
+  document.getElementById('cacheLeituraDet').textContent = 'Disco virtual: ' + fmtBytes(c.leituraVfsBytes || 0) + ' de ' + fmtBytes(limVfs)
+    + ' · Prévias: ' + fmtBytes(c.previasBytes || 0) + ' de ' + fmtBytes((lim.previasMaxMb || 512) * 1048576);
+  document.getElementById('cacheEnviosLbl').textContent = '📤 Envios em curso: ' + fmtBytes(c.enviosBytes || 0);
+  document.getElementById('cacheEnviosDet').textContent = 'Pelo disco virtual: ' + fmtBytes(c.vfsPorEnviarBytes || 0) + ' · Pelo painel: ' + fmtBytes(c.tempBytes || 0);
+  const box = document.getElementById('cacheEnviosPendentes');
+  const pend = c.pendentes || [];
+  if (state) state.pendentesRclone = pend;
+  box.innerHTML = pend.map(function (x) {
+    return '<div class="set-row" style="gap:8px"><div style="font-size:12px">' + esc('⏸ ' + fmtBytes(x.bytes) + ' por enviar de uma sessão anterior («' + x.nome + '»)') + '</div>'
+      + '<span style="display:flex;gap:6px">'
+      + (x.podeEnviar ? '<button class="btn sm" data-sub="' + esc(x.sub) + '" onclick="enviarPendentesRclone(this.dataset.sub).then(refreshSettings)">Enviar agora</button>' : '')
+      + '<button class="btn danger sm" data-sub="' + esc(x.sub) + '" onclick="descartarPendentesRclone(this.dataset.sub).then(refreshSettings)">Descartar</button></span></div>';
+  }).join('');
+}
+function verEnviosDaCache() {
+  try { localStorage.setItem('tdd_tray_aberto', '1'); } catch (e) {}
+  closeModal('settingsModal');
+  renderTray((state.status && state.status.active) || []);
+  if (!document.querySelector('#tray.show')) toast('Não há envios em curso.');
+}
+
 async function saveCacheLimits() {
   const vfsMaxSize = document.getElementById('selVfsSize').value;
   const vfsMaxAge = document.getElementById('selVfsAge').value;
@@ -1049,7 +1072,7 @@ async function apagarMiniaturas() {
 async function clearCacheNow() {
   try {
     const r = await api('/_api/cache/clear', { method: 'POST' });
-    toast('Cache limpa! Libertados ' + fmtBytes(r.freedBytes || 0) + '.');
+    toast('Cache de leitura limpa. Libertados ' + fmtBytes(r.freedBytes || 0) + '.');
     await refreshSettings();
   } catch (e) { toast('Erro ao limpar cache: ' + e.message); }
 }

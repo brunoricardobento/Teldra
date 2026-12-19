@@ -173,6 +173,30 @@ async function cifrarFicheiro(chave, origem, destino, inicio = 0, tam = null) {
   return escritos;
 }
 
+/**
+ * Streaming counterpart of cifrarFicheiro: returns read(n), which gives the encrypted part (exactly
+ * tamanhoCifrado(total) bytes, same format) while reading the `total` plain bytes from lerClaro(n)
+ * as it goes. Nothing touches the disk.
+ */
+function cifradorSequencial(chave, lerClaro, total) {
+  const { FilaBytes } = require('./leitor-fluxo');
+  const sal = crypto.randomBytes(SAL);
+  const n = numBlocos(total);
+  const fila = new FilaBytes();
+  fila.push(Buffer.concat([MAGIC, Buffer.from([VERSAO]), sal]));
+  let i = 0;
+  return async function lerCifrado(k) {
+    while (fila.length < k && i < n) {
+      const quer = Math.min(BLOCO, total - i * BLOCO);
+      const claro = quer > 0 ? await lerClaro(quer) : Buffer.alloc(0);
+      if (claro.length !== quer) throw new Error('O ficheiro acabou antes do tamanho indicado');
+      fila.push(cifrarBloco(chave, sal, i, i === n - 1, claro));
+      i++;
+    }
+    return fila.take(k);
+  };
+}
+
 /** Lista de chaves a experimentar: aceita uma chave (Buffer) ou uma lista, sem repetidas. */
 function listaChaves(chaveOuChaves) {
   const l = Array.isArray(chaveOuChaves) ? chaveOuChaves : [chaveOuChaves];
@@ -607,7 +631,7 @@ module.exports = {
   ARQ_COPIA_TELDRA, MARCA_COPIA_TELDRA,
   PREFIXO_LEGENDA_DISCO, MARCA_CHAVE_DISCO, LEGENDA_COPIA_DISCO, ehCopiaChaveDisco, prefixoCifrado,
   cifrarBytes, decifrarBytes, cifrarLegenda, decifrarLegenda,
-  tamanhoCifrado, tamanhoClaro, cifrarFicheiro, decifrarTudo, decifrarIntervalo, salDe,
+  tamanhoCifrado, tamanhoClaro, cifrarFicheiro, cifradorSequencial, decifrarTudo, decifrarIntervalo, salDe,
   codificarCopia, decodificarCopia, lerCopia, variantesFrase, abrirCopia,
   Chaveiro, obterChaveiro, idChave, decifrarLegendaComChaves,
 };

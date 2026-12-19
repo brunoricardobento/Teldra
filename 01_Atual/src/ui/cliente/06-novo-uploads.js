@@ -20,8 +20,56 @@ async function submitMkdir() {
   } catch (e) { toast('Erro: ' + e.message); }
 }
 
-function pickUpload() { const fp = document.getElementById('filePicker'); fp.value = ''; fp.click(); }
-function pickFolderUpload() { const fp = document.getElementById('folderPicker'); fp.value = ''; fp.click(); }
+// «Enviar ficheiros» / «Enviar pasta inteira»: the system's own window (Windows/Linux) gives the server the
+// real paths and the server uploads the originals straight from the disk: no temporary copy, and the upload
+// goes on with the panel closed. Only without such a window (Linux with no zenity/kdialog) the browser's picker.
+async function pickUpload() { if (!(await enviarDoPc('ficheiros'))) abrirSeletorDoNavegador('filePicker'); }
+async function pickFolderUpload() { if (!(await enviarDoPc('pasta'))) abrirSeletorDoNavegador('folderPicker'); }
+function abrirSeletorDoNavegador(id) { const fp = document.getElementById(id); fp.value = ''; fp.click(); }
+/** true = handled here (sent, cancelled or explained); false = use the browser's picker. */
+async function enviarDoPc(modo) {
+  if (!state.loggedIn) { toast('Inicie sessão e abra uma pasta para enviar.'); return true; }
+  const destino = await destinoDoEnvio();
+  if (!destino) { toast('Esta vista não é uma pasta. Abra uma pasta para enviar.', 5000); return true; }
+  let r;
+  try {
+    r = await emCurso(modo === 'pasta' ? 'Escolha a pasta na janela que se abriu…' : 'Escolha os ficheiros na janela que se abriu…', function () {
+      return api('/_api/enviar-do-pc/escolher', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modo: modo, titulo: i18n(modo === 'pasta' ? 'Teldra · Escolher a pasta a enviar' : 'Teldra · Escolher os ficheiros a enviar') }) });
+    }, 'enviar-do-pc');
+  } catch (e) { return false; }
+  if (!r || r.semJanela) return false;
+  if (r.cancelado) return true;
+  const itens = r.itens || [];
+  if (!itens.length && !(r.pastasVazias || []).length) { toast('A pasta escolhida está vazia.'); return true; }
+  const baseDir = destino.baseDir || '/';
+  if (destino.foraDaVista) toast('As vistas de filtro e pesquisa não são pastas: a enviar para «' + (destino.nome || '/') + '».', 5000);
+  // Ficheiros que já existem: a mesma pergunta Substituir / Saltar / Manter os dois.
+  let decisoes = {};
+  try {
+    const v = await api('/_api/conflitos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ destDir: baseDir, itens: itens }) });
+    if (v.conflitos && v.conflitos.length) {
+      const c = await perguntarConflitos(v.conflitos, itens.length, '«' + baseDir + '»');
+      if (!c) return true;
+      decisoes = c.decisoes || {};
+    }
+  } catch (e) {}
+  try {
+    const ini = await api('/_api/enviar-do-pc/iniciar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: r.id, destDir: baseDir, decisoes: decisoes }) });
+    if (ini.total) toast('A enviar ' + ini.total + (ini.total === 1 ? ' ficheiro' : ' ficheiros') + ' para ' + destino.label + ' diretamente do disco. Pode fechar o painel: o envio continua.', 7000);
+    else if (ini.saltados) toast(ini.saltados + (ini.saltados === 1 ? ' ficheiro saltado' : ' ficheiros saltados') + ' (já existiam).', 5000);
+    loadStatus();
+    if ((r.pastasVazias || []).length) await loadList();
+  } catch (e) { toast('Erro no upload: ' + e.message, 6000); }
+  return true;
+}
+// Errors of the uploads from the disk (the panel may have been closed meanwhile): shown once each.
+function avisarErrosEnvioDoPc(est) {
+  if (!est) return;
+  if (state.envioDoPcErros == null) { state.envioDoPcErros = est.errosSeq || 0; return; }
+  const novos = (est.erros || []).filter(function (e) { return e.seq > state.envioDoPcErros; });
+  state.envioDoPcErros = Math.max(state.envioDoPcErros, est.errosSeq || 0);
+  if (novos.length) toast('Não foi possível enviar «' + novos[0].nome + '»: ' + novos[0].erro, 8000);
+}
 function handlePickedFiles(files) { if (files && files.length) uploadQueue([...files]); }
 function handlePickedFolder(files) { if (files && files.length) uploadQueue([...files], true); }
 // Para onde vai um envio. Numa pasta normal é a própria pasta. Nas vistas de filtro (Vídeos,
@@ -121,13 +169,45 @@ async function recolherEntradas(entradas) {
 }
 async function enviarArrastados(dt) {
   const entradas = entradasArrastadas(dt);
-  if (!entradas.some(en => en.isDirectory)) return uploadQueue([...dt.files]);
+  if (!entradas.some(en => en.isDirectory)) {
+    const fs0 = [...dt.files];
+    if (!confirmarArrastoGrande(fs0)) return;
+    return uploadQueue(fs0);
+  }
   const r = await emCurso('A ler as pastas arrastadas…', function () { return recolherEntradas(entradas); });
   if (!r.ficheiros.length && !r.pastasVazias.length) { toast('As pastas arrastadas estão vazias.'); return; }
+  if (!confirmarArrastoGrande(r.ficheiros.map(x => x.file))) return;
   return uploadQueue(r.ficheiros, true, r.pastasVazias);
 }
+// What is dragged onto the panel is sent by this window: if it closes or reloads midway, that upload stops.
+// For big files, «Enviar ficheiros» reads them straight from the disk and does not depend on the window.
+const ARRASTO_GRANDE = 2 * 1024 * 1024 * 1024;
+function confirmarArrastoGrande(ficheiros) {
+  const grandes = (ficheiros || []).filter(f => f && f.size > ARRASTO_GRANDE);
+  if (!grandes.length) return true;
+  const total = grandes.reduce((s, f) => s + f.size, 0);
+  return confirm('Arrastou ' + (grandes.length === 1 ? '«' + grandes[0].name + '»' : grandes.length + ' ficheiros grandes') + ' (' + fmtBytes(total) + ').\n\n'
+    + 'O que se arrasta para o painel é enviado por esta janela: se ela fechar ou recarregar a meio, o envio para.\n'
+    + 'Para ficheiros grandes é melhor «＋ Novo → Enviar ficheiros» (lê diretamente do disco e continua com o painel fechado) ou copiá-los para o disco do Teldra no Explorador.\n\n'
+    + 'Enviar assim mesmo?');
+}
+// While the browser is sending: a Web Lock keeps the browser from freezing or discarding the page, and
+// closing the panel asks first.
+function segurarJanelaDuranteEnvio(promessa) {
+  try { if (navigator.locks && navigator.locks.request) navigator.locks.request('teldra-envio-painel', function () { return promessa; }).catch(function () {}); } catch (e) {}
+}
+window.addEventListener('beforeunload', function (e) {
+  if (!state.pendingUpload && !(state.filaPainel && state.filaPainel.length)) return;
+  e.preventDefault();
+  e.returnValue = '';
+});
 
 function uploadOne(file, destPath, tgtLabel = 'Drive', conflito = '') {
+  const p = uploadOneXhr(file, destPath, tgtLabel, conflito);
+  segurarJanelaDuranteEnvio(p);
+  return p;
+}
+function uploadOneXhr(file, destPath, tgtLabel, conflito) {
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
     state.pendingUploadXhr = xhr;
@@ -145,6 +225,7 @@ function uploadOne(file, destPath, tgtLabel = 'Drive', conflito = '') {
       state.pendingUpload = null;
       state.pendingUploadXhr = null;
       if (xhr.status >= 200 && xhr.status < 300) toast('Enviado (' + tgtLabel + '): ' + file.name);
+      else if (xhr.status === 409 && /"cancelado":true/.test(xhr.responseText || '')) toast('Upload cancelado.');
       else {
         let msg = xhr.responseText;
         try { msg = JSON.parse(msg).error || msg; } catch {}

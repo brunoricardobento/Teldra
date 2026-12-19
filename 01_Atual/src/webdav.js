@@ -27,6 +27,8 @@ const areaTransferencia = require('./area-transferencia');
 const envios = require('./envios');
 const conversao = require('./conversao-video');
 const transmitir = require('./transmitir');
+const { LeitorFluxo } = require('./leitor-fluxo');
+const { EnvioDoPc } = require('./envio-do-pc');
 // Identifica esta execução do servidor: depois de «Reiniciar», o painel só recarrega quando responder o novo
 const ARRANQUE_SERVIDOR = Date.now().toString(36) + '-' + process.pid;
 const cronometro = require('./cronometro');
@@ -151,6 +153,7 @@ class DriveServer {
     // As ligações vivas das janelas (EventSource) e o keep-alive impediam o close() de terminar.
     for (const r of this.janelas || []) { try { r.end(); } catch {} }
     envios.retirarServidor(this);
+    if (this._envioDoPc) { this._envioDoPc.fechar(); this._envioDoPc.fila.length = 0; }
     return new Promise((r) => {
       if (!this.server) return r();
       this.server.close(() => r());
@@ -160,7 +163,8 @@ class DriveServer {
   }
 
   _fail(res, e) {
-    const map = { ENOENT: 404, EEXIST: 412, EISDIR: 405, ENOTDIR: 409, EPERM: 403, EINVAL: 400, EACCES: 403, ECONFLICT: 409, ENAMETOOLONG: 400 };
+    if (res.writableEnded) return; // e.g. an upload cancelled from the transfer box (already answered)
+    const map = { ECANCELED: 409, ENOENT: 404, EEXIST: 412, EISDIR: 405, ENOTDIR: 409, EPERM: 403, EINVAL: 400, EACCES: 403, ECONFLICT: 409, ENAMETOOLONG: 400 };
     const code = map[e.code] || 500;
     if (code === 500) this.log('Erro:', e.stack || e.message);
     if (!res.headersSent) res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -1249,11 +1253,16 @@ class DriveServer {
           this.active.delete(t.id);
           cancelled++;
         }
-      } else if (body.id && this.active.has(body.id)) {
-        const t = this.active.get(body.id);
-        try { if (typeof t._cancel === 'function') t._cancel(); } catch {}
-        this.active.delete(body.id);
-        cancelled = 1;
+      } else if (body.id) {
+        // The ✕ may belong to another disk's server (e.g. a copy to U: in the Explorer).
+        const dono = this.active.has(body.id) ? this : envios.servidorDaTransferencia(body.id);
+        if (dono) {
+          const t = dono.active.get(body.id);
+          try { if (typeof t._cancel === 'function') t._cancel(); } catch {}
+          dono.active.delete(body.id);
+          dono.onActivity();
+          cancelled = 1;
+        }
       }
       this.onActivity();
       return this._json(res, 200, { ok: true, cancelled });
@@ -2135,7 +2144,18 @@ class DriveServer {
         versaoIndice: this.metaInfo.versaoIndice || 0,
         releitura: !!this.metaInfo.releituraEmCurso,
         perguntasConversao: conversao.listaPerguntas(),
+        envioDoPc: this._envioDoPc ? this._envioDoPc.estado() : null,
+        pendentesRclone: this.ctrl && this.ctrl.pendentesResumo ? (() => { try { return this.ctrl.pendentesResumo(); } catch { return []; } })() : [],
       });
+    }
+
+    // Uploads rclone still holds from a previous session (disk not mounted): send now or discard.
+    if ((p === '/_api/pendentes/enviar' || p === '/_api/pendentes/descartar') && req.method === 'POST') {
+      if (!this.ctrl || typeof this.ctrl.pendentesEnviar !== 'function') return this._json(res, 400, { error: 'Controlador indisponível.' });
+      const body = JSON.parse((await this._readBody(req)) || '{}');
+      const sub = String(body.sub || '');
+      if (!/^(telegram|gdrive)(-[\w-]+)?$/.test(sub)) return this._json(res, 400, { error: 'Disco inválido.' });
+      return this._json(res, 200, p.endsWith('/enviar') ? await this.ctrl.pendentesEnviar(sub) : await this.ctrl.pendentesDescartar(sub));
     }
 
     if (p === '/_api/conflitos' && req.method === 'POST') {
@@ -2191,8 +2211,26 @@ class DriveServer {
         await this._drain(req);
         return this._json(res, 403, { error: 'Destino protegido ou fora de uma nuvem ativa.' });
       }
-      const resUp = await this._receberEEnviar(req, dest, b);
+      const resUp = this._podeEnviarDireto(req, dest, b)
+        ? await this._receberDireto(req, dest, b, res)
+        : await this._receberEEnviar(req, dest, b, { res });
+      if (res.headersSent) return;
       return this._json(res, 201, { ok: true, file: resUp });
+    }
+
+    // «Upload files» / «Upload folder»: the system's window gives the real paths; the originals go up
+    // straight from the disk, with no temporary copy, even with the panel closed (src/envio-do-pc.js).
+    if (p === '/_api/enviar-do-pc/escolher' && req.method === 'POST') {
+      let body = {};
+      try { body = JSON.parse((await this._readBody(req)) || '{}'); } catch {}
+      return this._json(res, 200, await this._envioDoPcObj().escolher(String(body.modo || ''), String(body.titulo || '').slice(0, 200)));
+    }
+    if (p === '/_api/enviar-do-pc/iniciar' && req.method === 'POST') {
+      let body = {};
+      try { body = JSON.parse((await this._readBody(req)) || '{}'); } catch {}
+      try {
+        return this._json(res, 202, await this._envioDoPcObj().iniciar(String(body.id || ''), norm(body.destDir || '/'), body.decisoes || {}));
+      } catch (e) { return this._json(res, e.status || 400, { error: e.message }); }
     }
 
     if (p === '/_api/sync' && req.method === 'POST') {
@@ -2208,10 +2246,93 @@ class DriveServer {
     return this._json(res, 404, { error: 'Endpoint não encontrado' });
   }
 
-  async _receberEEnviar(req, destPath, backend) {
+  /**
+   * Cancel of an upload the browser is still sending. Just closing the connection is not enough: the
+   * browser takes a connection reset as a network hiccup and silently sends the whole upload again
+   * (Bruno, 18/12: «Cancelar» seemed to stop and start over). Answer first, then close.
+   */
+  _cortarPedido(req, res) {
+    try {
+      if (res && !res.headersSent) {
+        res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8', Connection: 'close' });
+        res.end(JSON.stringify({ error: 'Envio cancelado', cancelado: true }));
+      }
+    } catch {}
+    setTimeout(() => { try { req.destroy(); } catch {} }, 200).unref?.();
+  }
+
+  /** A copy to the mounted disk cancelled in the panel: delete it from the disk, so rclone forgets it. */
+  _tirarDoDiscoMontado(req, p) {
+    const nd = this.index.get(p);
+    if (nd && nd.placeholder) { try { this.index.remove(p); } catch {} }
+    const url = this._pathOf(req);
+    const m = /^\/_dav\/(telegram|gdrive)(\/.*)$/.exec(url);
+    const ponto = m && this.metaInfo && this.metaInfo.mounts ? this.metaInfo.mounts[m[1]] : '';
+    if (!m || !ponto) { this.log(`Could not find the disk of ${p}; the copy may be sent again by the disk.`); return; }
+    const local = path.join(/^[A-Za-z]:$/.test(ponto) ? ponto + '\\' : ponto, ...m[2].split('/').filter(Boolean));
+    setTimeout(() => fs.unlink(local, (e) => { if (e && e.code !== 'ENOENT') this.log(`Could not delete the cancelled copy ${local}: ${e.message}`); }), 800).unref?.();
+  }
+
+  _envioDoPcObj() {
+    if (!this._envioDoPc) this._envioDoPc = new EnvioDoPc(this);
+    return this._envioDoPc;
+  }
+
+  /**
+   * Upload from the panel (drag and drop, browser picker) that can go straight to the Telegram as it
+   * arrives, with no temporary copy: Telegram disk, known size, and not a video that may need the
+   * MP4 conversion (that needs the whole file on disk). Everything else keeps the temporary copy.
+   */
+  _podeEnviarDireto(req, destPath, backend) {
+    if (!backend || backend.kind !== 'teledrive') return false;
+    if (!this.storage || typeof this.storage.uploadSequencial !== 'function') return false;
+    if (!(Number(req.headers['content-length']) > 0)) return false;
+    if (conversao.ehVideoPeloNome(destPath) && conversao.obterPreferencia() !== 'assim' && conversao.disponivel()) return false;
+    return true;
+  }
+
+  /** The upload body goes straight to the channel (see _podeEnviarDireto). If the panel closes midway, nothing stays half sent. */
+  async _receberDireto(req, destPath, backend, res = null) {
+    const total = Number(req.headers['content-length']) || 0;
+    const leitor = new LeitorFluxo(req);
+    const t = this._track('enviando (Telegram td1:)', baseOf(destPath), total, () => { leitor.cancelar(); this._cortarPedido(req, res); });
+    t.direto = true;
+    try {
+      return await backend.b.uploadArquivo({
+        ler: leitor.ler,
+        tamanho: total,
+        caminhoDrive: destPath,
+        index: this.index,
+        desistir: () => !!(req.destroyed || (req.socket && req.socket.destroyed)),
+        onProgress: (done, tot) => { t.done = done; t.total = tot; this.onActivity(); },
+      });
+    } catch (e) {
+      if (leitor.erro) {
+        const cancelado = leitor.erro.code === 'ECANCELED';
+        this.log(cancelado ? `Upload from the panel cancelled: ${destPath}` : `Upload from the panel cut midway (the window closed or reloaded): ${destPath}`);
+        throw Object.assign(new Error('Envio cancelado'), { code: cancelado ? 'ECANCELED' : 'ECONNRESET' });
+      }
+      throw e;
+    } finally {
+      this._untrack(t);
+    }
+  }
+
+  /**
+   * @param {object} [opts]
+   * @param {boolean} [opts.largarSeClienteSair] Disk mount (rclone) PUT: if the client has already hung up when the
+   *   upload's turn comes (rclone gave up or the disk was disconnected), drop it. rclone keeps the file in its
+   *   cache and sends it again itself, so uploading this copy too would only send the same file twice.
+   */
+  async _receberEEnviar(req, destPath, backend, { largarSeClienteSair = false, res = null, aoCancelar = null } = {}) {
     const tmpFile = path.join(this.tmpDir, `recv-${crypto.randomBytes(8).toString('hex')}.bin`);
     const totalHdr = Number(req.headers['content-length']) || 0;
-    const tRecv = this._track('recebendo', baseOf(destPath), totalHdr, () => { try { req.destroy(); } catch {} });
+    let cancelado = false;
+    const tRecv = this._track('recebendo', baseOf(destPath), totalHdr, () => {
+      cancelado = true;
+      if (aoCancelar) aoCancelar();
+      if (res) this._cortarPedido(req, res); else { try { req.destroy(); } catch {} }
+    });
     let bytes = 0;
     try {
       await new Promise((resolve, reject) => {
@@ -2243,13 +2364,18 @@ class DriveServer {
     }
 
     const lbl = backend.kind === 'gdrive' ? 'enviando (Google Drive)' : 'enviando (Telegram td1:)';
-    const tUp = this._track(lbl, baseOf(destPath), bytes);
+    // ✕ in the transfer box: stops the upload to the cloud (copies made in the Explorer included, 18/12).
+    const tUp = this._track(lbl, baseOf(destPath), bytes, () => { cancelado = true; if (aoCancelar) aoCancelar(); });
     try {
       const r = await backend.b.uploadArquivo({
         caminhoLocal,
         caminhoDrive: destPath,
         index: this.index,
-        onProgress: (done, total) => { tUp.done = done; tUp.total = total; this.onActivity(); },
+        desistir: () => cancelado || (largarSeClienteSair && !!(req.socket && req.socket.destroyed)),
+        onProgress: (done, total) => {
+          if (cancelado) throw Object.assign(new Error('Envio cancelado'), { code: 'ECANCELED' });
+          tUp.done = done; tUp.total = total; this.onActivity();
+        },
       });
       if (convertido && guardarMp4) { this._guardarMp4(convertido, destPath); convertido = null; }
       return r;
@@ -2592,7 +2718,24 @@ class DriveServer {
       return res.end();
     }
 
-    await this._receberEEnviar(req, p, b);
+    let cancelado = false;
+    try {
+      await this._receberEEnviar(req, p, b, { largarSeClienteSair: true, aoCancelar: () => { cancelado = true; } });
+    } catch (e) {
+      if (cancelado) {
+        // ✕ in the transfer box on a copy made in the Explorer: the file also leaves the disk, or rclone
+        // (which keeps it in its cache) would just send it again.
+        this.log(`Copy to the disk cancelled in the panel: ${p}`);
+        if (!res.headersSent) { res.writeHead(409, { Connection: 'close' }); res.end(); }
+        this._tirarDoDiscoMontado(req, p);
+        return;
+      }
+      if (e && e.code === 'ECANCELED' && req.socket && req.socket.destroyed) {
+        this.log(`Upload dropped (the disk gave up on it or was disconnected; it will send it again if needed): ${p}`);
+        return;
+      }
+      throw e;
+    }
     res.writeHead(existing && !existing.placeholder ? 204 : 201);
     res.end();
   }

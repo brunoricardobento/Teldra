@@ -41,6 +41,10 @@
   .atualizar-notas[hidden],#atualizarProg[hidden],#atualizarBotoes [hidden]{display:none}
   .apoiar-link{margin-right:auto;align-self:center;font-size:12px;color:var(--muted);text-decoration:none;opacity:.85}
   .apoiar-link:hover{color:var(--text);text-decoration:underline;opacity:1}
+  /* External links inside text (my.telegram.org, Google Cloud tutorial): look like links and show that they open in the browser. */
+  a[target="_blank"]:not(.btn):not(.apoiar-link){color:var(--accent);text-decoration:underline;text-underline-offset:2px;font-weight:600}
+  a[target="_blank"]:not(.btn):not(.apoiar-link)::after{content:" \2197";font-size:.85em;text-decoration:none;display:inline-block;margin-left:1px}
+  a[target="_blank"]:not(.btn):not(.apoiar-link):hover{color:var(--text)}
   .arrow-btn{width:32px;height:28px;border-radius:8px;border:1px solid var(--border);background:var(--bg3);cursor:pointer;display:grid;place-items:center;font-size:14px;transition:.12s}
   .arrow-btn:hover:not(:disabled){background:var(--hover);border-color:#3a4b63}
   .arrow-btn:disabled{opacity:.35;cursor:not-allowed}
@@ -518,6 +522,11 @@
   .tray-flood{font-size:11px;color:var(--muted);margin:1px 0 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:help}
   .tray-flood.ativo{color:var(--text)}
   .tray-flood-det{white-space:normal}
+  .tray-pend{display:flex;align-items:center;gap:6px;white-space:normal}
+  .tray-pend .tray-nome{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tray-pend-bts{display:flex;gap:4px;flex-shrink:0}
+  .tray-bt{font-size:11px;padding:1px 6px;border:1px solid var(--border);border-radius:4px;background:transparent;color:var(--text);cursor:pointer}
+  .tray-bt:hover{background:var(--hover, rgba(127,127,127,.15))}
   .tray-fila-hd{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-top:2px}
   .tray-fila{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted)}
   .conflito-caixa{border:1px solid var(--border);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px;font-size:13px;background:var(--bg3)}
@@ -527,6 +536,9 @@
   .modal.sync-modal{max-width:760px}
   .sync-sub{font-size:12px;color:var(--muted);line-height:1.45;overflow:hidden;text-overflow:ellipsis}
   .sync-aviso{color:#fbbf24}
+  /* Progresso dentro do cartão da sincronização: faixa azul à esquerda e fundo tingido, para não se confundir com o plano. */
+  .sync-par.sync-par-ativo{border-color:rgba(59,158,255,.55)}
+  .sync-progresso>.set-card.sync-tarefa{background:rgba(59,158,255,.07);border:1px solid rgba(59,158,255,.28);border-left:4px solid var(--accent);border-radius:9px;padding:11px 12px}
   .sync-erros{white-space:normal}
   .sync-erros summary{cursor:pointer}
   .sync-erros-lista{max-height:180px;overflow:auto;margin-top:4px;user-select:text}

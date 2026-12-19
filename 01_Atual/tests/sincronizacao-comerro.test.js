@@ -63,7 +63,7 @@ const s = new Sincronizacao({ ficheiro: path.join(dir, 's.json'), servidorDe: (c
   assert.strictEqual(s.dados.comErroImportado, true);
   // 6. «Enviar o original»: volta à comparação e fica marcado para subir sem conversão.
   fs.writeFileSync(path.join(pc, 'Serie', 'ep6.avi'), 'meio estragado');
-  const mp4Erro = path.join(dir, '.teldra-com-erro', 'Serie', 'ep6.mp4');
+  const mp4Erro = path.join(dir, '.teldra-with-errors', 'Serie', 'ep6.mp4');
   fs.mkdirSync(path.dirname(mp4Erro), { recursive: true });
   fs.writeFileSync(mp4Erro, 'mp4 curto');
   s._registarComErro(s._par(par.id), 'Serie/ep6.avi', path.join(pc, 'Serie', 'ep6.avi'), 'duração diferente', false, { mp4Erro, durMp4: 2366, durOrig: 2592 });
@@ -75,8 +75,10 @@ const s = new Sincronizacao({ ficheiro: path.join(dir, 's.json'), servidorDe: (c
   assert.ok(pl.enviar.some((x) => x.rel === 'Serie/ep6.avi') && pl._semConversao.has('serie/ep6.avi'), 'sobe como está, sem conversão');
   s._depoisDeEnviarOriginal(s._par(par.id), 'Serie/ep6.avi');
   assert.ok(!s.listarComErro(par.id).itens.length && !fs.existsSync(mp4Erro), 'depois de subir sai da lista e o MP4 com erro é apagado');
+  assert.ok(!fs.existsSync(path.dirname(mp4Erro)), 'a pasta que ficou vazia em .teldra-with-errors também sai');
 
   // 7. «Usar o MP4 mesmo assim»: o MP4 vai para a pasta do original e passa a valer por ele.
+  fs.mkdirSync(path.dirname(mp4Erro), { recursive: true });
   fs.writeFileSync(mp4Erro, 'mp4 quase completo');
   s._registarComErro(s._par(par.id), 'Serie/ep6.avi', path.join(pc, 'Serie', 'ep6.avi'), 'duração diferente', false, { mp4Erro, durMp4: 2774, durOrig: 2811 });
   assert.deepStrictEqual(s.usarMp4ComErro(par.id, ['Serie/ep6.avi']), { agora: 0, depois: 1, erros: [] });
@@ -86,8 +88,8 @@ const s = new Sincronizacao({ ficheiro: path.join(dir, 's.json'), servidorDe: (c
   assert.strictEqual(s.listarComErro(par.id).itens.length, 0);
   // A pasta dos MP4 com erro nunca se sincroniza.
   const { lerPastaLocal } = require('../src/sincronizacao');
-  fs.mkdirSync(path.join(pc, '.teldra-com-erro'), { recursive: true }); fs.writeFileSync(path.join(pc, '.teldra-com-erro', 'x.mp4'), 'x');
-  assert.ok(![...lerPastaLocal(pc, () => null).itens.keys()].some((k) => k.includes('teldra-com-erro')));
+  fs.mkdirSync(path.join(pc, '.teldra-with-errors'), { recursive: true }); fs.writeFileSync(path.join(pc, '.teldra-with-errors', 'x.mp4'), 'x');
+  assert.ok(![...lerPastaLocal(pc, () => null).itens.keys()].some((k) => k.includes('teldra-with-errors')));
 
   console.log('✓ vídeos com erro: não sobem, ficam na lista e apagam-se do disco!');
 })().catch((e) => { console.error(e); process.exit(1); });

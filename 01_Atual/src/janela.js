@@ -44,6 +44,12 @@ function argumentosJanela(url, perfil, plataforma = process.platform) {
     '--window-size=1240,800',
     '--no-first-run',
     '--no-default-browser-check',
+    // An upload dragged onto the panel is sent by this window. Covered, minimised or in the background, the
+    // browser must not slow it down, freeze it or put it to sleep (that cut a 20 GB upload, 17/12).
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+    '--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling',
   ];
   // Linux: o Chromium não usa a placa gráfica para descodificar vídeo sem pedir (VA-API). Sem isto um 1080p
   // é todo descodificado no processador e, num PC fraco, a imagem atrasa-se em relação ao som.

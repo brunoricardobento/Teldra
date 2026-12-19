@@ -165,16 +165,24 @@ function estimarTamanho({ codec, altura, duracao, tamanho, audio = [], copiarAud
   return { bytes, maior: bytes > t * 1.05, comprimeMelhor: COMPRIME_MELHOR.has(c) };
 }
 
-function sondar(ficheiro) {
+function sondar(ficheiro) { return sondarDetalhe(ficheiro).then((r) => r.json); }
+/** ffprobe com o motivo da falha (stderr, tempo esgotado, código de saída), para o registo. */
+function sondarDetalhe(ficheiro, tempoMs = 30000) {
   const ffprobe = encontrarFerramentaMedia('ffprobe');
-  if (!ffprobe) return Promise.resolve(null);
+  if (!ffprobe) return Promise.resolve({ json: null, erro: 'sem ffprobe' });
   return new Promise((resolve) => {
-    const cp = spawn(ffprobe, ['-v', 'quiet', '-print_format', 'json', '-show_streams', '-show_format', ficheiro], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
-    let buf = '';
-    const t = setTimeout(() => { try { cp.kill(); } catch {} resolve(null); }, 30000);
+    const cp = spawn(ffprobe, ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', ficheiro], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let buf = '', err = '', fim = false;
+    const acabar = (r) => { if (!fim) { fim = true; clearTimeout(t); resolve(r); } };
+    const t = setTimeout(() => { try { cp.kill(); } catch {} acabar({ json: null, erro: `sem resposta em ${Math.round(tempoMs / 1000)} s` }); }, tempoMs);
     cp.stdout.on('data', (d) => { buf += d.toString('utf8'); });
-    cp.on('exit', () => { clearTimeout(t); try { resolve(JSON.parse(buf)); } catch { resolve(null); } });
-    cp.on('error', () => { clearTimeout(t); resolve(null); });
+    cp.stderr.on('data', (d) => { if (err.length < 2000) err += d.toString('utf8'); });
+    cp.on('exit', (code) => {
+      let json = null; try { json = JSON.parse(buf); } catch {}
+      const bom = json && Array.isArray(json.streams);
+      acabar({ json, erro: bom ? '' : (err.trim().split(/\r?\n/).pop() || `código ${code}`) });
+    });
+    cp.on('error', (e) => acabar({ json: null, erro: e.message }));
   });
 }
 
@@ -312,9 +320,17 @@ function estimarSegundos(info) {
  * Confirma que o MP4 ficou bem: tem imagem H.264 e a mesma duração do original (±1 %, no mínimo 2 s).
  * Devolve { ok, motivo }.
  */
-async function verificarMp4(mp4, duracaoOriginal) {
-  const j = await sondar(mp4);
-  if (!j || !Array.isArray(j.streams)) return { ok: false, motivo: 'o ffprobe não conseguiu ler o MP4' };
+async function verificarMp4(mp4, duracaoOriginal, { esperasMs = [3000, 10000] } = {}) {
+  // Logo depois de o ffmpeg fechar o ficheiro, o antivírus ou o disco podem tê-lo ainda preso: uma leitura falhada
+  // não chega para dar o MP4 como estragado (caso real de 17/12: The Ring (2002), que estava bom). Tenta mais 2 vezes.
+  let r = await sondarDetalhe(mp4, 90000);
+  for (const ms of esperasMs) {
+    if (r.json && Array.isArray(r.json.streams)) break;
+    await new Promise((ok) => setTimeout(ok, ms));
+    r = await sondarDetalhe(mp4, 90000);
+  }
+  const j = r.json;
+  if (!j || !Array.isArray(j.streams)) return { ok: false, motivo: 'o ffprobe não conseguiu ler o MP4', detalhe: r.erro || '' };
   const v = j.streams.find((s) => s.codec_type === 'video');
   if (!v || String(v.codec_name).toLowerCase() !== 'h264') return { ok: false, motivo: 'o MP4 não tem imagem H.264' };
   const d = Number(j.format && j.format.duration) || 0;
@@ -323,12 +339,81 @@ async function verificarMp4(mp4, duracaoOriginal) {
   return { ok: true, motivo: '' };
 }
 
-const PASTA_CONVERSAO = '.teldra-conversao';
+// Nomes das pastas que o Teldra cria nos discos do utilizador: em inglês (pedido do Bruno, 17/12).
+const PASTA_CONVERSAO = '.teldra-converting';
 // Discos sem Reciclagem (pens, cartões SD, discos de rede): o original vai para esta pasta na raiz do disco.
-const PASTA_ORIGINAIS = 'Teldra - originais convertidos';
+const PASTA_ORIGINAIS = 'Teldra - converted originals';
 // MP4 que chumbaram na verificação: ficam aqui (na raiz do disco do original) para o utilizador os ver e decidir.
-const PASTA_COM_ERRO = '.teldra-com-erro';
+const PASTA_COM_ERRO = '.teldra-with-errors';
+// Nomes antigos (em português, até 17/12): continuam reconhecidos e passam para os novos no arranque.
+const PASTAS_ANTIGAS = { '.teldra-conversao': PASTA_CONVERSAO, '.teldra-com-erro': PASTA_COM_ERRO, 'Teldra - originais convertidos': PASTA_ORIGINAIS };
+const PASTAS_DO_TELDRA = new Set([PASTA_CONVERSAO, PASTA_ORIGINAIS, PASTA_COM_ERRO, ...Object.keys(PASTAS_ANTIGAS)]);
+const NOMES_COM_ERRO = [PASTA_COM_ERRO, '.teldra-com-erro'];
+const NOMES_CONVERSAO = [PASTA_CONVERSAO, '.teldra-conversao'];
+/** true para as pastas do Teldra (nomes novos e antigos): nunca se sincronizam. */
+function ehPastaDoTeldra(nome) { return PASTAS_DO_TELDRA.has(nome); }
+/** Caminho com o nome antigo de uma pasta do Teldra trocado pelo novo (para caminhos guardados antes da mudança). */
+function caminhoMigrado(p) {
+  if (!p) return p;
+  return String(p).split(/([\\/])/).map((seg) => (Object.prototype.hasOwnProperty.call(PASTAS_ANTIGAS, seg) ? PASTAS_ANTIGAS[seg] : seg)).join('');
+}
 const FOLGA_ESPACO = 512 * 1024 * 1024;
+
+// Lixo que o Windows deixa numa pasta só por a ter aberto: não conta para «pasta com ficheiros».
+const LIXO_PASTA = new Set(['thumbs.db', 'desktop.ini', '.ds_store']);
+function tirarSeVazia(dir) {
+  let ents; try { ents = fs.readdirSync(dir); } catch { return false; }
+  if (ents.some((n) => !LIXO_PASTA.has(n.toLowerCase()))) return false;
+  try { for (const n of ents) fs.rmSync(path.join(dir, n), { force: true }); fs.rmdirSync(dir); return true; } catch { return false; }
+}
+/** Depois de um ficheiro sair de «.teldra-with-errors»: apaga as pastas que ficaram vazias, até à própria pasta. */
+function podarComErro(ficheiro) {
+  let dir = path.dirname(path.resolve(ficheiro));
+  const partes = dir.split(path.sep);
+  const i = Math.max(...NOMES_COM_ERRO.map((n) => partes.lastIndexOf(n)));
+  if (i < 0) return;
+  const raiz = partes.slice(0, i + 1).join(path.sep);
+  while (dir.length >= raiz.length && tirarSeVazia(dir)) { if (dir === raiz) break; dir = path.dirname(dir); }
+}
+/** Apaga todas as pastas vazias dentro de <raiz>/.teldra-with-errors (e da antiga .teldra-com-erro; e ela própria, se ficar vazia). Nunca toca em ficheiros. */
+function varrerVazias(dir) {
+  let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const d of ents) if (d.isDirectory()) varrerVazias(path.join(dir, d.name));
+  tirarSeVazia(dir);
+}
+function limparComErroVazias(raizDisco) {
+  for (const n of NOMES_COM_ERRO) { const base = path.join(raizDisco, n); if (fs.existsSync(base)) varrerVazias(base); }
+}
+
+/**
+ * Passa as pastas do Teldra com nomes antigos (português) para os nomes novos, na raiz de um disco.
+ * «.teldra-conversao» só tem ficheiros temporários: é esvaziada. As outras mudam de nome; se a nova já
+ * existir, os ficheiros passam um a um (nunca por cima de um que já lá esteja) e as pastas vazias saem.
+ * Nunca apaga um ficheiro do utilizador. Devolve quantas pastas antigas tratou.
+ */
+function migrarPastasAntigas(raizDisco) {
+  let n = 0;
+  for (const [antigo, novo] of Object.entries(PASTAS_ANTIGAS)) {
+    const de = path.join(raizDisco, antigo);
+    let st; try { st = fs.statSync(de); } catch { continue; }
+    if (!st.isDirectory()) continue;
+    n++;
+    if (novo === PASTA_CONVERSAO) { limparPastaConversao(de); continue; }
+    const para = path.join(raizDisco, novo);
+    if (!fs.existsSync(para)) { try { fs.renameSync(de, para); continue; } catch {} }
+    const passar = (rel) => {
+      let ents; try { ents = fs.readdirSync(path.join(de, rel), { withFileTypes: true }); } catch { return; }
+      for (const d of ents) {
+        const r = rel ? path.join(rel, d.name) : d.name;
+        if (d.isDirectory()) passar(r);
+        else if (d.isFile() && !fs.existsSync(path.join(para, r))) { try { moverFicheiro(path.join(de, r), path.join(para, r)); } catch {} }
+      }
+    };
+    passar('');
+    varrerVazias(de);
+  }
+  return n;
+}
 
 /** Raiz do disco (ponto de montagem) onde está [ficheiro]: sobe enquanto o dispositivo for o mesmo. */
 function raizDoDisco(ficheiro) {
@@ -349,7 +434,7 @@ function espacoLivre(pasta) {
 }
 
 /**
- * Pasta temporária para converter [original]: «.teldra-conversao» (oculta) na raiz do disco do original,
+ * Pasta temporária para converter [original]: «.teldra-converting» (oculta) na raiz do disco do original,
  * para o MP4 ficar no mesmo disco e chegar à pasta do original por um simples renomear.
  * Sem espaço (precisa de [bytesPrevistos] + 10 % + 512 MB) ou sem escrita nesse disco, devolve [alternativa]
  * (a pasta temporária do Teldra) com o motivo. Devolve { pasta, noDiscoDoOriginal, motivo }.
@@ -375,9 +460,9 @@ function pastaTemporariaPara(original, bytesPrevistos, alternativa) {
   return { pasta, noDiscoDoOriginal: true, motivo: '' };
 }
 
-/** Apaga uma pasta «.teldra-conversao» (só se o nome for mesmo esse, por segurança). */
+/** Apaga uma pasta «.teldra-converting» (ou a antiga «.teldra-conversao»; só com esse nome, por segurança). */
 function limparPastaConversao(pasta) {
-  if (!pasta || path.basename(pasta) !== PASTA_CONVERSAO) return false;
+  if (!pasta || !NOMES_CONVERSAO.includes(path.basename(pasta))) return false;
   try { fs.rmSync(pasta, { recursive: true, force: true }); return true; } catch { return false; }
 }
 
@@ -502,6 +587,6 @@ module.exports = {
   ehVideoPeloNome, disponivel, avaliar, analisar, descrever, estimarTamanho, completarInfo, converter, codificadores, argsVideo, argsVideoLeve,
   perguntar, responder, listaPerguntas,
   configurarGuardar, obterGuardar, definirGuardar, guardarCopia, PASTA_MP4_PADRAO,
-  FORMATO_NATIVO, decidirMp4, analisarParaMp4, estimarSegundos, verificarMp4,
-  PASTA_CONVERSAO, PASTA_ORIGINAIS, PASTA_COM_ERRO, raizDoDisco, espacoLivre, pastaTemporariaPara, limparPastaConversao, moverFicheiro, paraReciclagemDoPc,
+  FORMATO_NATIVO, decidirMp4, analisarParaMp4, estimarSegundos, verificarMp4, podarComErro, limparComErroVazias,
+  PASTA_CONVERSAO, PASTA_ORIGINAIS, PASTA_COM_ERRO, PASTAS_ANTIGAS, ehPastaDoTeldra, caminhoMigrado, migrarPastasAntigas, raizDoDisco, espacoLivre, pastaTemporariaPara, limparPastaConversao, moverFicheiro, paraReciclagemDoPc,
 };

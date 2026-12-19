@@ -867,6 +867,23 @@ class PonteTeleDrive {
     return n;
   }
 
+  /**
+   * Parts deleted by this PC (a failed or cancelled upload): out of the index entries that already had them,
+   * and an entry left with no parts goes away. Other parts of the same entry (an upload to resume) stay.
+   */
+  _tirarPartes(ids) {
+    const fora = new Set((ids || []).map(Number));
+    let mudou = false;
+    for (const mapa of [this.estado.ficheiros || {}, this.estado.lixoFicheiros || {}]) {
+      for (const [id, f] of Object.entries(mapa)) {
+        for (const [pi, pt] of Object.entries((f && f.partes) || {})) if (pt && fora.has(Number(pt.msgId))) { delete f.partes[pi]; mudou = true; }
+        if (f && f.partes && !Object.keys(f.partes).length) { delete mapa[id]; mudou = true; }
+      }
+    }
+    if (mudou) { this.guardar({ leitura: true }); this._indiceDesatualizado = true; }
+    return mudou;
+  }
+
   /** Como estão no índice os ficheiros/avulsos que usam a mensagem `id` (para saber se uma edição mudou algo). */
   _retratoDaMensagem(id) {
     const out = [];
@@ -1312,8 +1329,13 @@ class PonteTeleDrive {
    * parte, "<uuid>.<i>.part", application/octet-stream, legenda tde1:. Se falhar a meio, apaga as partes
    * já enviadas (como PartUploader.discardParts). Devolve { partes, msgIds }.
    */
-  async _enviarPartes(caminhoLocal, meta, { cifrarCom = null, onProgress = null, ref = this._refCanal(), jaEnviadas = null } = {}) {
-    const tamanho = fs.statSync(caminhoLocal).size;
+  /**
+   * `ler` (optional): sequential reader of the file's bytes (read(n) -> Buffer) instead of `caminhoLocal`.
+   * The parts then go straight from it to the Telegram (cipher block by block), with no file on disk;
+   * `meta.size` must be the exact size.
+   */
+  async _enviarPartes(caminhoLocal, meta, { cifrarCom = null, onProgress = null, ref = this._refCanal(), jaEnviadas = null, ler = null } = {}) {
+    const tamanho = ler ? Number(meta.size) || 0 : fs.statSync(caminhoLocal).size;
     const fileId = meta.id;
     const nome = meta.name;
     const partes = {};
@@ -1346,7 +1368,11 @@ class PonteTeleDrive {
         let origem = caminhoLocal;
         let tmpParte = null;
         let guardado = null;
-        if (cifrarCom) {
+        if (ler) {
+          // Straight from the stream: the part (encrypted on the fly if needed) is never written to disk.
+          origem = null;
+          if (cifrarCom) guardado = cifra.tamanhoCifrado(tamParte);
+        } else if (cifrarCom) {
           tmpParte = path.join(this.tmpDir, `up-${fileId}-${pi}.tde`);
           guardado = await cifra.cifrarFicheiro(cifrarCom, caminhoLocal, tmpParte, offset, tamParte);
           origem = tmpParte;
@@ -1360,11 +1386,11 @@ class PonteTeleDrive {
           // recusar esta parte e deitar fora as que já subiram.
           if (pi > 0 && typeof this.storage.esperarPausaFlood === 'function') await this.storage.esperarPausaFlood();
           const legenda = fCifra ? this._legenda(fCifra, params) : codificarManifesto(params);
-          const r = await this.storage.uploadFile(
-            origem, nomeParte, legenda,
-            (frac) => onProgress && onProgress(enviadosBytes + Math.round(frac * tamParte), tamanho),
-            ref,
-          );
+          const progresso = (frac) => onProgress && onProgress(enviadosBytes + Math.round(frac * tamParte), tamanho);
+          const r = ler
+            ? await this.storage.uploadSequencial(cifrarCom ? cifra.cifradorSequencial(cifrarCom, ler, tamParte) : ler,
+              cifrarCom ? guardado : tamParte, nomeParte, legenda, progresso, ref)
+            : await this.storage.uploadFile(origem, nomeParte, legenda, progresso, ref);
           msgIds.push(r.msgId);
           partes[pi] = guardado != null ? { msgId: r.msgId, size: tamParte, offset, guardado } : { msgId: r.msgId, size: tamParte, offset };
           enviadosBytes += tamParte;
@@ -1377,6 +1403,9 @@ class PonteTeleDrive {
         // Envio falhado a meio: as partes que já subiram não ficam no canal (o ficheiro nunca aparece meio feito).
         try {
           await this.storage.deleteMessages(msgIds, ref);
+          // The channel scan may already have picked these parts up as an incomplete file (e.g. «2/6p»):
+          // forget them, or the panel keeps showing a file whose messages are gone (18/12).
+          this._tirarPartes(msgIds);
           this.log(`"${nome}": envio falhou na parte ${msgIds.length + 1}/${totalPartes} (${err.message}); apaguei as ${msgIds.length} parte(s) que já tinham subido.`);
         } catch (e2) {
           this.log(`"${nome}": envio falhou na parte ${msgIds.length + 1}/${totalPartes} e não consegui apagar as ${msgIds.length} parte(s) já enviadas (${e2.message}). Fica incompleto no disco: apaga-o à mão.`);
@@ -1546,8 +1575,15 @@ class PonteTeleDrive {
     } catch {}
   }
 
-  async uploadArquivo({ caminhoLocal, caminhoDrive, onProgress, index }) {
+  /**
+   * `ler` + `tamanho` (optional) instead of `caminhoLocal`: the bytes come in order from a stream (upload
+   * dragged onto the panel) and go straight to the channel, with no temporary copy. No resuming then.
+   */
+  async uploadArquivo({ caminhoLocal, caminhoDrive, onProgress, index, desistir = null, ler = null, tamanho: tamanhoFluxo = null }) {
+    if (ler && (!this.storage || typeof this.storage.uploadSequencial !== 'function')) throw new Error('Envio direto não disponível');
     return this._comLock(async () => {
+      // Uploads to the same disk wait in line; one whose client already hung up is not started.
+      if (desistir && desistir()) throw Object.assign(new Error('Upload dropped: the client gave up before its turn.'), { code: 'ECANCELED' });
       if (!this.ehCaminhoTeleDrive(caminhoDrive)) {
         throw Object.assign(new Error('Escrita permitida apenas dentro de ' + this.subRaiz), { code: 'EPERM' });
       }
@@ -1560,8 +1596,7 @@ class PonteTeleDrive {
       const ref = this._refCanal();
       if (!ref) throw new Error('Canal TeleDrive não disponível');
 
-      const st = fs.statSync(caminhoLocal);
-      const tamanho = st.size;
+      const tamanho = ler ? Number(tamanhoFluxo) || 0 : fs.statSync(caminhoLocal).size;
       const mime = mimePorNome(nome);
       const now = Date.now();
       const pastaInfo = await this._garantirPastaSemLock(pastaInterna, true);
@@ -1569,7 +1604,7 @@ class PonteTeleDrive {
       // Se já existir ficheiro com exatamente o mesmo caminho, guarda os msgIds antigos para limpar só após o novo subir
       let existentesParaSubstituir = this._encontrarPorCaminhoInterno(interno);
       const cifrarJa = this.cifrarEnviosAtivo();
-      const retomar = await this._incompletoParaRetomar(existentesParaSubstituir, caminhoLocal, tamanho, cifrarJa, pastaInfo.id);
+      const retomar = ler ? null : await this._incompletoParaRetomar(existentesParaSubstituir, caminhoLocal, tamanho, cifrarJa, pastaInfo.id);
       if (retomar) existentesParaSubstituir = existentesParaSubstituir.filter((x) => x.f !== retomar);
 
       const fileId = retomar ? retomar.id : crypto.randomUUID();
@@ -1579,11 +1614,18 @@ class PonteTeleDrive {
       const cifrar = cifrarJa;
 
       const tEnvio0 = Date.now();
-      const r0 = await this._enviarPartes(caminhoLocal, {
-        id: fileId, name: nome, folderPath: pastaInfo.relPath, folderId: pastaInfo.id,
-        mime: retomar ? (retomar.m || mime) : mime, size: tamanho,
-        createdAt: retomar ? (retomar.ct || now) : now, modifiedAt: retomar ? (retomar.mt || now) : now,
-      }, { cifrarCom: cifrar ? this.chaveDeEnvio() : null, onProgress, ref, jaEnviadas: retomar ? retomar.partes : null });
+      let r0;
+      try {
+        r0 = await this._enviarPartes(caminhoLocal, {
+          id: fileId, name: nome, folderPath: pastaInfo.relPath, folderId: pastaInfo.id,
+          mime: retomar ? (retomar.m || mime) : mime, size: tamanho,
+          createdAt: retomar ? (retomar.ct || now) : now, modifiedAt: retomar ? (retomar.mt || now) : now,
+        }, { cifrarCom: cifrar ? this.chaveDeEnvio() : null, onProgress, ref, jaEnviadas: retomar ? retomar.partes : null, ler });
+      } catch (e) {
+        // The parts that went up were deleted: the panel must not keep showing them.
+        if (this._indiceDesatualizado && index) { this._indiceDesatualizado = false; this.aplicar(index); }
+        throw e;
+      }
       if (retomar) this.log(`Retomado: "${nome}" — enviei só as ${r0.msgIds.length} parte(s) em falta de ${Object.keys(r0.partes).length}.`);
       Object.assign(partes, r0.partes);
       enviadosMsgIds.push(...r0.msgIds);
@@ -1698,7 +1740,18 @@ class PonteTeleDrive {
             trashedAt: trAt, favorite: !!f.fv, partCount: f.pc || ordem.length, partIndex: pi,
             partOffset: pt.offset ?? (pi * PARTE_512), partSize: pt.size || 0,
           });
-          await this.storage.editCaption(pt.msgId, cap, ref);
+          try {
+            await this.storage.editCaption(pt.msgId, cap, ref);
+          } catch (e) {
+            if (!/MESSAGE_ID_INVALID/.test(String(e && (e.errorMessage || e.message)))) throw e;
+            // The message is no longer in the channel (e.g. a cancelled upload whose parts were already
+            // deleted): nothing to put in the Recycle Bin. Delete what is left and drop the entry.
+            const resto = ids.filter((x) => x !== pt.msgId);
+            if (resto.length) { try { await this.storage.deleteMessages(resto, ref); } catch {} }
+            delete this.estado.ficheiros[item.id];
+            this.log(`"${f.n}": its parts were no longer in the channel; removed from the index.`);
+            return ids.length;
+          }
         }
         if (!this.estado.lixoFicheiros) this.estado.lixoFicheiros = {};
         this.estado.lixoFicheiros[item.id] = { ...f, tr: trAt };
@@ -1938,6 +1991,8 @@ class PonteTeleDrive {
         name: f.n,
         size: f.s || 0,
         partCount: f.pc || Object.keys(f.partes || {}).length || 1,
+        // Upload cut midway: the Recycle Bin shows «3/6p» too, as the folder view does.
+        ...(f.pc > 1 && Object.keys(f.partes || {}).length < f.pc ? { incompleto: true, partesVisiveis: Object.keys(f.partes || {}).length } : {}),
         mime: f.m || mimePorNome(f.n),
         trashedAt: trAt,
         daysLeft: diasRest,

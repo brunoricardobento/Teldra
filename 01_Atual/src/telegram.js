@@ -589,12 +589,21 @@ class TelegramStorage {
     // pausas do Telegram), desiste com ETIMEDOUT; se o envio abandonado ainda acabar, a mensagem é apagada.
     const peer = ref ? this._peerDe(ref) : this.peer;
     let ultimo = Date.now(), abandonado = false, vigia = null;
+    // onProgress may throw to cancel (✕ in the panel). Never let that escape inside gramJS's workers
+    // (it crashed the whole Teldra, 18/12): mark the callback cancelled, gramJS then stops with
+    // USER_CANCELED at the next piece, and the upload fails with the caller's own error.
+    let erroDoProgresso = null;
+    const progresso = (p) => {
+      ultimo = Date.now();
+      if (progresso.isCanceled || !onProgress) return;
+      try { onProgress(Number(p)); } catch (e) { erroDoProgresso = e; progresso.isCanceled = true; }
+    };
     const envio = this.client.sendFile(peer, {
       file,
       caption: (caption || '').slice(0, 1024),
       forceDocument: true,
       workers: this.uploadWorkersEfetivos(),
-      progressCallback: (p) => { ultimo = Date.now(); if (onProgress) onProgress(Number(p)); },
+      progressCallback: progresso,
     });
     const parado = new Promise((_, reject) => {
       vigia = setInterval(() => {
@@ -609,7 +618,96 @@ class TelegramStorage {
       this.client.deleteMessages(peer, [m.id], { revoke: true }).then(() => { if (typeof this.log === 'function') this.log(`[Envio] "${displayName}": o envio abandonado acabou por chegar; apaguei a mensagem duplicada.`); }, () => {});
     }, () => {});
     let msg;
-    try { msg = await Promise.race([envio, parado]); } finally { clearInterval(vigia); }
+    try { msg = await Promise.race([envio, parado]); }
+    catch (e) { if (erroDoProgresso) throw erroDoProgresso; throw e; }
+    finally { clearInterval(vigia); }
+    if (erroDoProgresso) {
+      // Cancelled while the last piece was going: the message arrived anyway; take it back.
+      this.client.deleteMessages(peer, [msg.id], { revoke: true }).catch(() => {});
+      throw erroDoProgresso;
+    }
+    this._msgCache.set((ref ? `${ref.type}${ref.id || ''}` : 'tdc') + ':' + msg.id, { msg, at: Date.now() });
+    return { msgId: msg.id, size };
+  }
+
+  /**
+   * Like uploadFile, but the bytes come from `ler(n)` in order (e.g. straight from the upload the panel
+   * is sending), so nothing is written to disk. Same pieces, workers, Limites de Taxa and stall watchdog
+   * as gramJS's own uploader; `size` must be exact. Pieces already read are kept in memory until sent,
+   * so a lost connection or a FloodWait repeats them without reading again.
+   */
+  async uploadSequencial(ler, size, displayName, caption, onProgress, ref) {
+    if (this.floodState.active && (this.floodState.cooldownUntil || 0) - Date.now() <= 60000) await this.esperarPausaFlood(65000);
+    if (this.floodState.active && Date.now() < (this.floodState.cooldownUntil || 0)) {
+      const resta = Math.ceil(((this.floodState.cooldownUntil || 0) - Date.now()) / 1000);
+      throw Object.assign(new Error(`Telegram em cooldown anti-FloodWait: tenta de novo dentro de ${resta}s.`), { code: 'EBUSY' });
+    }
+    const { generateRandomBytes, readBigIntFromBuffer, sleep } = require('telegram/Helpers');
+    const { getAppropriatedPartSize } = require('telegram/Utils');
+    const erros = require('telegram/errors');
+    const peer = ref ? this._peerDe(ref) : this.peer;
+    const nome = displayName || 'file';
+    const fileId = readBigIntFromBuffer(generateRandomBytes(8), true, true);
+    const isLarge = size > 10 * 1024 * 1024;
+    const partSize = getAppropriatedPartSize(bigInt(size)) * 1024;
+    const partCount = Math.max(1, Math.ceil(size / partSize));
+    let ultimo = Date.now(), abandonado = false, vigia = null;
+    const enviarPedacos = async () => {
+      await this.client.getSender(this.client.session.dcId);
+      let feitos = 0;
+      for (let i = 0; i < partCount;) {
+        if (abandonado) throw new Error('upload abandoned');
+        const workers = Math.max(1, Math.min(this.uploadWorkersEfetivos(), partCount - i));
+        const lote = [];
+        for (let j = i; j < i + workers; j++) {
+          const quer = Math.min(partSize, size - j * partSize);
+          const bytes = await ler(quer);
+          if (bytes.length !== quer) throw new Error('O ficheiro acabou antes do tamanho indicado');
+          ultimo = Date.now();
+          lote.push((async () => {
+            for (;;) {
+              let sender;
+              try {
+                sender = await this.client.getSender(this.client.session.dcId);
+                await sender.send(isLarge
+                  ? new Api.upload.SaveBigFilePart({ fileId, filePart: j, fileTotalParts: partCount, bytes })
+                  : new Api.upload.SaveFilePart({ fileId, filePart: j, bytes }));
+              } catch (err) {
+                if (abandonado) throw err;
+                if (sender && !sender.isConnected()) { await sleep(1000); continue; }
+                if (err instanceof erros.FloodWaitError) { await sleep(err.seconds * 1000); continue; }
+                throw err;
+              }
+              feitos++;
+              ultimo = Date.now();
+              if (onProgress) onProgress(feitos / partCount);
+              return;
+            }
+          })());
+        }
+        await Promise.all(lote);
+        i += lote.length;
+      }
+      const file = isLarge
+        ? new Api.InputFileBig({ id: fileId, parts: partCount, name: nome })
+        : new Api.InputFile({ id: fileId, parts: partCount, name: nome, md5Checksum: '' });
+      return this.client.sendFile(peer, { file, caption: (caption || '').slice(0, 1024), forceDocument: true });
+    };
+    const envio = enviarPedacos();
+    const parado = new Promise((_, reject) => {
+      vigia = setInterval(() => {
+        if (this.floodState.active && Date.now() < (this.floodState.cooldownUntil || 0)) { ultimo = Date.now(); return; }
+        if (Date.now() - ultimo < (this.envioParadoMs || 120000)) return;
+        abandonado = true;
+        reject(Object.assign(new Error('o envio parou (sem progresso há ' + Math.round((Date.now() - ultimo) / 1000) + ' s): ligação ao Telegram presa'), { code: 'ETIMEDOUT' }));
+      }, 5000);
+    });
+    envio.then((m) => {
+      if (!abandonado || !m) return;
+      this.client.deleteMessages(peer, [m.id], { revoke: true }).then(() => { if (typeof this.log === 'function') this.log(`[Envio] "${nome}": o envio abandonado acabou por chegar; apaguei a mensagem duplicada.`); }, () => {});
+    }, () => {});
+    let msg;
+    try { msg = await Promise.race([envio, parado]); } catch (e) { abandonado = true; throw e; } finally { clearInterval(vigia); }
     this._msgCache.set((ref ? `${ref.type}${ref.id || ''}` : 'tdc') + ':' + msg.id, { msg, at: Date.now() });
     return { msgId: msg.id, size };
   }

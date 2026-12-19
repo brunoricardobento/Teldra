@@ -10,6 +10,14 @@
  * - Controlo rigoroso de Cache: limpeza de órfãos `dados/temp` ao arrancar, limites configuráveis
  *   de VFS (`--vfs-cache-max-size`, `--vfs-cache-max-age`) e Prévias, e botão "Limpar Cache Agora".
  */
+
+// A cancelled upload (✕ in the panel) makes gramJS's upload workers stop with USER_CANCELED; one of them can
+// fail before gramJS starts waiting for them, which Node reports as an unhandled rejection and used to bring
+// the whole Teldra down (18/12). Those are expected: ignore them. Anything else still stops the Teldra.
+process.on('unhandledRejection', (e) => {
+  if (e && (e.code === 'ECANCELED' || e.message === 'USER_CANCELED')) return;
+  throw e;
+});
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -129,7 +137,7 @@ const atualizacoes = require('./src/atualizacoes');
 const EXT_MEDIA_SISTEMA = /\.(mp4|m4v|mkv|webm|avi|mov|wmv|flv|mpg|mpeg|ts|m2ts|3gp|ogv|vob|rmvb|rm|mp3|m4a|aac|flac|ogg|oga|opus|wav|wma|mka)$/i;
 const { listarLetrasWindows, estadoArranqueAutomatico, definirArranqueAutomatico } = require('./src/system-settings');
 const { migrarArranqueAntigo, traduzirPontoAntigo } = require('./src/migracao-nome');
-const { normalizarConfigCache, limparTempOrfaos, estatisticasCache, limparTudoCache, apagarMiniaturas } = require('./src/cache-manager');
+const { normalizarConfigCache, limparTempOrfaos, estatisticasCache, limparTudoCache, apagarMiniaturas, pendentesRclone, descartarPendentes } = require('./src/cache-manager');
 const { obscureToken, revealToken } = require('./src/gdrive');
 
 // A chave da API do Telegram (api_id/api_hash) vive na pasta de dados (config.json), para sobreviver a
@@ -516,7 +524,7 @@ async function iniciarServidor(cfg, opts) {
   let releituraTotalPendente = false;
   // Releituras completas dos canais em segundo plano, um disco de cada vez (src/releitura.js).
   const filaReleitura = new FilaReleitura({ log: (...m) => log(...m), aoMudar: (v) => { metaInfo.releituraEmCurso = v; } });
-  async function ligarSessaoTelegram(storagePronto, { arranque = false, aoAbrirCanal = null } = {}) {
+  async function ligarSessaoTelegram(storagePronto, { arranque = false, aoAbrirCanal = null, login = false } = {}) {
     if (tg && tg !== storagePronto) { try { await tg.disconnect(); } catch {} }
     tg = storagePronto || novoStorage(cfg, (m) => log(m));
     if (!storagePronto) await tg.connect();
@@ -533,7 +541,7 @@ async function iniciarServidor(cfg, opts) {
     metaInfo.account = eu.name || eu.phone || eu.id;
     ponte = null;
     try {
-      const canalTd = await abrirPonteAtiva();
+      const canalTd = await abrirPonteAtiva({ login });
       if (canalTd) {
         if (arranque && ponte.estado.varridoTotalEm) {
           // Arranque: o índice guardado já está carregado; lê só as mensagens novas (segundos) e deixa a
@@ -629,16 +637,29 @@ async function iniciarServidor(cfg, opts) {
   function guardarAtivo(id) {
     if (cfg.canalAtivo !== String(id)) { cfg.canalAtivo = String(id); gravarConfig(cfg); }
   }
+  /** The active disk belongs to the Telegram account: forget it on sign-out or when it no longer exists. */
+  function esquecerAtivo() {
+    if (cfg.canalAtivo) { delete cfg.canalAtivo; gravarConfig(cfg); }
+  }
   async function sincronizarPonte(p) {
     return p.precisaVarreduraTotal() ? p.varreduraTotal() : p.varreduraIncremental();
   }
 
   /** Abre a ponte do disco ativo. Sem discos marcados, usa o caminho antigo (adota ou cria "TeleDrive"). */
-  async function abrirPonteAtiva() {
+  async function abrirPonteAtiva({ login = false } = {}) {
     let lista = null;
     try { lista = await atualizarListaCanais(); }
     catch (e) { log('[Telegram] Não consegui listar os discos:', e.message || String(e)); }
-    const dec = canais.decidirArranque(lista, cfg.canalAtivo);
+    let dec = canais.decidirArranque(lista, cfg.canalAtivo);
+    // Sign-in: the saved disk no longer exists in this account (e.g. its channel was deleted in Telegram).
+    // Forget it and choose/create the disk as on a fresh install, instead of failing the sign-in with
+    // «Could not find or create the TeleDrive channel» (Tech2AI report, 17/12). On a normal start the rule
+    // above stays: never switch disks without the user knowing (audit A3).
+    if (login && dec.acao === 'esperar' && dec.motivo === 'guardado-ausente') {
+      log(`[Telegram] The saved disk (id ${cfg.canalAtivo}) no longer exists in this account: forgotten at sign-in.`);
+      esquecerAtivo();
+      dec = canais.decidirArranque(lista, null);
+    }
     if (dec.acao === 'esperar') {
       // Nunca trocar de disco nem criar um canal sem o utilizador saber (auditoria A3).
       log(dec.motivo === 'lista-falhou'
@@ -792,6 +813,9 @@ async function iniciarServidor(cfg, opts) {
       throw e;
     }
     extras.set(d.id, x);
+    // This disk's own letter, for its server (e.g. a copy cancelled in the panel is deleted from this disk).
+    srv.metaInfo.mounts.telegram = x.mount.ponto || '';
+    srv.metaInfo.mount = srv.metaInfo.mounts.telegram;
     aoTerminarMontagem(x.mount, () => {
       if (x.aDesmontar || extras.get(d.id) !== x) return;
       extras.delete(d.id);
@@ -1292,7 +1316,7 @@ async function iniciarServidor(cfg, opts) {
     metaInfo.telegramACarregar = true;
     let avisar;
     const canalAberto = new Promise((r) => { avisar = r; });
-    const tarefa = ligarSessaoTelegram(tgAuthed, { aoAbrirCanal: () => avisar(true) });
+    const tarefa = ligarSessaoTelegram(tgAuthed, { aoAbrirCanal: () => avisar(true), login: true });
     tarefa.then((ok) => avisar(ok), (e) => avisar(e));
     const r = await canalAberto;
     if (r !== true) {
@@ -2288,10 +2312,100 @@ async function iniciarServidor(cfg, opts) {
     },
   };
 
+  // ---- Uploads rclone still held from a previous session (e.g. the Teldra was restarted midway) ----
+  // They never go up by themselves: on mounting, rclone-mount moves them aside (cache-manager
+  // reterPendentes) and the panel asks «Enviar agora» / «Descartar» until the user decides (Bruno, 18/12).
+  let pendCache = { em: 0, lista: [] };
+  function pendentesAgora(forcar = false) {
+    if (forcar || Date.now() - pendCache.em > 15000) pendCache = { em: Date.now(), lista: pendentesRclone(DIR) };
+    return pendCache.lista;
+  }
+  function discoDoPendente(sub) {
+    if (sub === 'telegram') return { montado: !!montagens.telegram, ponto: montagens.telegram ? montagens.telegram.ponto : '', nome: nomeDiscoAtivo() || 'Telegram', ponte, index: server && server.index, pode: !!ponte };
+    if (sub === 'gdrive') return { montado: !!montagens.gdrive, ponto: montagens.gdrive ? montagens.gdrive.ponto : '', nome: 'Google Drive', pode: gdrive.estaConectado() };
+    const id = sub.slice('telegram-'.length);
+    const x = extras.get(id);
+    const base = painel.get(id);
+    const d = (listaCanais.discos || []).find((k) => k.id === id);
+    return { id, montado: !!x, ponto: x && x.mount ? x.mount.ponto : '', nome: d ? (d.nome || d.title) : id, ponte: (x && x.ponte) || (base && base.ponte), index: (x && x.index) || (base && base.index), pode: !!(ponte && d && id !== String(idAtivo() || '')) };
+  }
+  /** What is waiting for the user's choice: held files, plus rclone's own if that disk is not mounted
+   *  (a mounted disk's own dirty files are uploads going on now). */
+  function pendentesDe(p, d) {
+    const ficheiros = p.ficheiros.filter((f) => f.retido || !d.montado);
+    return { ficheiros, bytes: ficheiros.reduce((t, f) => t + f.bytes, 0) };
+  }
+  async function montarPendente(sub) {
+    if (sub === 'telegram' || sub === 'gdrive') return montarDisco(undefined, sub);
+    const id = sub.slice('telegram-'.length);
+    return montarCanalExtra(id, ultimoPontoCanal(id, false) || 'auto');
+  }
+  const aEnviarPendentes = new Set();
+  const ctrlPendentes = {
+    pendentesResumo() {
+      const out = [];
+      for (const p of pendentesAgora()) {
+        if (aEnviarPendentes.has(p.sub)) continue;
+        const d = discoDoPendente(p.sub);
+        const r = pendentesDe(p, d);
+        if (r.ficheiros.length) out.push({ sub: p.sub, nome: d.nome, bytes: r.bytes, ficheiros: r.ficheiros.length, nomes: r.ficheiros.slice(0, 3).map((f) => f.rel.split('/').pop()), montado: d.montado, podeEnviar: d.pode });
+      }
+      return out;
+    },
+    /** «Enviar agora»: mounts the disk if needed and copies the held files into it, as a copy in File
+     *  Explorer would (the Teldra then resumes from the parts already in the channel). */
+    async pendentesEnviar(sub) {
+      if (aEnviarPendentes.has(sub)) return { ok: true };
+      let d = discoDoPendente(sub);
+      if (!d.montado) { await naFilaDiscos(() => montarPendente(sub)); d = discoDoPendente(sub); }
+      if (!d.montado || !d.ponto) throw new Error('O disco não ficou montado.');
+      const p = pendentesAgora(true).find((x) => x.sub === sub);
+      const lista = p ? p.ficheiros.filter((f) => f.retido) : [];
+      if (!lista.length) return { ok: true, nada: true };
+      aEnviarPendentes.add(sub);
+      const raizDisco = /^[A-Za-z]:$/.test(d.ponto) ? d.ponto + '\\' : d.ponto;
+      (async () => {
+        for (const f of lista) {
+          const destino = path.join(raizDisco, ...f.rel.split('/').filter(Boolean));
+          try {
+            if (!fs.existsSync(f.dados)) throw new Error('a cópia guardada desapareceu');
+            await fs.promises.mkdir(path.dirname(destino), { recursive: true }).catch(() => {});
+            log(`Upload now: copying the held ${f.rel} (${(f.bytes / 1073741824).toFixed(2)} GB) into "${d.nome}".`);
+            await fs.promises.copyFile(f.dados, destino);
+            descartarPendentes([f]);
+          } catch (e) { log(`Upload now: ${f.rel} failed (${e.message}); it stays held.`); }
+        }
+      })().finally(() => { aEnviarPendentes.delete(sub); pendentesAgora(true); });
+      return { ok: true };
+    },
+    async pendentesDescartar(sub) {
+      const p = pendentesAgora(true).find((x) => x.sub === sub);
+      if (!p) return { ok: true, nada: true };
+      const d = discoDoPendente(sub);
+      const r = pendentesDe(p, d);
+      descartarPendentes(r.ficheiros);
+      // Parts that had already gone up (incomplete file in the channel): delete them too.
+      if (d.ponte && d.index) {
+        for (const f of r.ficheiros) {
+          const sr = d.ponte.subRaiz && d.ponte.subRaiz !== '/' ? d.ponte.subRaiz : '';
+          const cam = sr + f.rel;
+          const nd = d.index.get(cam);
+          if (nd && nd.incompleto) {
+            try { await d.ponte.apagar(cam, { lixo: false, index: d.index }); } catch (e) { log(`Discard: could not delete the incomplete ${cam}: ${e.message}`); }
+          }
+        }
+      }
+      log(`Discarded ${(r.bytes / 1073741824).toFixed(2)} GB waiting to be sent to "${d.nome}" (${r.ficheiros.map((f) => f.rel).join(', ')}).`);
+      pendentesAgora(true);
+      return { ok: true, bytes: r.bytes };
+    },
+  };
+
   const ctrl = {
     ...ctrlCanais,
     ...ctrlJanela,
     ...ctrlCifra,
+    ...ctrlPendentes,
     async getSettings() {
       const k = chaveApi(cfg);
       const tdPt = montagens.telegram ? montagens.telegram.ponto : pontoConfigurado('telegram');
@@ -2368,7 +2482,7 @@ async function iniciarServidor(cfg, opts) {
             ? [process.env['ProgramFiles(x86)'], process.env.ProgramFiles].filter(Boolean).some((p) => fs.existsSync(path.join(p, 'WinFsp', 'bin', 'winfsp-x64.dll')))
             : null,
         },
-        cache: estatisticasCache(DIR, cfg.cache),
+        cache: { ...estatisticasCache(DIR, cfg.cache), pendentes: ctrlPendentes.pendentesResumo() },
         telegramRate: tg ? tg.rateInfo() : normalizarRate(cfg.telegram),
         proxy: estadoProxy(),
       };
@@ -2551,7 +2665,7 @@ async function iniciarServidor(cfg, opts) {
     },
 
     // ---- Cache ----
-    getCache() { return estatisticasCache(DIR, cfg.cache); },
+    getCache() { return { ...estatisticasCache(DIR, cfg.cache), pendentes: ctrlPendentes.pendentesResumo() }; },
     async updateCacheSettings(body) {
       const novo = normalizarConfigCache({ ...(cfg.cache || {}), ...(body || {}) });
       const mudouVfs = (cfg.cache?.vfsMaxSize !== novo.vfsMaxSize) || (cfg.cache?.vfsMaxAge !== novo.vfsMaxAge);
@@ -2659,7 +2773,7 @@ async function iniciarServidor(cfg, opts) {
       await limparAuthPendente();
       if (tg) { try { await tg.logout(); } catch {} try { await tg.disconnect(); } catch {} tg = null; }
       ponte = null; metaInfo.account = '';
-      cfg.session = ''; gravarConfig(cfg);
+      cfg.session = ''; delete cfg.canalAtivo; gravarConfig(cfg);
       try { fs.rmSync(path.join(DIR, 'teledrive.json'), { force: true }); } catch {}
       for (const id of [...extras.keys()]) await desmontarCanalExtra(id);
       painel.clear();
@@ -3133,7 +3247,7 @@ if (require.main === module) {
       } catch { console.log('Servidor: parado'); }
     }
     else if (cmd === 'logout') {
-      cfg.session = ''; gravarConfig(cfg);
+      cfg.session = ''; delete cfg.canalAtivo; gravarConfig(cfg);
       new PonteGoogleDrive({ dadosDir: DIR }).desligar();
       console.log('Sessões encerradas.');
     }

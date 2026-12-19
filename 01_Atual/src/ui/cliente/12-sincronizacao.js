@@ -33,7 +33,28 @@
   function guardarTarefas(d) { S.tarefas = d.tarefas || (d.tarefa ? [d.tarefa] : []); S.tarefa = S.tarefas.find(function (t) { return t.ativa; }) || S.tarefas[0] || null; }
   function ativas() { return (S.tarefas || []).filter(function (t) { return t.ativa; }); }
   function correA(id) { return ativas().some(function (t) { return t.parId === id; }); }
-  function tarefasHtml() { return (S.tarefas || []).map(cartaoTarefa).join(''); }
+  // O progresso de cada tarefa vive dentro do cartão da sua sincronização (pedido do Bruno, 17/12: plano e progresso juntos).
+  // Em cima só ficam as tarefas de sincronizações que já não estão na lista; na comparação e na edição não aparecem.
+  function tarefaDe(id) { return (S.tarefas || []).find(function (t) { return t.parId === id; }) || null; }
+  function tarefasHtml() {
+    if (S.vista !== 'lista') return '';
+    return (S.tarefas || []).filter(function (t) { return !S.pares.some(function (p) { return p.id === t.parId; }); }).map(cartaoTarefa).join('');
+  }
+  function progressoHtml(id) { var t = tarefaDe(id); return t ? cartaoTarefa(t) : ''; }
+  function chaveTarefas() { return (S.tarefas || []).map(function (t) { return t.parId; }).sort().join('|'); }
+  /** Atualiza o progresso dentro de cada cartão (e o bloco de cima) sem redesenhar a janela toda. */
+  function refrescarProgresso() {
+    if (S.vista === 'lista' && S._chaveTarefas !== chaveTarefas()) { desenhar(); return; }
+    var alvos = [['syncTarefaBox', tarefasHtml()]];
+    (S.tarefas || []).forEach(function (t) { alvos.push(['syncProg-' + t.parId, cartaoTarefa(t)]); });
+    alvos.forEach(function (a) {
+      var box = document.getElementById(a[0]); if (!box || box._html === a[1]) return;
+      // Só redesenha se mudou algo (não fecha a lista de erros nem perde o scroll dela).
+      var lista = box.querySelector('.sync-erros-lista'), topo = lista ? lista.scrollTop : 0;
+      box.innerHTML = a[1]; box._html = a[1];
+      lista = box.querySelector('.sync-erros-lista'); if (lista && topo) lista.scrollTop = topo;
+    });
+  }
   function cartaoTarefa(t) {
     if (!t) return '';
     var q = '\'' + t.parId + '\'';
@@ -149,7 +170,7 @@
         if (a.estimado) h += '<div class="sync-sub">' + ('Estimativa pela amostra de ' + a.analisados + ' de ' + a.videos + ' vídeos.') + '</div>';
       }
       if (pl.jaConvertidos) h += '<div class="sync-sub">' + (pl.jaConvertidos + ' vídeo(s) já convertidos antes: o original fica de fora.') + '</div>';
-      h += '<div class="sync-sub">💡 A conversão é feita numa pasta oculta «.teldra-conversao» na raiz do disco de cada vídeo (o MP4 chega à pasta do original sem cópia) e esvazia-se no fim. O envio começa pelos outros ficheiros enquanto o primeiro vídeo converte.</div>'
+      h += '<div class="sync-sub">💡 A conversão é feita numa pasta oculta «.teldra-converting» na raiz do disco de cada vídeo (o MP4 chega à pasta do original sem cópia) e esvazia-se no fim. O envio começa pelos outros ficheiros enquanto o primeiro vídeo converte.</div>'
         + '</div>';
     }
     return h + '</details>';
@@ -162,6 +183,7 @@
     else if (S.vista === 'plano') h += vistaPlano();
     else h += vistaLista();
     c.innerHTML = h;
+    S._chaveTarefas = chaveTarefas();
     atualizarPill();
   }
 
@@ -171,9 +193,11 @@
     S.pares.forEach(function (p) {
       var u = p.ultimo;
       var ult = u ? ('Última: ' + fmtDate(u.quando) + ' · ' + e(u.fase) + ' · ' + (u.enviados || 0) + ' enviado(s)' + (u.apagados ? ', ' + u.apagados + ' para a Reciclagem' : '') + (u.erros ? ', ' + u.erros + ' erro(s)' : '') + (u.erroMsg ? ' (' + e(u.erroMsg) + ')' : '')) : 'Ainda não correu.';
-      h += '<div class="set-card sync-par">'
+      var prog = progressoHtml(p.id);
+      h += '<div class="set-card sync-par' + (prog ? ' sync-par-ativo' : '') + '">'
         + '<div style="display:flex;justify-content:space-between;gap:8px"><b>' + e(p.nome) + '</b><span class="sync-modo">' + modoTxt(p.modo) + '</span></div>'
         + '<div class="sync-caminhos"><span title="Pasta do PC">💻 ' + e(p.local) + '</span><span class="sync-seta">→</span><span title="Pasta no Teldra">☁️ ' + e(p.destino) + (nomeDisco(p.discoId) ? ' <i translate="no">(' + e(nomeDisco(p.discoId)) + ')</i>' : '') + '</span></div>'
+        + (prog ? '<div class="sync-progresso" id="syncProg-' + p.id + '">' + prog + '</div>' : '')
         + (p.comErro ? '<div class="sync-sub"><button class="btn sm" onclick="syncComErro(\'' + p.id + '\')">🎞 <span>Vídeos com erro</span> (' + p.comErro + ')</button></div>' : '')
         + '<div class="sync-sub">' + (p.intervaloMin ? '⏱ Automática de ' + p.intervaloMin + ' em ' + p.intervaloMin + ' min, com o Teldra aberto. ' : 'Só à mão. ') + ult + '</div>'
         + '<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">'
@@ -224,7 +248,7 @@
     var bt = function (acao, txt, n, cls, titulo) { return '<button class="btn sm' + (cls ? ' ' + cls : '') + '" ' + (n ? '' : 'disabled') + ' onclick="syncComErroFazer(\'' + acao + '\')" title="' + titulo + '"><span>' + txt + '</span> (' + n + ')</button>'; };
     h += '<div class="sync-sub"><b>' + (nSel ? nSel + ' marcado(s):' : 'Marca um ou mais vídeos para escolher o que fazer.') + '</b></div>'
       + '<div class="sync-comerro-acoes">'
-      + bt('enviar-original', '☁️ Enviar o original para o Telegram', conta(function (x) { return x.existe && !x.enviado && !x.aEnviar; }), 'primary', 'Sobe o ficheiro original, tal como está (já, se esta sincronização estiver a correr; senão na próxima)')
+      + bt('enviar-original', '☁️ Enviar o original e apagar o MP4 com erro', conta(function (x) { return x.existe && !x.enviado && !x.aEnviar; }), 'primary', 'Sobe o ficheiro original, tal como está (já, se esta sincronização estiver a correr; senão na próxima). Depois de subir, o MP4 com erro é apagado.')
       + bt('usar-mp4', '✅ Usar o MP4 mesmo assim', conta(function (x) { return x.temMp4 && x.existe; }), '', 'O MP4 com erro vai para a pasta do original e é enviado no lugar dele')
       + bt('tentar', '↻ Tentar converter de novo', conta(function (x) { return x.existe; }), '', 'Volta a converter na próxima sincronização')
       + bt('descartar-mp4', '✖ Apagar o MP4 com erro', conta(function (x) { return x.temMp4; }), 'danger', 'Apaga só o MP4 que falhou; o original fica')
@@ -276,7 +300,10 @@
       }
     } catch (err) { toast(err.message, 6000); }
     S.comErroSel = {};
-    recarregarComErro();
+    await recarregarComErro();
+    // Escolha feita e nada mais por decidir (lista vazia ou só vídeos já a enviar como estão): a janela sai da frente.
+    var resta = S.comErroLista || [];
+    if (S.comErroPar && resta.every(function (x) { return x.aEnviar; })) syncComErroFechar();
   };
 
   function formEditar() {
@@ -516,16 +543,7 @@
     ativas().forEach(function (t) { antes[t.parId] = true; });
     try { var d = await pedir(BASE + '/estado'); guardarTarefas(d); }
     catch (x) { return agendar(); }
-    var box = document.getElementById('syncTarefaBox');
-    if (S.aberto && box) {
-      // Só redesenha se mudou algo (não fecha a lista de erros nem perde o scroll dela).
-      var html = tarefasHtml();
-      if (box._html !== html) {
-        var lista = box.querySelector('.sync-erros-lista'), topo = lista ? lista.scrollTop : 0;
-        box.innerHTML = html; box._html = html;
-        lista = box.querySelector('.sync-erros-lista'); if (lista && topo) lista.scrollTop = topo;
-      }
-    }
+    if (S.aberto && corpo()) refrescarProgresso();
     atualizarPill();
     refrescarTray();
     var acabaram = (S.tarefas || []).filter(function (t) { return antes[t.parId] && !t.ativa; });
@@ -648,7 +666,7 @@
     try { var d = await pedir(BASE + '/interromper', { id: id }); guardarTarefas(d); redesenharTarefa(); } catch (x) { toast(x.message); }
   };
   function redesenharTarefa() {
-    var b = document.getElementById('syncTarefaBox'); if (b) { b.innerHTML = tarefasHtml(); b._html = null; }
+    if (S.aberto && corpo()) refrescarProgresso();
     atualizarPill(); refrescarTray();
   }
   // Cancelar, como Pausar: espera que o ficheiro em curso acabe de subir; enquanto espera há «Cancelar já» e «Não cancelar».

@@ -365,15 +365,12 @@
         <div class="set-card">
           <div class="set-row">
             <div>
-              <b id="cacheTotalLbl">Espaço local em cache: —</b>
-              <div style="font-size:12px;color:var(--muted)" id="cacheBreakLbl">—</div>
+              <b id="cacheLeituraLbl">📥 Cache de leitura</b>
+              <div style="font-size:12px;color:var(--muted)">Cópia do que abres do disco, para voltar a abrir depressa.</div>
+              <div style="font-size:12px;color:var(--muted)" id="cacheLeituraDet">—</div>
             </div>
-            <button class="btn danger sm" onclick="clearCacheNow()">🧹 Limpar Cache Agora</button>
+            <button class="btn danger sm" onclick="clearCacheNow()">🧹 Limpar cache de leitura</button>
           </div>
-          <div style="font-size:11.5px;color:var(--muted)">Ficheiros temporários órfãos em <code>dados/temp</code> são também limpos automaticamente em cada arranque. Este botão não apaga as miniaturas.</div>
-        </div>
-        <div class="set-card">
-          <b>Limites de Cache</b>
           <div class="field">
             <label>Limite máximo da cache VFS do disco virtual (rclone)</label>
             <select id="selVfsSize">
@@ -408,12 +405,25 @@
             </select>
           </div>
           <div><button class="btn primary sm" onclick="saveCacheLimits()">Guardar Limites de Cache</button></div>
+          <div style="font-size:11.5px;color:var(--muted)">Limpar a cache de leitura não toca nos envios em curso nem nas miniaturas.</div>
+        </div>
+        <div class="set-card">
+          <div class="set-row">
+            <div>
+              <b id="cacheEnviosLbl">📤 Envios em curso</b>
+              <div style="font-size:12px;color:var(--muted)">Ficheiros à espera de subir. Saem sozinhos quando o envio acaba.</div>
+              <div style="font-size:12px;color:var(--muted)" id="cacheEnviosDet">—</div>
+            </div>
+            <button class="btn sm" onclick="verEnviosDaCache()">Ver envios</button>
+          </div>
+          <div id="cacheEnviosPendentes" style="display:flex;flex-direction:column;gap:6px"></div>
+          <div style="font-size:11.5px;color:var(--muted)">Não tem limite: são os teus ficheiros a caminho da nuvem, não uma cópia. Os temporários esquecidos são apagados em cada arranque.</div>
         </div>
         <div class="set-card" id="cartaoMiniaturas">
           <div class="set-row">
             <div>
               <b id="miniTotalLbl">🖼️ Miniaturas guardadas: —</b>
-              <div style="font-size:12px;color:var(--muted)">Ficam guardadas até as apagares: não se apagam ao fechar nem no arranque, e o «Limpar Cache Agora» não lhes toca.</div>
+              <div style="font-size:12px;color:var(--muted)">Ficam guardadas até as apagares: não se apagam ao fechar nem no arranque, e o «Limpar cache de leitura» não lhes toca.</div>
             </div>
             <button class="btn danger sm" onclick="apagarMiniaturas()">🗑️ Apagar miniaturas</button>
           </div>
@@ -1048,6 +1058,27 @@
       <button class="btn" onclick="decidirConflito('saltar')" title="Não envia este ficheiro">Saltar</button>
       <button class="btn" onclick="decidirConflito('manter')" title="Envia com outro nome: «nome (cópia)»">Manter os dois</button>
       <button class="btn primary" id="conflitoSubstituir" onclick="decidirConflito('substituir')" title="O novo troca o que está no disco">Substituir</button>
+    </div>
+  </div>
+</div>
+<div class="modal-bg" id="pendentesModal">
+  <div class="modal" style="max-width:520px">
+    <div class="modal-hd"><h3>Envio por acabar de uma sessão anterior</h3></div>
+    <div class="modal-bd">
+      <div class="conflito-caixa">
+        <div style="font-weight:600;word-break:break-all" id="pendentesNomes" translate="no"></div>
+        <div class="conflito-lado"><span>Disco do Teldra</span><b id="pendentesDisco" translate="no"></b></div>
+        <div class="conflito-lado"><span>Tamanho por enviar</span><b id="pendentesTamanho"></b></div>
+      </div>
+      <p style="margin:0;font-size:13px">O Teldra foi fechado ou reiniciado a meio de uma cópia para este disco. A cópia está guardada na cache e fica à espera da sua decisão.</p>
+      <p style="margin:0;font-size:13px">Enviar agora: acaba o envio a partir das partes que já estão no disco.</p>
+      <p style="margin:0;font-size:13px">Descartar: apaga a cópia guardada e as partes que já subiram. O original no PC não é tocado.</p>
+      <p style="margin:0;font-size:12px;color:var(--muted,#8b9bb4)">Decidir depois: a pergunta fica na caixa de transferências e a cópia continua a ocupar espaço na cache.</p>
+    </div>
+    <div class="modal-ft" style="flex-wrap:wrap">
+      <button class="btn" onclick="responderPendentes('depois')">Decidir depois</button>
+      <button class="btn" onclick="responderPendentes('descartar')">Descartar</button>
+      <button class="btn primary" onclick="responderPendentes('enviar')">Enviar agora</button>
     </div>
   </div>
 </div>

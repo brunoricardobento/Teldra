@@ -379,6 +379,9 @@ async function novoFicheiroTexto() {
 }
 
 async function cancelTransfer(id) {
+  // The upload this window is still sending: stop it here too, or the browser could send it again.
+  const t = ((state.status && state.status.active) || []).find(x => x.id === id);
+  if (t && state.pendingUpload && t.name === state.pendingUpload.nomeServidor) cancelPendingUpload();
   try {
     await api('/_api/transfer/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
     toast('Transferência cancelada.');

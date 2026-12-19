@@ -647,7 +647,7 @@ function renderTrash(el) {
       return '<tr class="' + (sel ? 'selected' : '') + '" data-tkey="' + esc(k) + '" onclick="toggleTrashSelect(this.dataset.tkey)">'
         + '<td onclick="event.stopPropagation()"><input type="checkbox" class="chk" ' + (sel ? 'checked' : '') + ' data-tkey="' + esc(k) + '" onclick="toggleTrashSelect(this.dataset.tkey)"></td>'
         + '<td><div class="row-name"><span>' + (it.tipo === 'dir' ? '📁' : '📄') + '</span><span translate="no">' + esc(it.name) + '</span>' + cloudBadgeHtml(it) + '</div><div style="font-size:11px;color:var(--muted)">' + esc(it.originalPath || '') + '</div></td>'
-        + '<td><span class="badge trash">' + (it.tipo === 'dir' ? 'Pasta' : (it.partCount > 1 ? it.partCount + ' partes' : 'Ficheiro')) + '</span></td>'
+        + '<td>' + (it.incompleto ? partesBadgeHtml(it, true) : '<span class="badge trash">' + (it.tipo === 'dir' ? 'Pasta' : (it.partCount > 1 ? it.partCount + ' partes' : 'Ficheiro')) + '</span>') + '</td>'
         + '<td style="color:var(--muted)">' + (it.tipo === 'dir' ? '—' : fmtBytes(it.size)) + '</td>'
         + '<td style="color:var(--muted)">' + it.daysLeft + ' dia(s)</td>'
         + '<td style="text-align:right;white-space:nowrap" onclick="event.stopPropagation()">'
