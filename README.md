@@ -170,6 +170,8 @@ Teldra started as a fork of **Xerife TeleDisco** 0.9.2 by Xerife Tech ([t.me/xer
 
 It also uses the **TeleDrive** app format ([github.com/Mahmud0808/TeleDrive](https://github.com/Mahmud0808/TeleDrive), Apache 2.0), reimplemented from scratch for compatibility, including encryption. Thanks to both projects. The Android app, [teldra-android](https://github.com/brunoricardobento/teldra-android), is a fork of TeleDrive itself.
 
+The Simplified Chinese translation was reviewed by **爱分享** ([YouTube](https://www.youtube.com/@%E7%88%B1%E5%88%86%E4%BA%AB)). Thank you for the careful work!
+
 ## License
 
 Teldra is released under the [MIT License](LICENSE). The installers include third-party programs under their own licenses (Node.js, rclone, WinFsp and ffmpeg): see [AVISOS-DE-TERCEIROS.md](AVISOS-DE-TERCEIROS.md).
