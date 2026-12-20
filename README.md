@@ -78,7 +78,7 @@ The result can be a whole day comparing versions and recovering files by hand, i
 - **TeleDrive-compatible encryption:** the same recovery phrase opens your files on your phone and on your PC. Optional per-drive key.
 - **Real-time Google Drive:** changes made in the browser or on your phone show up within seconds; Google documents appear as shortcuts.
 - **Panel:** Details, Thumbnails and Icons views, with photo thumbnails, video frames, album covers and document previews. Drag and drop (also between Telegram and Drive), area selection, video and music player with subtitles, document editor, open in VLC.
-- **English, Portuguese and Simplified Chinese:** switch the interface language in Settings.
+- **8 languages:** English, European and Brazilian Portuguese, Spanish, Italian, Indonesian, Russian and Simplified Chinese; switch the interface language in Settings.
 - **Cast to your TV:** videos, music and photos to Chromecast, Nest or DLNA, with subtitle and audio track choice. Videos the TV cannot play can be converted to MP4 before uploading.
 - **Folder sync** between your PC and a Teldra drive (Mirror or Update), with a preview before uploading.
 
@@ -94,7 +94,15 @@ Teldra makes Telegram look like a drive, but behind the drive letter there is no
 - **Keep your originals elsewhere.** Use Teldra as extra space or as a second copy, never as the only copy of anything you can't afford to lose. Teldra is an unofficial client: Telegram can limit or review accounts that use one.
 
 **It is a network drive, not an SSD.**
-- **Speed is set by Telegram, not only by your connection.** Uploads and downloads go through Telegram's servers, which slow transfers down after heavy use, and more so on accounts without Premium. Expect a few MB/s, not the speed of a local disk.
+- **Speed is set by Telegram, not only by your connection.** Uploads and downloads go through Telegram's servers, and Telegram slows them down depending on the account. Upload speeds measured by the author:
+
+  | Telegram account | Upload speed |
+  |---|---|
+  | Free, little stored so far | about 2–5 MB/s |
+  | Free, with many GB already stored | about 0.7 MB/s |
+  | Premium | about 5–10 MB/s |
+
+  These are real-world measurements, not official limits: Telegram can change them at any time. Either way, expect a few MB/s, not the speed of a local disk.
 - **Saving a file uploads it again.** Changing a single byte of a file re-sends the whole file to Telegram. Many small edits, or many small files, mean many uploads and can hit Telegram's rate limits (FloodWait).
 - **Changes from other devices take a few seconds** to show up on the drive.
 
@@ -173,15 +181,16 @@ Teldra grew out of Xerife TeleDisco (see [Origin and credits](#origin-and-credit
 
 | | Xerife TeleDisco 0.9.2 | Teldra |
 |---|---|---|
-| Systems | Windows | Windows and Linux |
+| Systems | Windows | Windows and Linux, plus the Teldra for Android app |
 | Folders | Each folder is a Telegram chat | Real subfolders, in the TeleDrive format (they open on the phone) |
-| Drive cache | Up to 10 GB, kept for 7 days | 1 GB and 5 minutes by default, with automatic cleanup and a clear button |
+| Drive cache | Up to 10 GB, kept for 7 days | 1 GB and 5 minutes by default (adjustable up to 16 GB and 1 hour), with automatic cleanup and a clear button |
 | Deleting | Through the drive, very slow | Goes to Teldra's Recycle Bin (30 days), from the drive or the panel |
 | Google Drive | No | Yes, in real time, also as a drive |
 | Encryption | No | Compatible with TeleDrive's, with an optional per-drive key |
 | Player and panel | Thumbnails only in Windows Explorer; no player | Own panel with thumbnails, video player with subtitles, music player with covers |
 | Folder sync | No | Yes (Mirror or Update), with a preview first |
-| Language | Brazilian Portuguese | European Portuguese, English and Simplified Chinese |
+| Cast to TV | No | Chromecast, Nest and DLNA, with subtitles |
+| Language | Brazilian Portuguese | 8 languages: English, European and Brazilian Portuguese, Spanish, Italian, Indonesian, Russian and Simplified Chinese |
 
 ## Support the project
 
