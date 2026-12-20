@@ -272,7 +272,7 @@ async function extrairFaixaEmbutidaVtt({
   });
 
   if (code !== 0 || !stdout.trim()) {
-    throw new Error('Falha ao extrair legenda embutida: ' + (stderr.trim().split('\n').slice(-1)[0] || 'faixa incompatível (ex.: bitmap PGS/VobSub).'));
+    throw new Error(`Falha ao extrair legenda embutida: ${stderr.trim().split('\n').slice(-1)[0] || 'faixa incompatível (ex.: bitmap PGS/VobSub).'}`);
   }
 
   if (cacheFile) {

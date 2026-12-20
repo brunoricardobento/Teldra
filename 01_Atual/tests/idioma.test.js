@@ -55,7 +55,7 @@ caso('Todo o texto fixo de pagina.html tem tradução', () => {
     .replace(/<!--[\s\S]*?-->/g, '').replace(/<script[\s\S]*?<\/script>/g, '').replace(/<style[\s\S]*?<\/style>/g, '');
   const textos = new Set();
   // Partes com translate="no" (nomes, o próprio seletor de idioma) ficam de fora
-  const semNo = html.replace(/<(\w+)[^>]*translate="no"[^>]*>[\s\S]*?<\/\1>/g, '');
+  const semNo = html.replace(/<(\w+)[^>]*translate="no"[^>]*>[\s\S]*?<\/\1>/g, '<x>');
   for (const t of semNo.split(/<[^>]*>/)) textos.add(norm(t));
   for (const m of semNo.matchAll(/\s(?:title|placeholder|aria-label|alt)="([^"]*)"/g)) textos.add(norm(m[1]));
   const naoTraduzidos = [...textos].filter((t) => /[a-zà-ÿ]{3,}/i.test(t) && !/^[\w.-]+\.[a-z]{2,}$/.test(t)

@@ -93,7 +93,7 @@ function definirArranqueAutomatico(ativar) {
       '$sc.Save()',
     ].join('; ');
     const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', ps], { encoding: 'utf8', windowsHide: true });
-    if (r.status !== 0) throw new Error('Falha ao configurar arranque no Windows: ' + (r.stderr || '').trim());
+    if (r.status !== 0) throw new Error(`Falha ao configurar arranque no Windows: ${(r.stderr || '').trim()}`);
     return { enabled: true, path: lnk };
   }
 

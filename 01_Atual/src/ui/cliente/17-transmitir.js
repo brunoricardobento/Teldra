@@ -55,7 +55,7 @@ async function abrirTransmitir(ev, procurarDeNovo) {
   }
   desenharPopTransmitir(true);
   try {
-    const r = await emCurso('A procurar aparelhos na rede', () => api('/_api/transmitir/aparelhos' + (procurarDeNovo || !cast.lista.length ? '?procurar=1' : '')), 'procurar-aparelhos');
+    const r = await emCurso(tx('A procurar aparelhos na rede'), () => api('/_api/transmitir/aparelhos' + (procurarDeNovo || !cast.lista.length ? '?procurar=1' : '')), 'procurar-aparelhos');
     cast.lista = r.aparelhos || [];
     cast.ffmpeg = r.ffmpeg !== false;
   } catch (e) {
@@ -71,13 +71,11 @@ function desenharPopTransmitir(aProcurar) {
   const precisaImagem = alvo && alvo.tipo !== 'audio';
   const lista = cast.lista.filter((a) => !precisaImagem || a.video);
   const soSom = cast.lista.length - lista.length;
-  let h = '<div class="cast-pop-hd"><b>📺 Transmitir para…</b>'
-    + '<button class="btn sm" onclick="abrirTransmitir(null, true)" title="Procurar outra vez na rede">↻ Procurar</button></div>';
+  let h = `<div class="cast-pop-hd"><b>${txH('📺 Transmitir para…')}</b><button class="btn sm" onclick="abrirTransmitir(null, true)" title="${txH('Procurar outra vez na rede')}">${txH('↻ Procurar')}</button></div>`;
   if (cast.ativo) {
-    h += '<div class="cast-pop-now">A transmitir para <b translate="no">' + esc(cast.aparelho ? cast.aparelho.nome : '') + '</b>'
-      + '<button class="btn sm danger" onclick="transmitirParar(true)">⏹ Parar a transmissão</button></div>';
+    h += `<div class="cast-pop-now">${txH('A transmitir para')} <b translate="no">${esc(cast.aparelho ? cast.aparelho.nome : '')}</b><button class="btn sm danger" onclick="transmitirParar(true)">${txH('⏹ Parar a transmissão')}</button></div>`;
   }
-  if (aProcurar && !lista.length) h += '<div class="cast-pop-msg">A procurar aparelhos na rede…</div>';
+  if (aProcurar && !lista.length) h += `<div class="cast-pop-msg">${txH('A procurar aparelhos na rede…')}</div>`;
   for (const a of lista) {
     const atual = cast.ativo && cast.aparelho && cast.aparelho.id === a.id;
     h += '<button class="cast-dev' + (atual ? ' on' : '') + '" onclick="transmitirPara(\'' + esc(a.id).replace(/'/g, '&#39;') + '\')">'
@@ -86,12 +84,11 @@ function desenharPopTransmitir(aProcurar) {
       + (atual ? '<span class="cast-ok">✓</span>' : '') + '</button>';
   }
   if (!aProcurar && !lista.length) {
-    h += '<div class="cast-pop-msg">Não encontrei nenhum aparelho.<br>Confirma que a TV (ou o Chromecast) está ligada e na mesma rede que este PC.'
-      + ' No Windows, a Firewall tem de deixar o Teldra receber ligações na rede privada.</div>';
+    h += `<div class="cast-pop-msg">${txH('Não encontrei nenhum aparelho.')}<br>${txH('Confirma que a TV (ou o Chromecast) está ligada e na mesma rede que este PC. No Windows, a Firewall tem de deixar o Teldra receber ligações na rede privada.')}</div>`;
   }
-  if (soSom && !aProcurar) h += '<div class="cast-pop-msg small">' + soSom + ' aparelho(s) só de som (ex.: Nest Mini) aparecem na música.</div>';
+  if (soSom && !aProcurar) h += `<div class="cast-pop-msg small">${txH('{} aparelho(s) só de som (ex.: Nest Mini) aparecem na música.', soSom)}</div>`;
   if (alvo && alvo.tipo === 'video' && !cast.ffmpeg && !aProcurar) {
-    h += '<div class="cast-pop-msg small">Sem o ffmpeg, os vídeos vão como estão: o Chromecast só mostra H.264 e VP8 (os .avi antigos podem dar só som).</div>';
+    h += `<div class="cast-pop-msg small">${txH('Sem o ffmpeg, os vídeos vão como estão: o Chromecast só mostra H.264 e VP8 (os .avi antigos podem dar só som).')}</div>`;
   }
   pop.innerHTML = h;
 }
@@ -105,7 +102,7 @@ function corpoTransmitir(aparelhoId, alvo, inicio) {
     if (sp.startsWith('embedded:')) {
       const idx = Number(sp.slice('embedded:'.length));
       const meta = (player.embeddedSubs || []).find((e) => e.subIndex === idx);
-      corpo.legenda = { embutida: idx, nome: meta ? meta.label : 'Legendas' };
+      corpo.legenda = { embutida: idx, nome: meta ? meta.label : tx('Legendas') };
     } else if (sp && sp.charAt(0) === '/') corpo.legendaCaminho = sp;
     else if (sp.startsWith('local:') && player.localSubVtt) { corpo.legendaTexto = player.localSubVtt; corpo.legendaNome = player.localSubName; }
     if (sp) {
@@ -129,12 +126,12 @@ async function transmitirPara(aparelhoId) {
   fecharPopTransmitir();
   const inicio = cast.ativo ? cast.tempo : (alvo.tipo === 'image' ? 0 : tempoLocalAtual());
   try {
-    const r = await emCurso('A ligar a «' + ap.nome + '»', () => api('/_api/transmitir/iniciar', {
+    const r = await emCurso(tx('A ligar a «{}»', ap.nome), () => api('/_api/transmitir/iniciar', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpoTransmitir(ap.id, alvo, inicio)),
     }), 'transmitir');
     entrarModoTransmitir(ap, alvo, r);
   } catch (e) {
-    await janelaEscolha({ titulo: 'Não foi possível transmitir', texto: esc(e.message || String(e)), botoes: [{ id: 'ok', texto: 'OK', principal: true }] });
+    await janelaEscolha({ titulo: tx('Não foi possível transmitir'), texto: esc(e.message || String(e)), botoes: [{ id: 'ok', texto: 'OK', principal: true }] });
   }
 }
 
@@ -170,18 +167,12 @@ function desenharCapaTransmitir() {
   capa.onclick = (e) => e.stopPropagation();
   capa.ondblclick = (e) => e.stopPropagation();
   if (cast.tipo === 'image') {
-    capa.innerHTML = '<span>📺 A transmitir para <b translate="no">' + nome + '</b></span>'
-      + '<span class="cast-capa-btns"><button class="btn sm" onclick="transmitirImagemVizinha(-1)">◀ Anterior</button>'
-      + '<button class="btn sm" onclick="transmitirImagemVizinha(1)">Seguinte ▶</button>'
-      + '<button class="btn sm danger" onclick="transmitirParar(true)">⏹ Parar a transmissão</button></span>';
+    capa.innerHTML = `<span>${txH('📺 A transmitir para')} <b translate="no">${nome}</b></span><span class="cast-capa-btns"><button class="btn sm" onclick="transmitirImagemVizinha(-1)">${txH('◀ Anterior')}</button><button class="btn sm" onclick="transmitirImagemVizinha(1)">${txH('Seguinte ▶')}</button><button class="btn sm danger" onclick="transmitirParar(true)">${txH('⏹ Parar a transmissão')}</button></span>`;
     const alvo = document.querySelector('.standalone-viewer.show .sv-bd') || document.getElementById('pvBody');
     if (alvo) alvo.prepend(capa);
     return;
   }
-  capa.innerHTML = '<div class="cast-capa-ico">📺</div><div>A transmitir para <b translate="no">' + nome + '</b></div>'
-    + '<div class="cast-capa-est" id="castCapaEst"></div>'
-    + (cast.tipo === 'video' ? htmlEscolhasTransmitir() : '')
-    + '<button class="btn sm danger" onclick="transmitirParar(true)">⏹ Parar a transmissão</button>';
+  capa.innerHTML = `<div class="cast-capa-ico">📺</div><div>${txH('A transmitir para')} <b translate="no">${nome}</b></div><div class="cast-capa-est" id="castCapaEst"></div>${(cast.tipo === 'video' ? htmlEscolhasTransmitir() : '')}<button class="btn sm danger" onclick="transmitirParar(true)">${txH('⏹ Parar a transmissão')}</button>`;
   const palco = document.getElementById('videoStage') || document.querySelector('#pvBody .player-stage');
   if (palco) { palco.appendChild(capa); if (cast.tipo === 'video') palco.classList.add('casting'); }
   marcarEscolhasTransmitir();
@@ -202,15 +193,14 @@ function htmlEscolhasTransmitir() {
   const faixas = player.audioTracks || [];
   let h = '<div class="cast-escolhas">';
   if (faixas.length > 1) {
-    h += '<label>🔊 Áudio <select class="vid-ov-sel" onchange="selectAudioTrack(this.value)">'
-      + faixas.map((a) => {
+    h += `<label>${txH('🔊 Áudio')} <select class="vid-ov-sel" onchange="selectAudioTrack(this.value)">${faixas.map((a) => {
         const on = player.activeAudio === '' || player.activeAudio == null ? a.audioIndex === 0 : String(player.activeAudio) === String(a.audioIndex);
         return '<option value="' + a.audioIndex + '"' + (on ? ' selected' : '') + '>' + (a.default ? '★ ' : '') + esc(a.label) + '</option>';
-      }).join('') + '</select></label>';
+      }).join('')}</select></label>`;
   }
   const sel = document.getElementById('subSelect');
   if (sel && sel.options.length > 1) {
-    h += '<label>💬 Legendas <select class="vid-ov-sel" onchange="rememberSubChoice(this.value);selectSubtitle(this.value)">' + sel.innerHTML + '</select></label>';
+    h += `<label>${txH('💬 Legendas')} <select class="vid-ov-sel" onchange="rememberSubChoice(this.value);selectSubtitle(this.value)">${sel.innerHTML}</select></label>`;
   }
   h += '</div>';
   // Copiar o innerHTML do menu não traz a opção escolhida: marca-a
@@ -221,7 +211,7 @@ function marcarEscolhasTransmitir() {
   if (s && [...s.options].some((o) => o.value === (player.activeSubPath || ''))) s.value = player.activeSubPath || '';
 }
 
-const ESTADOS_TRANSMITIR = { 'a-ligar': 'A ligar…', 'a-preparar': 'A preparar…', 'a-carregar': 'A carregar na TV…', 'a-tocar': 'A tocar', pausa: 'Em pausa', parado: 'Parado', terminado: 'Terminou', desligado: 'Ligação perdida' };
+const ESTADOS_TRANSMITIR = { 'a-ligar': tx('A ligar…'), 'a-preparar': tx('A preparar…'), 'a-carregar': tx('A carregar na TV…'), 'a-tocar': tx('A tocar'), pausa: tx('Em pausa'), parado: tx('Parado'), terminado: tx('Terminou'), desligado: tx('Ligação perdida') };
 
 function aplicarEstadoTransmitir(r) {
   if (!r || !r.ativo) return;
@@ -246,8 +236,8 @@ function aplicarEstadoTransmitir(r) {
   if (typeof avisosCargaTransmitir === 'function') avisosCargaTransmitir(r);
   const est = document.getElementById('castCapaEst');
   if (est) {
-    const partes = [ESTADOS_TRANSMITIR[r.estado] || '', r.convertido ? 'Convertido para ' + r.convertido + ' neste PC' : '', r.aviso || ''].filter(Boolean);
-    est.textContent = partes.map((x) => (typeof i18n === 'function' ? i18n(x) : x)).join(' · ');
+    const partes = [ESTADOS_TRANSMITIR[r.estado] || '', r.convertido ? tx('Convertido para {} neste PC', r.convertido) : '', r.aviso || ''].filter(Boolean);
+    est.textContent = partes.map((x) => (typeof i18n === 'function' ? tx(x) : x)).join(' · ');
   }
 }
 
@@ -258,10 +248,10 @@ async function vigiarTransmitir() {
   if (!cast.ativo) return;
   if (!r.ativo) { sairModoTransmitir(false); return; }
   if (r.estado === 'desligado' || (r.erro && r.estado !== 'a-preparar')) {
-    const msg = r.erro || 'A ligação à TV foi perdida.';
+    const msg = r.erro || tx('A ligação à TV foi perdida.');
     sairModoTransmitir(true);
     api('/_api/transmitir/comando', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ acao: 'parar' }) }).catch(() => {});
-    await janelaEscolha({ titulo: 'Transmissão parada', texto: esc(msg), botoes: [{ id: 'ok', texto: 'OK', principal: true }] });
+    await janelaEscolha({ titulo: tx('Transmissão parada'), texto: esc(msg), botoes: [{ id: 'ok', texto: 'OK', principal: true }] });
     return;
   }
   aplicarEstadoTransmitir(r);
@@ -278,7 +268,7 @@ async function transmitirComando(acao, valor) {
     const r = await api('/_api/transmitir/comando', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ acao, valor }) });
     aplicarEstadoTransmitir(r);
     return r;
-  } catch (e) { toast('TV: ' + (e.message || e), 4000); return null; }
+  } catch (e) { toast(tx('TV: {}', (e.message || e)), 4000); return null; }
 }
 
 function transmitirTocarPausa() {
@@ -288,7 +278,7 @@ function transmitirTocarPausa() {
 function transmitirSaltar(t) {
   t = Math.max(0, cast.duracao ? Math.min(cast.duracao - 1, t) : t);
   cast.tempo = t;
-  return emCurso('A saltar na TV', () => transmitirComando('saltar', t), 'transmitir-saltar');
+  return emCurso(tx('A saltar na TV'), () => transmitirComando('saltar', t), 'transmitir-saltar');
 }
 /** A barra de tempo: espera que se largue (as conversões recomeçam a cada salto). */
 function transmitirSaltarFracao(f) {
@@ -310,14 +300,14 @@ async function transmitirItem(it, inicio) {
   cast.caminho = it.path;
   cast.tempo = inicio || 0;
   try {
-    const r = await emCurso('A passar «' + it.name + '» para a TV', () => api('/_api/transmitir/iniciar', {
+    const r = await emCurso(tx('A passar «{}» para a TV', it.name), () => api('/_api/transmitir/iniciar', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpoTransmitir(cast.aparelho.id, alvo, inicio || 0)),
     }), 'transmitir');
     cast.seq = r.seq || cast.seq;
     aplicarEstadoTransmitir(r);
     desenharCapaTransmitir();
   } catch (e) {
-    toast('TV: ' + (e.message || e), 5000);
+    toast(tx('TV: {}', (e.message || e)), 5000);
   }
 }
 
@@ -426,12 +416,12 @@ async function visorImagem(passo) {
   preCarregarVizinhas();
   if (cast.ativo && cast.tipo === 'image') {
     try {
-      await emCurso('A passar a foto para a TV', () => api('/_api/transmitir/iniciar', {
+      await emCurso(tx('A passar a foto para a TV'), () => api('/_api/transmitir/iniciar', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ aparelho: cast.aparelho.id, caminho: cast.imgAtual, tipo: 'image', inicio: 0 }),
       }), 'transmitir');
       cast.caminho = cast.imgAtual;
-    } catch (e) { toast('TV: ' + (e.message || e), 5000); }
+    } catch (e) { toast(tx('TV: {}', (e.message || e)), 5000); }
   }
 }
 function transmitirImagemVizinha(passo) { return visorImagem(passo); }
@@ -451,11 +441,7 @@ function atualizarContadorImagens() {
 }
 /** HTML do visor: a imagem com ‹ › por cima. */
 function htmlVisorImagem(caminho, classeImg) {
-  return '<div class="img-visor' + (visorImg.lista.length < 2 ? ' so-uma' : '') + '">'
-    + '<img' + (classeImg ? ' class="' + classeImg + '"' : '') + ' src="' + encPath(caminho) + '" alt="">'
-    + '<button class="img-nav esq" onclick="event.stopPropagation();visorImagem(-1)" title="Anterior (←)">‹</button>'
-    + '<button class="img-nav dir" onclick="event.stopPropagation();visorImagem(1)" title="Seguinte (→)">›</button>'
-    + '<span class="img-contador"></span></div>';
+  return `<div class="img-visor${(visorImg.lista.length < 2 ? ' so-uma' : '')}"><img${(classeImg ? ' class="' + classeImg + '"' : '')} src="${encPath(caminho)}" alt=""><button class="img-nav esq" onclick="event.stopPropagation();visorImagem(-1)" title="${txH('Anterior (←)')}">‹</button><button class="img-nav dir" onclick="event.stopPropagation();visorImagem(1)" title="${txH('Seguinte (→)')}">›</button><span class="img-contador"></span></div>`;
 }
 /** Troca a foto mostrada no visor (janela própria ou janela interna). */
 function mostrarImagemLocal(caminho) {
@@ -503,13 +489,13 @@ function desenharBarraTransmitir() {
   const tempo = media && r.duracao ? ' · ' + fmtTime(r.tempo) + ' / ' + fmtTime(r.duracao) : '';
   b.innerHTML = '<span class="cast-bar-ico">' + ICONE_CAST + '</span>'
     + '<div class="cast-bar-txt"><b translate="no">' + ic + ' ' + esc(nome) + '</b>'
-    + '<span>' + esc(i18n('A transmitir para')) + ' <b translate="no">' + esc(r.aparelho ? r.aparelho.nome : '') + '</b>' + tempo + '</span></div>'
+    + '<span>' + esc(tx('A transmitir para')) + ' <b translate="no">' + esc(r.aparelho ? r.aparelho.nome : '') + '</b>' + tempo + '</span></div>'
     + (r.carga !== null && r.carga !== undefined
-      ? '<span class="cast-bar-carga">⏳ ' + esc(i18n('A carregar… {p}%').replace('{p}', String(r.carga))) + '</span><button class="btn sm primary" onclick="barraTransmitirContinuarJa()">' + esc(i18n('Continuar já')) + '</button>'
+      ? '<span class="cast-bar-carga">⏳ ' + esc(tx('A carregar… {}%', String(r.carga))) + '</span><button class="btn sm primary" onclick="barraTransmitirContinuarJa()">' + esc(tx('Continuar já')) + '</button>'
       : '')
-    + (media ? '<button class="p-btn" onclick="barraTransmitirTocarPausa()" title="' + esc(i18n('Pausa / continuar')) + '">' + (aTocar ? '⏸' : '▶') + '</button>' : '')
-    + '<button class="p-btn" onclick="barraTransmitirAbrir()" title="' + esc(i18n('Abrir no leitor')) + '">⤢</button>'
-    + '<button class="p-btn cast-bar-parar" onclick="barraTransmitirParar()" title="' + esc(i18n('Parar a transmissão')) + '">⏹</button>';
+    + (media ? '<button class="p-btn" onclick="barraTransmitirTocarPausa()" title="' + esc(tx('Pausa / continuar')) + '">' + (aTocar ? '⏸' : '▶') + '</button>' : '')
+    + '<button class="p-btn" onclick="barraTransmitirAbrir()" title="' + esc(tx('Abrir no leitor')) + '">⤢</button>'
+    + '<button class="p-btn cast-bar-parar" onclick="barraTransmitirParar()" title="' + esc(tx('Parar a transmissão')) + '">⏹</button>';
 }
 async function barraTransmitirTocarPausa() {
   const r = barraCast.r; if (!r) return;
@@ -517,13 +503,13 @@ async function barraTransmitirTocarPausa() {
   try {
     const n = await api('/_api/transmitir/comando', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ acao: aTocar ? 'pausa' : 'tocar' }) });
     if (n && n.ativo) { barraCast.r = n; desenharBarraTransmitir(); }
-  } catch (e) { toast('TV: ' + (e.message || e), 4000); }
+  } catch (e) { toast(tx('TV: {}', (e.message || e)), 4000); }
 }
 async function barraTransmitirContinuarJa() {
   try {
     const n = await api('/_api/transmitir/comando', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ acao: 'continuarJa' }) });
     if (n && n.ativo) { barraCast.r = n; desenharBarraTransmitir(); }
-  } catch (e) { toast('TV: ' + (e.message || e), 4000); }
+  } catch (e) { toast(tx('TV: {}', (e.message || e)), 4000); }
 }
 async function barraTransmitirParar() {
   barraCast.r = null; desenharBarraTransmitir();

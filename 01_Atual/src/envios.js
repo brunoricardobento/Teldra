@@ -147,7 +147,7 @@ async function panorama() {
 function _repor() { lote = null; servidores.clear(); montagens.clear(); fontesFila.clear(); }
 
 const TIPO_SUBIDA = /^(enviando|guardando|sincroniza)/;
-const TIPO_DESCIDA = /^(baixando|a transmitir)/;
+const TIPO_DESCIDA = /^(a descarregar|baixando|a transmitir)/;
 
 /**
  * Para a dica do ícone da bandeja: o ficheiro que está a subir e o que está a descer.

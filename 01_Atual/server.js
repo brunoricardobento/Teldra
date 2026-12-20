@@ -889,13 +889,21 @@ async function iniciarServidor(cfg, opts) {
     });
     srv.setBackends({ storage: tg, ponte: p, gdrive: null, ganchos: { aoListar: (arqs) => tg.preaquecer(arqs) } });
     painel.set(d.id, { disco: d, ponte: p, index: idx, srv });
+    // Este servidor não escuta numa porta (só o painel o usa), por isso regista-se aqui: sem isto, os envios
+    // para este disco (sincronização, envio do painel) não apareciam na dica da bandeja nem no ✕ da caixa.
+    envios.registarServidor(srv);
     guardarPainel();
     log(`[Telegram] Disco "${d.title}" juntou-se ao painel.`);
+  }
+  function tirarDoPainel(id) {
+    const q = painel.get(id);
+    if (q && q.srv) envios.retirarServidor(q.srv);
+    painel.delete(id);
   }
   function desligarPainel(id) {
     const q = painel.get(String(id));
     if (!q) return;
-    painel.delete(String(id));
+    tirarDoPainel(String(id));
     guardarPainel();
     log(`[Telegram] Disco "${q.disco.title}" saiu do painel.`);
   }
@@ -903,7 +911,7 @@ async function iniciarServidor(cfg, opts) {
     for (const id of (cfg.discosPainel || [])) {
       if (!ponte || id === idAtivo()) continue;
       try { await ligarPainel(id); }
-      catch (e) { log(`[Telegram] Não consegui voltar a pôr o disco ${id} no painel:`, e.message); painel.delete(id); }
+      catch (e) { log(`[Telegram] Não consegui voltar a pôr o disco ${id} no painel:`, e.message); tirarDoPainel(id); }
     }
     guardarPainel();
   }
@@ -925,7 +933,7 @@ async function iniciarServidor(cfg, opts) {
     await lerAoAbrir(p, { fila: filaReleitura, nome: d.title, reaplicar: () => { if (ponte === p) reaplicarIndice(); }, ativa: () => ponte === p });
     const pontoPrincipal = montagens.telegram ? montagens.telegram.ponto : '';
     if (pontoPrincipal) await desmontarDisco('telegram');
-    if (q) painel.delete(d.id);
+    if (q) tirarDoPainel(d.id);
     ponte = p;
     guardarAtivo(d.id);
     reaplicarIndice();
@@ -1204,7 +1212,7 @@ async function iniciarServidor(cfg, opts) {
       const alvo = /^[A-Za-z]:$/.test(ponto) ? ponto + '\\' : ponto;
       const cmd = process.platform === 'win32' ? 'explorer.exe' : (process.platform === 'darwin' ? 'open' : 'xdg-open');
       try { spawn(cmd, [alvo], { detached: true, stdio: 'ignore', windowsHide: false }).unref(); }
-      catch (e) { throw erroCanal('Não consegui abrir o gestor de ficheiros: ' + e.message, 'EIO'); }
+      catch (e) { throw erroCanal(`Não consegui abrir o gestor de ficheiros: ${e.message}`, 'EIO'); }
       return { ok: true, ponto };
     },
     /** Documento do Google Drive no navegador do utilizador (com a sessão dele), não na janela do painel. */
@@ -1235,7 +1243,7 @@ async function iniciarServidor(cfg, opts) {
           const url = server.criarBilhete(caminho);
           if (!url) throw erroCanal('Ficheiro não encontrado.', 'ENOENT');
           try { spawn(vlc.cmd, [...vlc.args, url], { detached: true, stdio: 'ignore', windowsHide: false }).unref(); }
-          catch (e) { throw erroCanal('Não consegui abrir o ' + vlc.nome + ': ' + e.message, 'EIO'); }
+          catch (e) { throw erroCanal(`Não consegui abrir o ${vlc.nome}: ${e.message}`, 'EIO'); }
           log(`Aberto no ${vlc.nome}: ${caminho}`);
           return { ok: true, via: 'vlc', programa: vlc.nome };
         }
@@ -1244,7 +1252,7 @@ async function iniciarServidor(cfg, opts) {
       if (!alvo.ficheiro) return { ok: false, precisaMontar: true, montar: alvo.montar, nome: alvo.nome };
       const cmd = process.platform === 'win32' ? 'explorer.exe' : (process.platform === 'darwin' ? 'open' : 'xdg-open');
       try { spawn(cmd, [alvo.ficheiro], { detached: true, stdio: 'ignore', windowsHide: false }).unref(); }
-      catch (e) { throw erroCanal('Não consegui abrir o programa do sistema: ' + e.message, 'EIO'); }
+      catch (e) { throw erroCanal(`Não consegui abrir o programa do sistema: ${e.message}`, 'EIO'); }
       log(`Aberto no programa do sistema: ${alvo.ficheiro}`);
       return { ok: true, via: 'disco', ficheiro: alvo.ficheiro };
     },
@@ -1648,11 +1656,13 @@ async function iniciarServidor(cfg, opts) {
     if (!achado) {
       log(`[Telegram] Restaurar chave falhou no disco "${copia.disco.title}": ${n} cópia(s) da chave, frase com ${Array.from(f).length} caracteres, nenhuma variante abriu.`);
       const dicas = [...new Set((copia.todas || [copia]).map((c) => c.dica).filter(Boolean))];
-      throw erroCanal(
-        `A frase não abre ${n > 1 ? `nenhuma das ${n} cópias da chave` : 'a cópia da chave'} deste disco`
-        + `${procurarNosOutros ? ' nem as dos outros discos' : ''}.`
-        + (dicas.length > 1 ? ` Há cópias com dicas diferentes: ${dicas.map((x) => `"${x}"`).join(', ')}.` : '')
-        + ' Confirma maiúsculas, acentos e a frase usada nesse canal.', 'EACCES');
+      // Frases inteiras, uma a uma: o painel traduz cada uma (chaves em src/ui/idiomas)
+      const frasesErro = [];
+      if (n > 1) frasesErro.push(procurarNosOutros ? `A frase não abre nenhuma das ${n} cópias da chave deste disco nem as dos outros discos.` : `A frase não abre nenhuma das ${n} cópias da chave deste disco.`);
+      else frasesErro.push(procurarNosOutros ? 'A frase não abre a cópia da chave deste disco nem as dos outros discos.' : 'A frase não abre a cópia da chave deste disco.');
+      if (dicas.length > 1) frasesErro.push(`Há cópias com dicas diferentes: ${dicas.map((x) => `"${x}"`).join(', ')}.`);
+      frasesErro.push('Confirma maiúsculas, acentos e a frase usada nesse canal.');
+      throw erroCanal(frasesErro.join(' '), 'EACCES');
     }
     const c = achado.copia;
     log(`[Telegram] Cópia da chave aberta (disco "${c.disco.title}", mensagem ${c.msgId}${achado.variante ? `, com a frase ajustada: variante ${achado.variante}` : ''}).`);
@@ -1889,6 +1899,148 @@ async function iniciarServidor(cfg, opts) {
     }
     return out;
   }
+  // ---------- Recovery code and device-to-device transfer (20/12, asked by Bruno) ----------
+  // A forgotten passphrase must not mean lost files while some device still has the key, or while the
+  // user kept the recovery code. Both are extra text copies of the key in the disk's channel, protected
+  // by a random code that only the user sees (the Teldra never stores it).
+  const textosEnviados = new Map(); // `${marker}:${diskId}` -> ids sent in this session (search lags behind)
+  function lembrarTexto(marca, discoId, msgId) {
+    if (!Number.isInteger(msgId)) return;
+    const k = `${marca}:${discoId}`;
+    textosEnviados.set(k, [...(textosEnviados.get(k) || []), msgId].slice(-20));
+  }
+  /** Recovery or transfer copies in a disk's channel, newest first: { marca, ambito, expira, blob, msgId, disco }. */
+  async function copiasEspeciais(d, marca) {
+    const ids = textosEnviados.get(`${marca}:${d.id}`) || [];
+    const ref = refDoDisco(d);
+    let msgs = await tg.procurarTextosChave(ref, marca, { ids, recentes: marca === cifra.MARCA_TRANSFERENCIA ? 300 : 0 });
+    if (!msgs.length && marca === cifra.MARCA_RECUPERACAO) msgs = await tg.procurarTextosChave(ref, marca, { ids, recentes: 3000 });
+    const out = [];
+    for (const m of msgs) {
+      const c = cifra.lerCopiaEspecial(m.message);
+      if (c && c.marca === marca) out.push({ ...c, msgId: m.id, data: m.date ? m.date * 1000 : null, disco: d });
+    }
+    return out;
+  }
+  /** The key this disk uses on this PC and its scope ('teldra' = the disk's own key, 'teledrive' = shared). */
+  function chaveParaCodigo(d) {
+    const teldra = chaveiro.temChavePropria(d.id);
+    const chave = teldra ? chaveiro.chavePropria(d.id) : chaveiro.chave();
+    if (!chave) throw erroCanal('Este PC não tem a chave deste disco. Restaura-a primeiro.', 'ENOENT');
+    return { ambito: teldra ? 'teldra' : 'teledrive', chave };
+  }
+  /** Disks whose channel holds the recovery copy of a scope: the disk itself, or every disk on the shared key. */
+  function discosDoAmbito(d, ambito) {
+    if (ambito === 'teldra') return [d];
+    const l = listaCanais.discos.filter((x) => !chaveiro.temChavePropria(x.id));
+    return l.some((x) => String(x.id) === String(d.id)) ? l : [d, ...l];
+  }
+  /**
+   * New recovery code for the key of disk `d`. The old recovery copies of that key (same scope) leave
+   * the channel only after the new ones are confirmed, so the previous code stops working.
+   */
+  async function criarCodigoRecuperacao(d) {
+    const { ambito, chave } = chaveParaCodigo(d);
+    const codigo = cifra.gerarCodigo(cifra.TAM_CODIGO_RECUPERACAO);
+    const blob = await cifra.codificarCopia(chave, codigo, '');
+    const alvos = discosDoAmbito(d, ambito);
+    const antigas = [];
+    for (const x of alvos) {
+      try { for (const c of await copiasEspeciais(x, cifra.MARCA_RECUPERACAO)) if (c.ambito === ambito) antigas.push(c); } catch {}
+    }
+    const novas = [];
+    try {
+      for (const x of alvos) {
+        const r = await tg.enviarCopiaChaveTexto(refDoDisco(x), blob, `${cifra.MARCA_RECUPERACAO} ${ambito}`);
+        novas.push({ disco: x, msgId: r.msgId });
+        lembrarTexto(cifra.MARCA_RECUPERACAO, x.id, r.msgId);
+      }
+    } catch (e) {
+      for (const n of novas) await tg.deleteMessages([n.msgId], refDoDisco(n.disco)).catch(() => {});
+      throw erroCanal(`O Telegram não confirmou o código de recuperação: ${e.message}`, 'EIO');
+    }
+    for (const c of antigas) await tg.deleteMessages([c.msgId], refDoDisco(c.disco)).catch(() => {});
+    log(`[Cifra] New recovery code for the ${ambito === 'teldra' ? `Teldra key of "${d.title}"` : 'TeleDrive key'} (${alvos.length} disk(s), ${antigas.length} old code copy(ies) removed).`);
+    return { codigo: cifra.mostrarCodigo(codigo), ambito };
+  }
+  /** Creates the recovery code right after a key is created; a failure never undoes the key. */
+  async function codigoAoCriarChave(d) {
+    try { return { codigoRecuperacao: (await criarCodigoRecuperacao(d)).codigo }; }
+    catch (e) { log('[Cifra] Recovery code not created:', e.message); return { erroCodigo: e.message }; }
+  }
+  /** One-time code (10 minutes) to pass the key of disk `d` to another device that reads the same channel. */
+  async function criarTransferencia(d) {
+    const { ambito, chave } = chaveParaCodigo(d);
+    const codigo = cifra.gerarCodigo(cifra.TAM_CODIGO_TRANSFERENCIA);
+    const expira = Date.now() + cifra.VALIDADE_TRANSFERENCIA;
+    const blob = await cifra.codificarCopia(chave, codigo, '');
+    const ref = refDoDisco(d);
+    let r;
+    try { r = await tg.enviarCopiaChaveTexto(ref, blob, `${cifra.MARCA_TRANSFERENCIA} ${ambito} ${expira}`); }
+    catch (e) { throw erroCanal(`O Telegram não confirmou o código: ${e.message}`, 'EIO'); }
+    lembrarTexto(cifra.MARCA_TRANSFERENCIA, d.id, r.msgId);
+    setTimeout(() => { if (tg) tg.deleteMessages([r.msgId], ref).catch(() => {}); }, cifra.VALIDADE_TRANSFERENCIA + 5000).unref();
+    log(`[Cifra] Key of "${d.title}" offered to another device for 10 minutes (${ambito}).`);
+    return { codigo: cifra.mostrarCodigo(codigo), expira, ambito, msgId: r.msgId };
+  }
+  /**
+   * Opens a key with a recovery code (24 characters) or a code from another device (8): looks in this
+   * disk first and then in the others. A transfer copy is deleted as soon as it is used or found expired.
+   */
+  async function usarCodigo(d, codigoEscrito, substituir) {
+    const tipo = cifra.tipoDeCodigo(codigoEscrito);
+    if (!tipo) throw erroCanal('O código não está completo: o código de recuperação tem 24 letras e números e o de outro aparelho tem 8.', 'EINVAL');
+    const codigo = cifra.normalizarCodigo(codigoEscrito);
+    const marca = tipo === 'recuperacao' ? cifra.MARCA_RECUPERACAO : cifra.MARCA_TRANSFERENCIA;
+    const ordem = [d, ...listaCanais.discos.filter((x) => String(x.id) !== String(d.id))];
+    let achado = null; let expirados = 0;
+    for (const x of ordem) {
+      let lista = [];
+      try { lista = await copiasEspeciais(x, marca); } catch (e) { log(`[Cifra] Codes in "${x.title}":`, e.message); continue; }
+      for (const c of lista) {
+        if (c.expira && c.expira < Date.now()) {
+          expirados++;
+          tg.deleteMessages([c.msgId], refDoDisco(x)).catch(() => {});
+          continue;
+        }
+        let chave = null;
+        try { chave = await cifra.decodificarCopia(c.blob, codigo); } catch {}
+        if (chave) { achado = { ...c, chave }; break; }
+      }
+      if (achado) break;
+    }
+    if (!achado) {
+      throw erroCanal(tipo === 'transferencia' && expirados
+        ? 'O código expirou (dura 10 minutos). Pede um código novo no outro aparelho.'
+        : 'Este código não abre nenhuma chave dos teus discos. Confirma-o e tenta outra vez.', 'EACCES');
+    }
+    const alvo = achado.disco;
+    const chave = achado.chave;
+    if (achado.ambito === 'teldra') {
+      const atual = chaveiro.chavePropria(alvo.id);
+      if (atual && !atual.equals(chave) && !substituir) throw erroCanal('Este disco já tem outra Chave Teldra neste PC. Confirma a troca para continuar.', 'ECONFLICT');
+      if (!atual || !atual.equals(chave)) chaveiro.definirPropria(alvo.id, chave);
+    } else {
+      const atual = chaveiro.chave();
+      if (atual && !atual.equals(chave) && !substituir) throw erroCanal('O Teldra já tem outra chave. Se a trocares, os ficheiros que cifraste com a chave atual deixam de abrir aqui. Confirma a troca para continuar.', 'ECONFLICT');
+      if (!atual || !atual.equals(chave)) chaveiro.definir(chave);
+    }
+    if (!chaveiro.decidiuCifra(alvo.id)) chaveiro.definirCifrarEnvios(alvo.id, true);
+    if (tipo === 'transferencia') await tg.deleteMessages([achado.msgId], refDoDisco(alvo)).catch(() => {});
+    const lidos = await relerCifrados();
+    log(`[Cifra] Key opened with a ${tipo === 'recuperacao' ? 'recovery code' : 'code from another device'} (${achado.ambito}, disk "${alvo.title}", ${lidos} file(s) now open).`);
+    return { tipo, ambito: achado.ambito, disco: alvo.nome || alvo.title, lidos };
+  }
+  /**
+   * «Mudar frase» without the current one: the old copies can only be checked with their passphrase. They
+   * leave the channel only if this PC opens every encrypted file of the disk (so none of them can be the
+   * only copy of another key); otherwise they stay, harmless, and the restore tries them all.
+   */
+  function podeApagarCopiasSemFrase(d) {
+    const aberta = pontesAbertas().find((o) => o.id === String(d.id));
+    const p = aberta ? aberta.ponte : ponteGuardada(d);
+    return !!(p && !p.contarCifradosPendentes());
+  }
   setInterval(() => { try { if (tg) aplicarCifraPorOmissao(); } catch (e) { log('[Telegram] Cifra por omissão:', e.message); } }, 60000).unref();
   const ctrlCifra = {
     async cifraEstado() {
@@ -1992,7 +2144,9 @@ async function iniciarServidor(cfg, opts) {
       chaveiro.definirCifrarEnvios(d.id, true);
       const lidos = await relerCifrados();
       log(`[Telegram] Envios cifrados ligados no disco "${d.title}".`);
-      return { ok: true, criouCopia: !c, lidos, ...(await ctrlCifra.cifraEstado()) };
+      // New key: the recovery code is shown once, now (the Teldra never keeps it).
+      const extra = !c ? await codigoAoCriarChave(d) : {};
+      return { ok: true, criouCopia: !c, lidos, ...extra, ...(await ctrlCifra.cifraEstado()) };
     },
     /**
      * Apaga a chave deste PC. Só a chave local: a cópia no canal (teledrive.keybackup) fica, e com a
@@ -2052,8 +2206,11 @@ async function iniciarServidor(cfg, opts) {
         lembrarCopia(a.disco.id, r && r.msgId);
         const [ok] = await tg.mensagensExistem(ref, [r.msgId]);
         if (!ok) throw erroCanal(`O Telegram não confirmou a cópia nova no disco "${a.disco.title}"; as antigas ficaram.`, 'EIO');
-        if (a.verificadas.length) { await tg.deleteMessages(a.verificadas, ref); apagadas += a.verificadas.length; }
-        ficaram += a.todas.length - a.verificadas.length;
+        // Without the current passphrase the old copies cannot be checked: they go only if this PC opens
+        // every encrypted file of the disk (forgotten passphrase, 20/12).
+        const sair = !fraseAtual && a.todas.length && podeApagarCopiasSemFrase(a.disco) ? a.todas.filter((x) => x !== r.msgId) : a.verificadas;
+        if (sair.length) { await tg.deleteMessages(sair, ref); apagadas += sair.length; }
+        ficaram += a.todas.length - sair.length;
         nomes.push(a.disco.nome || a.disco.title);
       }
       log(`[Telegram] Frase da chave mudada em ${nomes.length} disco(s): ${nomes.join(', ')} (${apagadas} cópia(s) antiga(s) apagada(s), ${ficaram} ficaram).`);
@@ -2113,7 +2270,11 @@ async function iniciarServidor(cfg, opts) {
       const { itens } = await itensDaTarefa('trocar', null, kidNova);
       log(`[Cifra] Chave nova criada (${kidNova}) e guardada em ${comCopia.length} disco(s).`);
       const kidAntiga = cifra.idChave(chaveiroAntes);
-      return { ok: true, tarefa: motorCifra.iniciar({ tipo, itens, extra: { kidNova, copiasAntigas, kidAntiga } }) };
+      const tarefa = motorCifra.iniciar({ tipo, itens, extra: { kidNova, copiasAntigas, kidAntiga } });
+      // New key: new recovery code (the old code opened the old key and leaves the channel).
+      const dCodigo = (body.id && listaCanais.discos.find((x) => String(x.id) === String(body.id) && !chaveiro.temChavePropria(x.id)))
+        || (comCopia[0] && comCopia[0].disco);
+      return { ok: true, tarefa, ...(dCodigo ? await codigoAoCriarChave(dCodigo) : {}) };
     },
     /**
      * "Atualizar cifra": volta a cifrar com a chave atual os ficheiros que estão numa chave antiga, para o
@@ -2185,7 +2346,7 @@ async function iniciarServidor(cfg, opts) {
       chaveiro.definirPropria(d.id, chave);
       chaveiro.definirCifrarEnvios(d.id, true);
       log(`[Cifra] Disco "${d.title}" separado: Chave Teldra própria (${cifra.idChave(chave)}). Os envios novos deixam de abrir na app TeleDrive original.`);
-      return { ok: true, ...(await ctrlCifra.cifraEstado()) };
+      return { ok: true, ...(await codigoAoCriarChave(d)), ...(await ctrlCifra.cifraEstado()) };
     },
     /**
      * "Voltar à Chave TeleDrive": o disco volta a cifrar com a chave partilhada e os ficheiros da Chave
@@ -2205,6 +2366,10 @@ async function iniciarServidor(cfg, opts) {
         .map((f) => ({ disco: d.id, id: f.id, nome: f.nome, bytes: f.bytes, msgIds: f.msgIds, kidNova }));
       let copias = [];
       try { copias = (await copiasDoCanal(d, true)).map((c) => c.msgId); } catch {}
+      try {
+        // The recovery code of the Chave Teldra no longer has a use: its copies go with the key copies.
+        for (const c of await copiasEspeciais(d, cifra.MARCA_RECUPERACAO)) if (c.ambito === 'teldra') copias.push(c.msgId);
+      } catch {}
       chaveiro.removerPropria(d.id, { guardarComoRetirada: true });
       log(`[Cifra] Disco "${d.title}" volta à Chave TeleDrive: ${itens.length} ficheiro(s) a cifrar de novo.`);
       if (!itens.length) {
@@ -2242,10 +2407,17 @@ async function iniciarServidor(cfg, opts) {
       if (body.fraseNova2 !== undefined && String(body.fraseNova2) !== nova) throw erroCanal('As duas frases novas não são iguais.', 'EINVAL');
       const verificadas = await copiasTeldraVerificadas(d, chave, String(body.fraseAtual || ''));
       if (body.fraseAtual && !verificadas.length) throw erroCanal('A frase atual não abre nenhuma cópia desta Chave Teldra. Confirma-a, ou deixa o campo vazio (as cópias antigas ficam no canal).', 'EACCES');
-      await guardarCopiaTeldra(d, chave, nova, String(body.dica || ''));
-      if (verificadas.length) await tg.deleteMessages(verificadas, refDoDisco(d));
-      log(`[Cifra] Frase da Chave Teldra do disco "${d.title}" mudada (${verificadas.length} cópia(s) antiga(s) apagada(s)).`);
-      return { ok: true, apagadas: verificadas.length, ...(await ctrlCifra.cifraEstado()) };
+      let semFrase = [];
+      if (!body.fraseAtual && podeApagarCopiasSemFrase(d)) {
+        // Forgotten passphrase (20/12): this PC opens every encrypted file of the disk, so the old copies
+        // (that only the forgotten passphrase opens) can leave the channel.
+        try { semFrase = (await copiasDoCanal(d, true)).map((c) => c.msgId); } catch {}
+      }
+      const novaId = await guardarCopiaTeldra(d, chave, nova, String(body.dica || ''));
+      const sair = [...new Set([...verificadas, ...semFrase])].filter((x) => x !== novaId);
+      if (sair.length) await tg.deleteMessages(sair, refDoDisco(d));
+      log(`[Cifra] Frase da Chave Teldra do disco "${d.title}" mudada (${sair.length} cópia(s) antiga(s) apagada(s)).`);
+      return { ok: true, apagadas: sair.length, ...(await ctrlCifra.cifraEstado()) };
     },
     /** "Trocar chave" só neste disco: Chave Teldra nova e os ficheiros dela cifrados de novo, em segundo plano. */
     async cifraTrocarPropria(body = {}) {
@@ -2273,9 +2445,10 @@ async function iniciarServidor(cfg, opts) {
       if (!itens.length) {
         if (todas.length) await tg.deleteMessages(todas, refDoDisco(d)).catch(() => {});
         esquecerChaveSeLivre(kidAntiga);
-        return { ok: true, ficheiros: 0, ...(await ctrlCifra.cifraEstado()) };
+        return { ok: true, ficheiros: 0, ...(await codigoAoCriarChave(d)), ...(await ctrlCifra.cifraEstado()) };
       }
-      return { ok: true, ficheiros: itens.length, tarefa: motorCifra.iniciar({ tipo: 'trocar-disco', disco: d.id, discoNome: d.nome || d.title, itens, extra: { copiasAntigas: { [d.id]: todas }, kidAntiga } }), ...(await ctrlCifra.cifraEstado()) };
+      const tarefa = motorCifra.iniciar({ tipo: 'trocar-disco', disco: d.id, discoNome: d.nome || d.title, itens, extra: { copiasAntigas: { [d.id]: todas }, kidAntiga } });
+      return { ok: true, ficheiros: itens.length, tarefa, ...(await codigoAoCriarChave(d)), ...(await ctrlCifra.cifraEstado()) };
     },
     /** "Apagar" a Chave Teldra deste PC (só se o canal tiver cópia dela). */
     async cifraApagarPropria(body = {}) {
@@ -2296,6 +2469,37 @@ async function iniciarServidor(cfg, opts) {
       }
       log(`[Cifra] Chave Teldra do disco "${d.title}" apagada deste PC (a cópia no canal ficou).`);
       return { ok: true, ...(await ctrlCifra.cifraEstado()) };
+    },
+    /** «Código de recuperação»: a new code for the key of this disk (the previous one stops working). */
+    async cifraRecuperacaoCriar(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const d = acharDisco(body.id);
+      const r = await criarCodigoRecuperacao(d);
+      return { ok: true, ...r, disco: d.nome || d.title };
+    },
+    /** «Passar para outro aparelho»: one-time code, valid for 10 minutes. */
+    async cifraPassarCriar(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const d = acharDisco(body.id);
+      return { ok: true, ...(await criarTransferencia(d)), disco: d.nome || d.title };
+    },
+    /** Cancels a transfer code before it expires. */
+    async cifraPassarCancelar(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const d = acharDisco(body.id);
+      const id = Number(body.msgId);
+      if (Number.isInteger(id)) {
+        const c = (await copiasEspeciais(d, cifra.MARCA_TRANSFERENCIA)).find((x) => x.msgId === id);
+        if (c) await tg.deleteMessages([id], refDoDisco(d)).catch(() => {});
+      }
+      return { ok: true };
+    },
+    /** «Usar código»: recovery code or code from another device. */
+    async cifraCodigoUsar(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const d = acharDisco(body.id);
+      const r = await usarCodigo(d, body.codigo, !!body.substituir);
+      return { ok: true, ...r, ...(await ctrlCifra.cifraEstado()) };
     },
     async cifraTarefaPausar() { return { ok: true, tarefa: motorCifra.pausar() }; },
     async cifraTarefaRetomar() {
@@ -2717,7 +2921,7 @@ async function iniciarServidor(cfg, opts) {
       gravarConfig(cfg);
       try { fs.rmSync(path.join(DIR, 'teledrive.json'), { force: true }); } catch {}
       for (const id of [...extras.keys()]) await desmontarCanalExtra(id);
-      painel.clear();
+      for (const id of [...painel.keys()]) tirarDoPainel(id);
       reaplicarIndice();
       await desmontarDisco('telegram');
       return { ok: true, needLogin: true, settings: await this.getSettings() };
@@ -2776,7 +2980,7 @@ async function iniciarServidor(cfg, opts) {
       cfg.session = ''; delete cfg.canalAtivo; gravarConfig(cfg);
       try { fs.rmSync(path.join(DIR, 'teledrive.json'), { force: true }); } catch {}
       for (const id of [...extras.keys()]) await desmontarCanalExtra(id);
-      painel.clear();
+      for (const id of [...painel.keys()]) tirarDoPainel(id);
       reaplicarIndice();
       await desmontarDisco('telegram');
       return { ok: true, loggedIn: gdrive.estaConectado() };

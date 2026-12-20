@@ -104,8 +104,8 @@ function videoCompatAplicar(d, start, autoplay, audioIndex) {
     videoCompatAplicar._avisado = it.path;
     const cod = info.video ? info.video.codec.toUpperCase() : '';
     toast(d.tipo === 'remux'
-      ? 'Vídeo adaptado ao navegador sem conversão' + (d.a === 'aac' || d.a === 'opus' ? ' (só o áudio é convertido)' : '') + '.'
-      : 'Este navegador não lê ' + cod + ': a converter em direto. É pesado: num PC fraco o vídeo pode engasgar.', 6000);
+      ? tx('Vídeo adaptado ao navegador sem conversão{}.', (d.a === 'aac' || d.a === 'opus' ? tx(' (só o áudio é convertido)') : ''))
+      : tx('Este navegador não lê {}: a converter em direto. É pesado: num PC fraco o vídeo pode engasgar.', cod), 6000);
   }
 }
 
@@ -116,25 +116,21 @@ async function videoCompatErro(el) {
   if (!it) return;
   let info = player.mediaInfo;
   if (!info) { try { info = await api('/_api/media-info?path=' + encodeURIComponent(it.path)); player.mediaInfo = info; } catch {} }
-  const cod = info && info.video ? info.video.codec.toUpperCase() : 'deste vídeo';
+  const cod = info && info.video ? info.video.codec.toUpperCase() : tx('deste vídeo');
   if (player.compat) {
     if (player.compat.tipo === 'remux' && info && info.ffmpeg) {
       // O remux não chegou: último degrau, converter
       const alvo = podeTocar(COMPAT_CODEC_V.h264[0]) ? 'mp4' : 'webm';
       return videoCompatAplicar({ tipo: 'conversao', fmt: alvo, v: alvo === 'mp4' ? 'h264' : 'vp8', a: (info.audio || []).length ? (alvo === 'mp4' ? 'aac' : 'opus') : 'none' }, videoCompatTempo(el), true);
     }
-    return mostrarAvisoVideo('⚠️ Não foi possível adaptar este vídeo ao navegador.<br><small>Vê o registo do servidor (servidor-err.log) para o erro do ffmpeg.</small><br><br><button class="btn sm primary" onclick="abrirAtualNoSistema()">↗ Abrir no programa do sistema</button>');
+    return mostrarAvisoVideo(`${txH('⚠️ Não foi possível adaptar este vídeo ao navegador.')}<br><small>${txH('Vê o registo do servidor (servidor-err.log) para o erro do ffmpeg.')}</small><br><br><button class="btn sm primary" onclick="abrirAtualNoSistema()">${txH('↗ Abrir no programa do sistema')}</button>`);
   }
   if (info && info.ffmpeg) {
     const d = escolherDegrau(info) || { tipo: 'remux', fmt: 'mp4', v: 'copy', a: 'aac' };
     return videoCompatAplicar(d, 0, true);
   }
   if (prefVideoNaoLido() === 'sistema') return videoAbrirNoSistemaEFechar(it);
-  mostrarAvisoVideo('Este navegador não consegue ler o vídeo (codec ' + esc(cod) + ').<br>'
-    + 'O recomendado é abrir no programa do sistema (o VLC, se estiver instalado).<br>'
-    + '<small>Converter no painel precisa do <b>ffmpeg</b> e é pesado: num PC fraco o vídeo pode engasgar.</small>'
-    + '<br><br><button class="btn sm primary" onclick="abrirAtualNoSistema()">↗ Abrir no programa do sistema</button> '
-    + '<button class="btn sm" onclick="definirPrefVideoNaoLido(\'sistema\');videoAbrirNoSistemaEFechar(player.playlist[player.index])" title="Muda-se em Definições → Discos &amp; Arranque">Abrir sempre no programa do sistema</button>');
+  mostrarAvisoVideo(`${txH('Este navegador não consegue ler o vídeo (codec {}).', esc(cod))}<br>${txH('O recomendado é abrir no programa do sistema (o VLC, se estiver instalado).')}<br><small>${txH('Converter no painel precisa do')} <b>ffmpeg</b> ${txH('e é pesado: num PC fraco o vídeo pode engasgar.')}</small><br><br><button class="btn sm primary" onclick="abrirAtualNoSistema()">${txH('↗ Abrir no programa do sistema')}</button> <button class="btn sm" onclick="definirPrefVideoNaoLido('sistema');videoAbrirNoSistemaEFechar(player.playlist[player.index])" title="${txH('Muda-se em Definições → Discos & Arranque')}">${txH('Abrir sempre no programa do sistema')}</button>`);
 }
 
 /** Escolha guardada «programa do sistema»: abre logo fora e fecha o leitor, sem avisos no painel. */
@@ -185,13 +181,11 @@ function videoCompatMedir(v, it) {
     else { try { v.pause(); } catch {} }
     videoCompatMedir._parado = { compat, t, it, converte };
     const porque = converte
-      ? 'Este PC não consegue converter este vídeo a tempo<br><small>(a conversão fica atrás do vídeo; o processador ou a ligação não chegam).</small>'
+      ? `${txH('Este PC não consegue converter este vídeo a tempo')}<br><small>${txH('(a conversão fica atrás do vídeo; o processador ou a ligação não chegam).')}</small>`
       : parado
-        ? 'O vídeo está sempre a parar à espera de dados<br><small>(a ligação ou o disco não chegam para o ver no painel).</small>'
-        : 'O painel não consegue mostrar este vídeo a tempo<br><small>(perdeu ' + Math.round(perdidas * 100) + '% das imagens: a imagem atrasa-se em relação ao som). Um programa dedicado usa melhor a placa gráfica.</small>';
-    mostrarAvisoVideo(porque + '<br><br>'
-      + '<button class="btn sm primary" onclick="abrirAtualNoSistema()">↗ Abrir no programa do sistema</button> '
-      + '<button class="btn sm" onclick="videoCompatContinuarLento()">Continuar mesmo assim</button>');
+        ? `${txH('O vídeo está sempre a parar à espera de dados')}<br><small>${txH('(a ligação ou o disco não chegam para o ver no painel).')}</small>`
+        : `${txH('O painel não consegue mostrar este vídeo a tempo')}<br><small>${txH('(perdeu {}% das imagens: a imagem atrasa-se em relação ao som). Um programa dedicado usa melhor a placa gráfica.', Math.round(perdidas * 100))}</small>`;
+    mostrarAvisoVideo(`${porque}<br><br><button class="btn sm primary" onclick="abrirAtualNoSistema()">${txH('↗ Abrir no programa do sistema')}</button> <button class="btn sm" onclick="videoCompatContinuarLento()">${txH('Continuar mesmo assim')}</button>`);
   }, 2000);
 }
 function videoCompatContinuarLento() {
@@ -243,7 +237,7 @@ function janelaEscolha({ titulo, texto, botoes, lembrar }) {
     bg.style.zIndex = '130';
     bg.innerHTML = '<div class="modal" style="max-width:480px"><div class="modal-hd"><h3></h3><button class="btn sm" data-x>✕</button></div>'
       + '<div style="padding:14px 16px;font-size:13px;line-height:1.55" data-txt></div>'
-      + (lembrar ? '<label style="display:flex;gap:8px;align-items:center;padding:0 16px 6px;font-size:12.5px;color:var(--muted)"><input type="checkbox" data-lembrar> Lembrar a minha escolha (muda-se em Definições → Discos &amp; Arranque)</label>' : '')
+      + (lembrar ? `<label style="display:flex;gap:8px;align-items:center;padding:0 16px 6px;font-size:12.5px;color:var(--muted)"><input type="checkbox" data-lembrar> ${txH('Lembrar a minha escolha (muda-se em Definições → Discos & Arranque)')}</label>` : '')
       + '<div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;padding:10px 16px 14px" data-bt></div></div>';
     bg.querySelector('h3').textContent = titulo;
     bg.querySelector('[data-txt]').innerHTML = texto;
@@ -280,13 +274,12 @@ async function abrirNoSistema(caminho, opts = {}) {
     let r = await pedir();
     if (r.precisaMontar) {
       const { escolha } = await janelaEscolha({
-        titulo: 'Montar o disco?',
-        texto: (opts.media ? 'Não encontrei o VLC neste PC, por isso o ficheiro abre pelo disco virtual, com o programa que o sistema usa para este tipo de ficheiro.<br><br>' : 'O ficheiro abre pelo disco virtual, com o programa que o sistema usa para este tipo de ficheiro.<br><br>')
-          + 'O disco <b>' + esc(r.nome || '') + '</b> não está montado. Queres montá-lo agora?',
-        botoes: [{ id: null, texto: 'Cancelar' }, { id: 'montar', texto: 'Montar e abrir', principal: true }],
+        titulo: tx('Montar o disco?'),
+        texto: `${(opts.media ? `${txH('Não encontrei o VLC neste PC, por isso o ficheiro abre pelo disco virtual, com o programa que o sistema usa para este tipo de ficheiro.')}<br><br>` : `${txH('O ficheiro abre pelo disco virtual, com o programa que o sistema usa para este tipo de ficheiro.')}<br><br>`)}${txH('O disco {} não está montado. Queres montá-lo agora?', '<b>' + esc(r.nome || '') + '</b>')}`,
+        botoes: [{ id: null, texto: tx('Cancelar') }, { id: 'montar', texto: tx('Montar e abrir'), principal: true }],
       });
       if (escolha !== 'montar') return false;
-      r = await emCurso('A montar o disco' + (r.nome ? ' «' + r.nome + '»' : '') + '…', async function () {
+      r = await emCurso(tx('A montar o disco{}…', (r.nome ? ' «' + r.nome + '»' : '')), async function () {
         if (r.montar && r.montar.tipo === 'disco') {
           await api('/_api/canais/montar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: r.montar.id }) });
         } else {
@@ -299,9 +292,9 @@ async function abrirNoSistema(caminho, opts = {}) {
       try { await loadStatus(); } catch {}
       setTimeout(function () { try { loadStatus(); } catch {} }, 3000);
       if (typeof carregarCanais === 'function' && document.getElementById('settingsModal')?.classList.contains('show')) { try { carregarCanais(); } catch {} }
-      if (r.precisaMontar) throw new Error('O disco não ficou montado. Vê em Definições → Discos & Arranque.');
+      if (r.precisaMontar) throw new Error(tx('O disco não ficou montado. Vê em Definições → Discos & Arranque.'));
     }
-    toast(r.via === 'vlc' ? 'A abrir no ' + (r.programa || 'VLC') + '…' : 'A abrir no programa do sistema…', 4000);
+    toast(r.via === 'vlc' ? tx('A abrir no {}…', (r.programa || 'VLC')) : tx('A abrir no programa do sistema…'), 4000);
     return true;
   } catch (e) {
     toast('⚠️ ' + (e.message || e), 8000);
@@ -330,13 +323,11 @@ async function videoCompatPerguntar(d, start, autoplay, audioIndex) {
   if (escolha === 'perguntar') {
     if (videoCompatPerguntar._aberta) return;
     videoCompatPerguntar._aberta = true;
-    mostrarAvisoVideo('Este vídeo não toca no painel…');
+    mostrarAvisoVideo(tx('Este vídeo não toca no painel…'));
     const r = await janelaEscolha({
-      titulo: 'Este vídeo não toca no painel',
-      texto: 'O navegador não lê ' + (cod ? 'o codec <b>' + esc(cod) + '</b>' : 'este vídeo') + ', nem diretamente nem adaptado sem conversão.<br><br>'
-        + '<b>Abrir no programa do sistema</b> (recomendado): abre no VLC, se estiver instalado, ou pelo disco montado, com o programa do sistema.<br>'
-        + '<b>Converter vídeo</b>: o Teldra converte-o em direto. É pesado: num PC fraco o vídeo pode engasgar (se não acompanhar, o Teldra avisa e para).',
-      botoes: [{ id: null, texto: 'Cancelar' }, { id: 'converter', texto: 'Converter vídeo (pesado)' }, { id: 'sistema', texto: 'Abrir no programa do sistema', principal: true }],
+      titulo: tx('Este vídeo não toca no painel'),
+      texto: `${txH('O navegador não lê {}, nem diretamente nem adaptado sem conversão.', (cod ? `${txH('o codec')} <b>${esc(cod)}</b>` : tx('este vídeo')))}<br><br><b>${txH('Abrir no programa do sistema')}</b> ${txH('(recomendado): abre no VLC, se estiver instalado, ou pelo disco montado, com o programa do sistema.')}<br><b>${txH('Converter vídeo')}</b>${txH(': o Teldra converte-o em direto. É pesado: num PC fraco o vídeo pode engasgar (se não acompanhar, o Teldra avisa e para).')}`,
+      botoes: [{ id: null, texto: tx('Cancelar') }, { id: 'converter', texto: tx('Converter vídeo (pesado)') }, { id: 'sistema', texto: tx('Abrir no programa do sistema'), principal: true }],
       lembrar: true,
     });
     videoCompatPerguntar._aberta = false;
@@ -347,9 +338,7 @@ async function videoCompatPerguntar(d, start, autoplay, audioIndex) {
   if (escolha === 'converter') return videoCompatAplicar({ ...d, confirmado: true }, start, autoplay, audioIndex);
   if (escolha === 'sistema' && prefVideoNaoLido() === 'sistema') return videoAbrirNoSistemaEFechar(it); // escolha guardada: sem avisos
   if (escolha === 'sistema') abrirNoSistema(it.path, { media: true });
-  mostrarAvisoVideo('Este vídeo não toca no painel' + (cod ? ' (codec ' + esc(cod) + ')' : '') + '.<br><br>'
-    + '<button class="btn sm primary" onclick="abrirAtualNoSistema()">↗ Abrir no programa do sistema</button> '
-    + '<button class="btn sm" onclick="videoCompatConverterAgora()">⚙ Converter vídeo (pesado)</button>');
+  mostrarAvisoVideo(`${txH('Este vídeo não toca no painel{}.', (cod ? ' (codec ' + esc(cod) + ')' : ''))}<br><br><button class="btn sm primary" onclick="abrirAtualNoSistema()">${txH('↗ Abrir no programa do sistema')}</button> <button class="btn sm" onclick="videoCompatConverterAgora()">${txH('⚙ Converter vídeo (pesado)')}</button>`);
 }
 
 function videoCompatConverterAgora() {

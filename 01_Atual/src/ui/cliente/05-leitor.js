@@ -64,85 +64,16 @@ function renderPlayerModal() {
   const dl = document.getElementById('pvDownload');
   dl.href = url + '?download=1'; dl.setAttribute('download', it.name);
 
-  const sizePresets = [[2,'Pequeno'],[2.75,'Médio'],[3.5,'Grande'],[4.5,'Extra']];
+  const sizePresets = [[2,tx('Pequeno')],[2.75,tx('Médio')],[3.5,tx('Grande')],[4.5,'Extra']];
   const ccPopHtml = player.kind === 'video'
-    ? '<div class="cc-pop" id="ccPopover" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" oncontextmenu="event.stopPropagation()">'
-      + '<div class="cc-row"><span class="cc-lbl">Legenda:</span>'
-      + '<select class="vid-ov-sel" id="subSelect" style="flex:1;max-width:none" onchange="rememberSubChoice(this.value);selectSubtitle(this.value)"><option value="">Desligadas</option></select>'
-      + '<button class="vid-ov-btn" onclick="document.getElementById(\'localSubPick\').click()" title="Carregar ficheiro de legendas do PC">📂 PC</button>'
-      + '<input id="localSubPick" type="file" accept=".srt,.vtt,.ass,.ssa,.sub,.sbv" hidden onchange="loadLocalSubtitle(this.files[0])"></div>'
-      + '<div class="cc-row"><span class="cc-lbl">Tamanho:</span>'
-      + sizePresets.map(([rem, nm]) => '<button class="vid-ov-btn ' + (Math.abs(player.subSizeRem - rem) < 0.05 ? 'on' : '') + '" data-ss="' + rem + '" onclick="setSubSizePreset(' + rem + ')">' + nm + '</button>').join('')
-      + '</div>'
-      + '<div class="cc-row"><span class="cc-lbl"></span>'
-      + '<button class="vid-ov-btn" onclick="stepSubSize(-0.25)" title="Diminuir">A-</button>'
-      + '<span class="cc-val" id="subSizeLbl">' + player.subSizeRem + 'rem</span>'
-      + '<button class="vid-ov-btn" onclick="stepSubSize(0.25)" title="Aumentar">A+</button></div>'
-      + '<div class="cc-row"><span class="cc-lbl">Posição:</span>'
-      + '<button class="vid-ov-btn" onclick="stepSubLine(-5)" title="Subir legenda">↑</button>'
-      + '<input class="cc-num" id="subLineInp" type="number" min="12" max="94" step="1" value="' + player.subLine + '" title="Altura da legenda em % a partir do topo (12 a 94)" onchange="setSubLine(this.value)" onkeydown="event.stopPropagation();if(event.key===\'Enter\')this.blur()"><span class="cc-unit">%</span>'
-      + '<button class="vid-ov-btn" onclick="stepSubLine(5)" title="Descer legenda">↓</button>'
-      + '<span class="cc-hint">12 = topo, 94 = fundo</span></div>'
-      + '<div class="cc-row"><span class="cc-lbl">Atraso:</span>'
-      + '<button class="vid-ov-btn" onclick="shiftSubOffset(-0.5)" title="Legenda mais cedo">-0.5s</button>'
-      + '<input class="cc-num" id="subOffInp" type="number" step="0.1" value="' + player.subOffset.toFixed(1) + '" title="Atraso da legenda em segundos (negativo = mais cedo)" onchange="setSubOffset(this.value)" onkeydown="event.stopPropagation();if(event.key===\'Enter\')this.blur()"><span class="cc-unit">s</span>'
-      + '<button class="vid-ov-btn" onclick="shiftSubOffset(0.5)" title="Legenda mais tarde">+0.5s</button>'
-      + '<button class="vid-ov-btn" onclick="resetSubOffset()" title="Repor atraso a 0.0s">↺</button></div>'
-      + '<div class="cc-row"><span class="cc-lbl">Cor:</span>'
-      + [['#ffffff','Branco'],['#facc15','Amarelo'],['#38bdf8','Ciano'],['#4ade80','Verde']].map(([c,t]) => '<button class="cc-sw ' + (player.subColor === c ? 'active' : '') + '" data-sc="' + c + '" style="background:' + c + '" title="Cor: ' + t + '" onclick="setSubColor(\'' + c + '\')"></button>').join('')
-      + '</div><div class="cc-row"><span class="cc-lbl">Fundo:</span>'
-      + [['rgba(0,0,0,.78)','Escuro','rgba(0,0,0,.85)','E'],['#000000','Preto','#000','P'],['rgba(0,0,0,.4)','Suave','rgba(15,23,42,.55)','S'],['transparent','Sem fundo','repeating-linear-gradient(45deg,#334155,#334155 4px,#1e293b 4px,#1e293b 8px)','∅']].map(([bg,t,vis,ch]) => '<button class="cc-sw ' + (player.subBg === bg ? 'active' : '') + '" data-sb="' + bg + '" style="background:' + vis + ';color:#fff" title="Fundo: ' + t + '" onclick="setSubBg(\'' + bg + '\')">' + ch + '</button>').join('')
-      + '</div>'
-      + '<div class="cc-row cc-foot"><span class="cc-hint">As escolhas ficam guardadas para a próxima vez.</span><button class="vid-ov-btn" onclick="resetSubPrefs()" title="Repor tamanho, posição, atraso, cor e fundo">Repor tudo</button></div>'
-      + '</div>'
+    ? `<div class="cc-pop" id="ccPopover" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" oncontextmenu="event.stopPropagation()"><div class="cc-row"><span class="cc-lbl">${txH('Legenda:')}</span><select class="vid-ov-sel" id="subSelect" style="flex:1;max-width:none" onchange="rememberSubChoice(this.value);selectSubtitle(this.value)"><option value="">${txH('Desligadas')}</option></select><button class="vid-ov-btn" onclick="document.getElementById('localSubPick').click()" title="${txH('Carregar ficheiro de legendas do PC')}">📂 PC</button><input id="localSubPick" type="file" accept=".srt,.vtt,.ass,.ssa,.sub,.sbv" hidden onchange="loadLocalSubtitle(this.files[0])"></div><div class="cc-row"><span class="cc-lbl">${txH('Tamanho:')}</span>${sizePresets.map(([rem, nm]) => '<button class="vid-ov-btn ' + (Math.abs(player.subSizeRem - rem) < 0.05 ? 'on' : '') + '" data-ss="' + rem + '" onclick="setSubSizePreset(' + rem + ')">' + nm + '</button>').join('')}</div><div class="cc-row"><span class="cc-lbl"></span><button class="vid-ov-btn" onclick="stepSubSize(-0.25)" title="${txH('Diminuir')}">A-</button><span class="cc-val" id="subSizeLbl">${player.subSizeRem}rem</span><button class="vid-ov-btn" onclick="stepSubSize(0.25)" title="${txH('Aumentar')}">A+</button></div><div class="cc-row"><span class="cc-lbl">${txH('Posição:')}</span><button class="vid-ov-btn" onclick="stepSubLine(-5)" title="${txH('Subir legenda')}">↑</button><input class="cc-num" id="subLineInp" type="number" min="12" max="94" step="1" value="${player.subLine}" title="${txH('Altura da legenda em % a partir do topo (12 a 94)')}" onchange="setSubLine(this.value)" onkeydown="event.stopPropagation();if(event.key==='Enter')this.blur()"><span class="cc-unit">%</span><button class="vid-ov-btn" onclick="stepSubLine(5)" title="${txH('Descer legenda')}">↓</button><span class="cc-hint">12 = topo, 94 = fundo</span></div><div class="cc-row"><span class="cc-lbl">${txH('Atraso:')}</span><button class="vid-ov-btn" onclick="shiftSubOffset(-0.5)" title="${txH('Legenda mais cedo')}">-0.5s</button><input class="cc-num" id="subOffInp" type="number" step="0.1" value="${player.subOffset.toFixed(1)}" title="Atraso da legenda em segundos (negativo = mais cedo)" onchange="setSubOffset(this.value)" onkeydown="event.stopPropagation();if(event.key==='Enter')this.blur()"><span class="cc-unit">s</span><button class="vid-ov-btn" onclick="shiftSubOffset(0.5)" title="${txH('Legenda mais tarde')}">+0.5s</button><button class="vid-ov-btn" onclick="resetSubOffset()" title="${txH('Repor atraso a 0.0s')}">↺</button></div><div class="cc-row"><span class="cc-lbl">${txH('Cor:')}</span>${[['#ffffff',tx('Branco')],['#facc15',tx('Amarelo')],['#38bdf8',tx('Ciano')],['#4ade80',tx('Verde')]].map(([c,t]) => `<button class="cc-sw ${(player.subColor === c ? 'active' : '')}" data-sc="${c}" style="background:${c}" title="${txH('Cor: {}', t)}" onclick="setSubColor('${c}')"></button>`).join('')}</div><div class="cc-row"><span class="cc-lbl">${txH('Fundo:')}</span>${[['rgba(0,0,0,.78)',tx('Escuro'),'rgba(0,0,0,.85)','E'],['#000000',tx('Preto'),'#000','P'],['rgba(0,0,0,.4)',tx('Suave'),'rgba(15,23,42,.55)','S'],['transparent',tx('Sem fundo'),'repeating-linear-gradient(45deg,#334155,#334155 4px,#1e293b 4px,#1e293b 8px)','∅']].map(([bg,t,vis,ch]) => `<button class="cc-sw ${(player.subBg === bg ? 'active' : '')}" data-sb="${bg}" style="background:${vis};color:#fff" title="${txH('Fundo: {}', t)}" onclick="setSubBg('${bg}')">${ch}</button>`).join('')}</div><div class="cc-row cc-foot"><span class="cc-hint">${txH('As escolhas ficam guardadas para a próxima vez.')}</span><button class="vid-ov-btn" onclick="resetSubPrefs()" title="${txH('Repor tamanho, posição, atraso, cor e fundo')}">${txH('Repor tudo')}</button></div></div>`
     : '';
 
   const stageHtml = player.kind === 'video'
-    ? '<div class="player-stage show-ov" id="videoStage" onmousemove="pingVideoOverlay()" onpointermove="pingVideoOverlay()" oncontextmenu="openVideoCtx(event)">'
-      + '<video id="vidEl" playsinline crossorigin="anonymous" controlsList="nodownload"></video>'
-      + '<div class="vid-hit" onclick="onVideoClick()" ondblclick="onVideoDblClick()" oncontextmenu="openVideoCtx(event)"></div>'
-      + '<button class="vid-win-pp" id="winPlayBtn" onclick="event.stopPropagation();playerTogglePlay()" onmousemove="pingVideoOverlay()" title="Play/Pause (Espaço)">▶</button>'
-      + '<div class="vid-ov-hud" id="vidHud"></div>'
-      + ccPopHtml
-      + '<div class="vid-ctx" id="vidCtxMenu" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" oncontextmenu="event.preventDefault();event.stopPropagation()"></div>'
-      + '<div class="vid-overlay" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" onmousemove="pingVideoOverlay()">'
-      + '<div class="p-seek"><span id="ovCur">0:00</span><input type="range" id="ovSeek" min="0" max="1000" value="0" oninput="playerSeekInput(this.value)"><span id="ovDur">0:00</span></div>'
-      + '<div class="vid-ov-row"><div class="p-btns">'
-      + '<button class="vid-ov-btn" onpointerdown="segurarSalto(event,-1)" onclick="playerPrev()" title="Anterior (P) · premido: recuar">⏮ Anterior</button>'
-      + '<button class="vid-ov-btn" id="ovPlayBtn" onclick="playerTogglePlay()" title="Play/Pause (Espaço)">▶ Play</button>'
-      + '<button class="vid-ov-btn stop-red" onclick="playerStopVideo()" title="Parar e fechar o leitor">⏹ Stop</button>'
-      + '<button class="vid-ov-btn" onpointerdown="segurarSalto(event,1)" onclick="playerNext()" title="Seguinte (N) · premido: avançar">Seguinte ⏭</button>'
-      + '</div><div class="p-btns">'
-      + '<button class="vid-ov-btn" id="ovMuteBtn" onclick="playerToggleMute()" title="Silenciar (M)">🔊</button>'
-      + '<input type="range" id="ovVol" min="0" max="1" step="0.05" value="1" style="width:76px;accent-color:var(--accent)" oninput="playerSetVol(this.value)">'
-      + '<select class="vid-ov-sel" id="ovSpeed" onchange="playerSetSpeed(this.value)" title="Velocidade"><option value="0.75">0.75x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select>'
-      + '<button class="vid-ov-btn" id="btnCcOvToggle" onclick="toggleCcMenu(event)" title="Legendas (CC)">💬 CC</button>'
-      + '<button class="vid-ov-btn" onclick="playerPiP()" title="Picture-in-Picture (liberta o painel)">⧉ PiP</button>'
-      + '<button class="vid-ov-btn cast-ico-btn" data-cast-btn onclick="abrirTransmitir(event)" title="Transmitir para a TV (Chromecast ou DLNA)">' + ICONE_CAST + '</button>'
-      + '<button class="vid-ov-btn" onclick="playerFullscreen()" title="Ecrã inteiro (F / duplo clique)">⛶</button>'
-      + '</div></div></div></div>'
-    : '<div class="player-stage"><div class="audio-art"><div class="audio-cover" id="audCover"><div class="audio-disc">🎵</div></div><div style="font-size:17px;font-weight:600" id="audName" translate="no">' + esc(it.name) + '</div><div class="aud-artist" id="audArtist" translate="no"></div><div style="font-size:12px;color:var(--muted)" id="audMeta">' + fmtBytes(it.size) + ' · Faixa ' + (player.index + 1) + ' de ' + player.playlist.length + '</div></div></div>';
+    ? `<div class="player-stage show-ov" id="videoStage" onmousemove="pingVideoOverlay()" onpointermove="pingVideoOverlay()" oncontextmenu="openVideoCtx(event)"><video id="vidEl" playsinline crossorigin="anonymous" controlsList="nodownload"></video><div class="vid-hit" onclick="onVideoClick()" ondblclick="onVideoDblClick()" oncontextmenu="openVideoCtx(event)"></div><button class="vid-win-pp" id="winPlayBtn" onclick="event.stopPropagation();playerTogglePlay()" onmousemove="pingVideoOverlay()" title="${txH('Play/Pause (Espaço)')}">▶</button><div class="vid-ov-hud" id="vidHud"></div>${ccPopHtml}<div class="vid-ctx" id="vidCtxMenu" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" oncontextmenu="event.preventDefault();event.stopPropagation()"></div><div class="vid-overlay" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" onmousemove="pingVideoOverlay()"><div class="p-seek"><span id="ovCur">0:00</span><input type="range" id="ovSeek" min="0" max="1000" value="0" oninput="playerSeekInput(this.value)"><span id="ovDur">0:00</span></div><div class="vid-ov-row"><div class="p-btns"><button class="vid-ov-btn" onpointerdown="segurarSalto(event,-1)" onclick="playerPrev()" title="${txH('Anterior (P) · premido: recuar')}">${txH('⏮ Anterior')}</button><button class="vid-ov-btn" id="ovPlayBtn" onclick="playerTogglePlay()" title="${txH('Play/Pause (Espaço)')}">▶ Play</button><button class="vid-ov-btn stop-red" onclick="playerStopVideo()" title="${txH('Parar e fechar o leitor')}">⏹ Stop</button><button class="vid-ov-btn" onpointerdown="segurarSalto(event,1)" onclick="playerNext()" title="${txH('Seguinte (N) · premido: avançar')}">${txH('Seguinte ⏭')}</button></div><div class="p-btns"><button class="vid-ov-btn" id="ovMuteBtn" onclick="playerToggleMute()" title="${txH('Silenciar (M)')}">🔊</button><input type="range" id="ovVol" min="0" max="1" step="0.05" value="1" style="width:76px;accent-color:var(--accent)" oninput="playerSetVol(this.value)"><select class="vid-ov-sel" id="ovSpeed" onchange="playerSetSpeed(this.value)" title="${txH('Velocidade')}"><option value="0.75">0.75x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select><button class="vid-ov-btn" id="btnCcOvToggle" onclick="toggleCcMenu(event)" title="${txH('Legendas (CC)')}">💬 CC</button><button class="vid-ov-btn" onclick="playerPiP()" title="${txH('Picture-in-Picture (liberta o painel)')}">⧉ PiP</button><button class="vid-ov-btn cast-ico-btn" data-cast-btn onclick="abrirTransmitir(event)" title="${txH('Transmitir para a TV (Chromecast ou DLNA)')}">${ICONE_CAST}</button><button class="vid-ov-btn" onclick="playerFullscreen()" title="${txH('Ecrã inteiro (F / duplo clique)')}">⛶</button></div></div></div></div>`
+    : `<div class="player-stage"><div class="audio-art"><div class="audio-cover" id="audCover"><div class="audio-disc">🎵</div></div><div style="font-size:17px;font-weight:600" id="audName" translate="no">${esc(it.name)}</div><div class="aud-artist" id="audArtist" translate="no"></div><div style="font-size:12px;color:var(--muted)" id="audMeta">${txH('{} · Faixa {} de {}', fmtBytes(it.size), (player.index + 1), player.playlist.length)}</div></div></div>`;
 
-  const controlsHtml = '<div class="p-controls">'
-    + '<div class="p-seek"><span id="pCur">0:00</span><input type="range" id="pSeek" min="0" max="1000" value="0" oninput="playerSeekInput(this.value)"><span id="pDur">0:00</span></div>'
-    + '<div class="p-row"><div class="p-btns">'
-    + '<button class="p-btn" onpointerdown="segurarSalto(event,-1)" onclick="playerPrev()" title="Anterior (P) · premido: recuar">⏮ Anterior</button>'
-    + '<button class="p-btn play" id="pPlayBtn" onclick="playerTogglePlay()" title="Play/Pause (Espaço)">▶ Play</button>'
-    + '<button class="p-btn stop-red" onclick="playerStopVideo()" title="Parar e fechar o leitor">⏹ Stop</button>'
-    + '<button class="p-btn" onpointerdown="segurarSalto(event,1)" onclick="playerNext()" title="Seguinte (N) · premido: avançar">Seguinte ⏭</button>'
-    + '<button class="p-btn ' + (player.repeat !== 'off' ? 'on' : '') + '" id="pRepeatBtn" onclick="playerCycleRepeat()" title="Repetir"></button>'
-    + '<button class="p-btn ' + (player.shuffle ? 'on' : '') + '" id="pShuffleBtn" onclick="playerToggleShuffle()" title="Aleatório">🔀</button>'
-    + '</div><div class="p-btns">'
-    + '<button class="p-btn" id="pMuteBtn" onclick="playerToggleMute()" title="Silenciar (M)">🔊</button>'
-    + '<input type="range" id="pVol" min="0" max="1" step="0.05" value="1" style="width:76px;accent-color:var(--accent)" oninput="playerSetVol(this.value)">'
-    + '<select class="sel" id="pSpeed" onchange="playerSetSpeed(this.value)"><option value="0.75">0.75x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select>'
-    + (player.playlist.length > 1 ? '<button class="p-btn" onclick="togglePlaylist()">📃 Lista (' + player.playlist.length + ')</button>' : '')
-    + (player.kind === 'video' ? '<button class="p-btn" id="btnCcToggle" onclick="toggleCcMenu(event)" title="Legendas (CC)">💬 CC</button>' : '')
-    + (player.kind === 'video' ? '<button class="p-btn" onclick="playerPiP()" title="Picture-in-Picture (liberta o painel)">⧉ PiP</button>' : '')
-    // Ordem: … Cast e, sempre o último à direita, o ecrã inteiro (como nos controlos por cima do vídeo)
-    + '<button class="p-btn cast-ico-btn" data-cast-btn onclick="abrirTransmitir(event)" title="Transmitir para a TV (Chromecast ou DLNA)">' + ICONE_CAST + '</button>'
-    + (player.kind === 'video' ? '<button class="p-btn" onclick="playerFullscreen()" title="Ecrã inteiro (F)">⛶</button>' : '')
-    + '</div></div></div>';
+  const controlsHtml = `<div class="p-controls"><div class="p-seek"><span id="pCur">0:00</span><input type="range" id="pSeek" min="0" max="1000" value="0" oninput="playerSeekInput(this.value)"><span id="pDur">0:00</span></div><div class="p-row"><div class="p-btns"><button class="p-btn" onpointerdown="segurarSalto(event,-1)" onclick="playerPrev()" title="${txH('Anterior (P) · premido: recuar')}">${txH('⏮ Anterior')}</button><button class="p-btn play" id="pPlayBtn" onclick="playerTogglePlay()" title="${txH('Play/Pause (Espaço)')}">▶ Play</button><button class="p-btn stop-red" onclick="playerStopVideo()" title="${txH('Parar e fechar o leitor')}">⏹ Stop</button><button class="p-btn" onpointerdown="segurarSalto(event,1)" onclick="playerNext()" title="${txH('Seguinte (N) · premido: avançar')}">${txH('Seguinte ⏭')}</button><button class="p-btn ${(player.repeat !== 'off' ? 'on' : '')}" id="pRepeatBtn" onclick="playerCycleRepeat()" title="${txH('Repetir')}"></button><button class="p-btn ${(player.shuffle ? 'on' : '')}" id="pShuffleBtn" onclick="playerToggleShuffle()" title="${txH('Aleatório')}">🔀</button></div><div class="p-btns"><button class="p-btn" id="pMuteBtn" onclick="playerToggleMute()" title="${txH('Silenciar (M)')}">🔊</button><input type="range" id="pVol" min="0" max="1" step="0.05" value="1" style="width:76px;accent-color:var(--accent)" oninput="playerSetVol(this.value)"><select class="sel" id="pSpeed" onchange="playerSetSpeed(this.value)"><option value="0.75">0.75x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select>${(player.playlist.length > 1 ? '<button class="p-btn" onclick="togglePlaylist()">' + tx('📃 Lista ({})', player.playlist.length) + '</button>' : '')}${(player.kind === 'video' ? `<button class="p-btn" id="btnCcToggle" onclick="toggleCcMenu(event)" title="${txH('Legendas (CC)')}">💬 CC</button>` : '')}${(player.kind === 'video' ? `<button class="p-btn" onclick="playerPiP()" title="${txH('Picture-in-Picture (liberta o painel)')}">⧉ PiP</button>` : '')}<button class="p-btn cast-ico-btn" data-cast-btn onclick="abrirTransmitir(event)" title="${txH('Transmitir para a TV (Chromecast ou DLNA)')}">${ICONE_CAST}</button>${(player.kind === 'video' ? `<button class="p-btn" onclick="playerFullscreen()" title="${txH('Ecrã inteiro (F)')}">⛶</button>` : '')}</div></div></div>`;
 
   const plHtml = '<div class="playlist-box" id="plBox">'
     + player.playlist.map((x, i) => '<div class="pl-item ' + (i === player.index ? 'now' : '') + '" onclick="playerJump(' + i + ')"><span translate="no">' + (i + 1) + '. ' + esc(x.name) + '</span><span style="color:var(--muted)">' + fmtBytes(x.size) + '</span></div>').join('')
@@ -177,7 +108,7 @@ function urlCapaAudio(it, info) {
 }
 function htmlCapaAudio(url) {
   // Sem capa (ou se a imagem falhar): o disco genérico
-  return url ? '<img src="' + esc(url) + '" alt="Capa do álbum" onerror="this.outerHTML=\'<div class=&quot;audio-disc&quot;>🎵</div>\'">' : '<div class="audio-disc">🎵</div>';
+  return url ? `<img src="${esc(url)}" alt="${txH('Capa do álbum')}" onerror="this.outerHTML='<div class=&quot;audio-disc&quot;>🎵</div>'">` : '<div class="audio-disc">🎵</div>';
 }
 function pintarCapaAudio(it, info) {
   const url = urlCapaAudio(it, info);
@@ -206,7 +137,7 @@ async function loadCurrentMedia() {
   player.el = el;
   if (document.getElementById('pvTitle')) document.getElementById('pvTitle').textContent = it.name + ' (' + (player.index + 1) + '/' + player.playlist.length + ')';
   if (document.getElementById('audName')) document.getElementById('audName').textContent = it.name;
-  if (document.getElementById('audMeta')) document.getElementById('audMeta').textContent = fmtBytes(it.size) + ' · Faixa ' + (player.index + 1) + ' de ' + player.playlist.length;
+  if (document.getElementById('audMeta')) document.getElementById('audMeta').textContent = tx('{} · Faixa {} de {}', fmtBytes(it.size), (player.index + 1), player.playlist.length);
   if (document.getElementById('mpTitle')) document.getElementById('mpTitle').textContent = (player.kind === 'video' ? '🎬 ' : '🎵 ') + it.name;
   const dl = document.getElementById('pvDownload');
   if (dl) { dl.href = url + '?download=1'; dl.setAttribute('download', it.name); }
@@ -355,24 +286,24 @@ function openVideoCtx(ev) {
   const m = document.getElementById('vidCtxMenu');
   if (!st || !m) return;
   const tracks = player.audioTracks || [];
-  let html = '<div class="vid-ctx-hd">🔊 Faixa de Áudio</div>';
-  html += '<button class="dd-item" onclick="closeVideoCtx();selectAudioTrack(\'\')"><span>' + (player.activeAudio === '' ? '✓' : '&nbsp;') + '</span><span>Original (direto)</span></button>';
+  let html = `<div class="vid-ctx-hd">${txH('🔊 Faixa de Áudio')}</div>`;
+  html += `<button class="dd-item" onclick="closeVideoCtx();selectAudioTrack('')"><span>${(player.activeAudio === '' ? '✓' : '&nbsp;')}</span><span>${txH('Original (direto)')}</span></button>`;
   for (const a of tracks) {
     const on = String(player.activeAudio) === String(a.audioIndex);
     html += '<button class="dd-item" onclick="closeVideoCtx();selectAudioTrack(\'' + a.audioIndex + '\')"><span>' + (on ? '✓' : '&nbsp;') + '</span><span>' + (a.default ? '★ ' : '') + esc(a.label) + '</span></button>';
   }
   if (!tracks.length) {
-    html += '<div style="padding:4px 8px;font-size:11.5px;color:var(--muted)">Sem faixas alternativas detetadas</div>';
+    html += `<div style="padding:4px 8px;font-size:11.5px;color:var(--muted)">${txH('Sem faixas alternativas detetadas')}</div>`;
   }
   const activeSubLbl = player.activeSubPath
     ? (player.activeSubPath.startsWith('embedded:')
-      ? ((player.embeddedSubs || []).find(e => ('embedded:' + e.subIndex) === player.activeSubPath)?.label || 'Embutida')
+      ? ((player.embeddedSubs || []).find(e => ('embedded:' + e.subIndex) === player.activeSubPath)?.label || tx('Embutida'))
       : player.activeSubPath.split('/').pop())
-    : 'Desligadas';
+    : tx('Desligadas');
   html += '<div class="ctx-sep"></div>';
-  html += '<button class="dd-item" onclick="closeVideoCtx();toggleCcMenu(event,true)"><span>💬</span><span><b>Legendas (CC)</b> · ' + esc(activeSubLbl) + '</span></button>';
+  html += `<button class="dd-item" onclick="closeVideoCtx();toggleCcMenu(event,true)"><span>💬</span><span><b>${txH('Legendas (CC)')}</b> · ${esc(activeSubLbl)}</span></button>`;
   html += '<div class="ctx-sep"></div>';
-  html += '<button class="dd-item" onclick="closeVideoCtx();abrirAtualNoSistema()"><span>↗</span><span>Abrir no programa do sistema</span></button>';
+  html += `<button class="dd-item" onclick="closeVideoCtx();abrirAtualNoSistema()"><span>↗</span><span>${txH('Abrir no programa do sistema')}</span></button>`;
   m.innerHTML = html;
   m.classList.add('show');
   player.vidCtxOpen = true;
@@ -414,7 +345,7 @@ function playerSkip(delta) { if (transmitirAtivo()) { showVideoHud((delta > 0 ? 
 function playerSeekInput(val) { if (transmitirAtivo()) return transmitirSaltarFracao(Number(val) / 1000); if (player.compat && player.el && player.el.id === 'vidEl') { videoCompatSaltar((Number(val) / 1000) * videoCompatDuracao(player.el)); return; } if (player.el && player.el.duration) player.el.currentTime = (Number(val) / 1000) * player.el.duration; }
 function playerSetVol(v) { if (transmitirAtivo()) return transmitirVolume(v); if (player.el) { player.el.volume = Math.max(0, Math.min(1, Number(v))); player.el.muted = false; showVideoHud('🔊 ' + Math.round(player.el.volume * 100) + '%'); } }
 function playerStepVol(delta) { if (transmitirAtivo()) return transmitirVolume((cast.mudo ? 0 : cast.volume) + delta); if (player.el) { const nv = Math.max(0, Math.min(1, (player.el.muted ? 0 : player.el.volume) + delta)); player.el.volume = nv; player.el.muted = nv === 0; showVideoHud((nv === 0 ? '🔇 ' : '🔊 ') + Math.round(nv * 100) + '%'); } }
-function playerToggleMute() { if (transmitirAtivo()) { showVideoHud(cast.mudo ? '🔊' : '🔇 Mudo'); return transmitirComando('mudo', !cast.mudo); } if (player.el) { player.el.muted = !player.el.muted; showVideoHud(player.el.muted ? '🔇 Mudo' : ('🔊 ' + Math.round(player.el.volume * 100) + '%')); } }
+function playerToggleMute() { if (transmitirAtivo()) { showVideoHud(cast.mudo ? '🔊' : tx('🔇 Mudo')); return transmitirComando('mudo', !cast.mudo); } if (player.el) { player.el.muted = !player.el.muted; showVideoHud(player.el.muted ? tx('🔇 Mudo') : ('🔊 ' + Math.round(player.el.volume * 100) + '%')); } }
 function playerSetSpeed(v) {
   if (transmitirAtivo()) return;
   player.speed = Number(v);
@@ -487,16 +418,16 @@ function playerCycleRepeat() {
   player.repeat = player.repeat === 'off' ? 'all' : (player.repeat === 'all' ? 'one' : 'off');
   localStorage.setItem('tdd_repeat', player.repeat);
   updateRepeatShuffleBtns();
-  toast(player.repeat === 'off' ? 'Repetição desligada' : (player.repeat === 'all' ? 'Repetir lista inteira' : 'Repetir faixa atual'));
+  toast(player.repeat === 'off' ? tx('Repetição desligada') : (player.repeat === 'all' ? tx('Repetir lista inteira') : tx('Repetir faixa atual')));
 }
 function playerToggleShuffle() {
   player.shuffle = !player.shuffle;
   localStorage.setItem('tdd_shuffle', player.shuffle ? '1' : '0');
   updateRepeatShuffleBtns();
-  toast(player.shuffle ? 'Modo aleatório ligado' : 'Modo aleatório desligado');
+  toast(player.shuffle ? tx('Modo aleatório ligado') : tx('Modo aleatório desligado'));
 }
 function updateRepeatShuffleBtns() {
-  const lbl = player.repeat === 'one' ? '🔂 1' : (player.repeat === 'all' ? '🔁 Lista' : '🔁');
+  const lbl = player.repeat === 'one' ? '🔂 1' : (player.repeat === 'all' ? tx('🔁 Lista') : '🔁');
   for (const id of ['pRepeatBtn', 'mpRepeatBtn']) { const b = document.getElementById(id); if (b) { b.textContent = lbl; b.classList.toggle('on', player.repeat !== 'off'); } }
   for (const id of ['pShuffleBtn', 'mpShuffleBtn']) { const b = document.getElementById(id); if (b) b.classList.toggle('on', player.shuffle); }
 }
@@ -538,9 +469,9 @@ function encolherVideoCanto() {
   if (!c) {
     c = document.createElement('div');
     c.className = 'canto-ctl';
-    c.innerHTML = '<button class="canto-btn canto-pp" title="' + esc(i18n('Reproduzir/Pausa')) + '"></button>'
-      + '<button class="canto-btn canto-fechar" title="' + esc(i18n('Fechar leitor')) + '">✕</button>'
-      + '<button class="canto-btn canto-abrir" title="' + esc(i18n('Abrir leitor')) + '">⤢</button>';
+    c.innerHTML = '<button class="canto-btn canto-pp" title="' + esc(tx('Reproduzir/Pausa')) + '"></button>'
+      + '<button class="canto-btn canto-fechar" title="' + esc(tx('Fechar leitor')) + '">✕</button>'
+      + '<button class="canto-btn canto-abrir" title="' + esc(tx('Abrir leitor')) + '">⤢</button>';
     c.addEventListener('click', (e) => {
       e.stopPropagation();
       const b = e.target.closest('.canto-btn');
@@ -655,7 +586,7 @@ async function discoverSubtitles(videoPath) {
   player.currentVideoPath = videoPath;
   player.activeAudio = '';
   player.localSubVtt = ''; player.localSubName = ''; // a legenda escolhida do PC só vale para o vídeo em que foi escolhida
-  sel.innerHTML = '<option value="">A detetar faixas...</option>';
+  sel.innerHTML = `<option value="">${txH('A detetar faixas...')}</option>`;
   try {
     const r = await api('/_api/subtitles?video=' + encodeURIComponent(videoPath));
     player.videoSizeBytes = Number(r.size || 0);
@@ -663,7 +594,7 @@ async function discoverSubtitles(videoPath) {
     player.embeddedSubs = r.embedded || [];
     player.audioTracks = r.audioTracks || [];
 
-    let html = '<option value="">Desligadas</option>';
+    let html = `<option value="">${txH('Desligadas')}</option>`;
     if (player.embeddedSubs.length) {
       html += '<optgroup label="🎬 Embutidas no vídeo">'
         + player.embeddedSubs.map(e => '<option value="embedded:' + e.subIndex + '"' + (e.isBitmap ? ' disabled' : '') + '>' + (e.default ? '★ ' : '') + esc(e.label) + '</option>').join('')
@@ -690,10 +621,10 @@ async function discoverSubtitles(videoPath) {
       sel.value = 'embedded:' + prefEmb.subIndex;
       await selectSubtitle(sel.value);
     } else if (player.embeddedSubs.length || player.audioTracks.length) {
-      toast('Detetadas ' + player.embeddedSubs.length + ' legenda(s) e ' + player.audioTracks.length + ' faixa(s) de áudio (botão direito no vídeo para Áudio/CC)', 4200);
+      toast(tx('Detetadas {} legenda(s) e {} faixa(s) de áudio (botão direito no vídeo para Áudio/CC)', player.embeddedSubs.length, player.audioTracks.length), 4200);
     }
   } catch (e) {
-    sel.innerHTML = '<option value="">Desligadas</option>';
+    sel.innerHTML = `<option value="">${txH('Desligadas')}</option>`;
     console.error(e);
   }
   // A transmitir: a capa passa a mostrar as faixas de som e as legendas deste vídeo
@@ -717,13 +648,13 @@ function selectAudioTrack(val) {
       if (cur > 0.5) v.currentTime = cur;
       if (!wasPaused) v.play().catch(() => {});
     }, { once: true });
-    toast('Áudio: Original (direto)');
+    toast(tx('Áudio: Original (direto)'));
   } else {
     const idx = Number(val);
     const meta = (player.audioTracks || []).find(a => a.audioIndex === idx);
     v.src = '/_api/video-stream?path=' + encodeURIComponent(player.currentVideoPath) + '&audio=' + idx + '&start=' + Math.floor(cur);
     if (!wasPaused) v.play().catch(() => {});
-    toast('Áudio trocado: ' + (meta ? meta.label : ('Faixa #' + (idx + 1))) + ' (transcodificado p/ AAC)');
+    toast(tx('Áudio trocado: {} (transcodificado p/ AAC)', (meta ? meta.label : (tx('Faixa #{}', (idx + 1))))));
   }
 }
 
@@ -731,7 +662,7 @@ function playerPiP() {
   const v = document.getElementById('vidEl');
   if (!v) return;
   if (document.pictureInPictureElement) document.exitPictureInPicture?.().catch(() => {});
-  else v.requestPictureInPicture?.().catch((e) => toast('PiP indisponível: ' + e.message));
+  else v.requestPictureInPicture?.().catch((e) => toast(tx('PiP indisponível: {}', tx(e.message))));
 }
 function parseVttTimeSecClient(ts) {
   const parts = String(ts || '').trim().split(':');
@@ -816,8 +747,8 @@ async function fetchEmbeddedWindow(idx, startSec, durSec, signal) {
     + '&track=' + idx + '&offset=0&start=' + startSec + '&dur=' + durSec;
   const resp = await fetch(url, { signal });
   if (!resp.ok) {
-    const err = await resp.json().catch(() => ({ error: 'Erro na legenda' }));
-    throw new Error(err.error || 'Não foi possível carregar esta legenda.');
+    const err = await resp.json().catch(() => ({ error: tx('Erro na legenda') }));
+    throw new Error(err.error || tx('Não foi possível carregar esta legenda.'));
   }
   return await resp.text();
 }
@@ -838,29 +769,29 @@ async function loadEmbeddedProgressive(idx, label, startAt) {
 
   const isSmall = player.videoSizeBytes > 0 && player.videoSizeBytes < 140 * 1024 * 1024;
   if (isSmall) {
-    const aviso = avisoEspera('A carregar legenda embutida "' + label + '"…');
+    const aviso = avisoEspera(tx('A carregar legenda embutida "{}"…', label));
     let vtt;
     try { vtt = await fetchEmbeddedWindow(idx, 0, 0, ctrl.signal); }
-    catch (e) { aviso.fim(); if (!ctrl.signal.aborted) toast('Erro ao carregar a legenda: ' + (e.message || e), 6000); return; }
+    catch (e) { aviso.fim(); if (!ctrl.signal.aborted) toast(tx('Erro ao carregar a legenda: {}', (e.message || e)), 6000); return; }
     aviso.fim();
     if (ctrl.signal.aborted) return;
     player.subWindows.push({ start: 0, end: Infinity });
     addEmbeddedCuesToTrack(trackObj, parseVttCuesClient(vtt), player.subOffset);
-    toast('Legenda ativada: ' + label);
+    toast(tx('Legenda ativada: {}', label));
     return;
   }
 
   let curStart = Math.max(0, Math.floor((startAt || 0) - 2));
   let firstDur = 75;
-  const avisoEx = avisoEspera('A extrair legenda "' + label + '" (janela inicial ' + fmtTime(curStart) + ')…');
+  const avisoEx = avisoEspera(tx('A extrair legenda "{}" (janela inicial {})…', label, fmtTime(curStart)));
   let firstVtt;
   try { firstVtt = await fetchEmbeddedWindow(idx, curStart, firstDur, ctrl.signal); }
-  catch (e) { avisoEx.fim(); if (!ctrl.signal.aborted) toast('Erro ao carregar a legenda: ' + (e.message || e), 6000); return; }
+  catch (e) { avisoEx.fim(); if (!ctrl.signal.aborted) toast(tx('Erro ao carregar a legenda: {}', (e.message || e)), 6000); return; }
   avisoEx.fim();
   if (ctrl.signal.aborted) return;
   player.subWindows.push({ start: curStart, end: curStart + firstDur });
   addEmbeddedCuesToTrack(trackObj, parseVttCuesClient(firstVtt), player.subOffset);
-  toast('Legenda ativada: ' + label + ' (a pré-carregar resto em segundo plano)');
+  toast(tx('Legenda ativada: {} (a pré-carregar resto em segundo plano)', label));
 
   // Pré-carrega blocos seguintes sequencialmente sem saturar o canal
   let nextStart = curStart + firstDur;
@@ -891,14 +822,14 @@ async function ensureEmbeddedSubForTime(sec) {
   if (player.subAbort) { try { player.subAbort.abort(); } catch {} }
   const ctrl = new AbortController();
   player.subAbort = ctrl;
-  const aviso = avisoEspera('A sincronizar legenda para ' + fmtTime(startSec) + '…');
+  const aviso = avisoEspera(tx('A sincronizar legenda para {}…', fmtTime(startSec)));
   try {
     const vtt = await fetchEmbeddedWindow(idx, startSec, durSec, ctrl.signal);
     aviso.fim();
     if (ctrl.signal.aborted) return;
     player.subWindows.push({ start: startSec, end: startSec + durSec });
     addEmbeddedCuesToTrack(player.subTrackObj, parseVttCuesClient(vtt), player.subOffset);
-    toast('Legenda sincronizada em ' + fmtTime(startSec));
+    toast(tx('Legenda sincronizada em {}', fmtTime(startSec)));
   } catch { aviso.fim(); }
 }
 
@@ -928,7 +859,7 @@ function sincronizarMenuLegendas(val) {
   if (!sel) return;
   if (val && val.startsWith('local:') && player.localSubName) {
     let grupo = sel.querySelector('optgroup[data-local]');
-    if (!grupo) { grupo = document.createElement('optgroup'); grupo.label = '💻 Do PC'; grupo.dataset.local = '1'; sel.appendChild(grupo); }
+    if (!grupo) { grupo = document.createElement('optgroup'); grupo.label = tx('💻 Do PC'); grupo.dataset.local = '1'; sel.appendChild(grupo); }
     grupo.innerHTML = '<option translate="no" value="' + esc('local:' + player.localSubName) + '">' + esc(player.localSubName) + '</option>';
   }
   if ([...sel.options].some(o => o.value === (val || ''))) sel.value = val || '';
@@ -944,7 +875,7 @@ async function selectSubtitle(subVal) {
     if (subVal.startsWith('embedded:')) {
       const idx = Number(subVal.slice('embedded:'.length));
       const meta = (player.embeddedSubs || []).find(e => e.subIndex === idx);
-      const label = meta ? meta.label : ('Faixa embutida #' + (idx + 1));
+      const label = meta ? meta.label : (tx('Faixa embutida #{}', (idx + 1)));
       await loadEmbeddedProgressive(idx, label, v.currentTime || 0);
       return;
     }
@@ -956,14 +887,14 @@ async function selectSubtitle(subVal) {
     const url = '/_api/subtitle?path=' + encodeURIComponent(subVal) + '&offset=0&fps=' + player.subFps;
     const resp = await fetch(url);
     if (!resp.ok) {
-      const err = await resp.json().catch(() => ({ error: 'Erro na legenda' }));
-      toast(err.error || 'Não foi possível carregar esta legenda.', 6000);
+      const err = await resp.json().catch(() => ({ error: tx('Erro na legenda') }));
+      toast(err.error || tx('Não foi possível carregar esta legenda.'), 6000);
       return;
     }
     loadStaticVttIntoTrack(v, await resp.text(), label);
-    toast('Legenda ativada: ' + label);
+    toast(tx('Legenda ativada: {}', label));
   } catch (e) {
-    if (e.name !== 'AbortError') toast('Erro ao carregar legenda: ' + e.message, 5000);
+    if (e.name !== 'AbortError') toast(tx('Erro ao carregar legenda: {}', tx(e.message)), 5000);
   }
 }
 function setSubOffset(val) {
@@ -1075,7 +1006,7 @@ async function loadLocalSubtitle(file) {
   sincronizarMenuLegendas(player.activeSubPath);
   if (transmitirAtivo()) { transmitirRecarregar(); return; } // vai também para a TV
   loadStaticVttIntoTrack(v, vtt, file.name);
-  toast('Legenda local carregada: ' + file.name);
+  toast(tx('Legenda local carregada: {}', file.name));
 }
 
 function closePreview() {

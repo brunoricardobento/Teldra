@@ -1291,7 +1291,7 @@ class PonteTeleDrive {
       let mudou = false, feitas = 0;
       const antes = this.estado.pastaEstado.f.length;
       for (const c of caminhosDrive) {
-        if (!this.ehCaminhoTeleDrive(c)) throw Object.assign(new Error('Só é permitido criar pastas dentro de ' + this.subRaiz), { code: 'EPERM' });
+        if (!this.ehCaminhoTeleDrive(c)) throw Object.assign(new Error(`Só é permitido criar pastas dentro de ${this.subRaiz}`), { code: 'EPERM' });
         const interno = this.caminhoInterno(c);
         if (interno !== '/') await this._garantirPastaSemLock(interno, false);
         feitas++;
@@ -1309,7 +1309,7 @@ class PonteTeleDrive {
   async criarPasta(caminhoDrive, index) {
     return this._comLock(async () => {
       if (!this.ehCaminhoTeleDrive(caminhoDrive)) {
-        throw Object.assign(new Error('Só é permitido criar pastas dentro de ' + this.subRaiz), { code: 'EPERM' });
+        throw Object.assign(new Error(`Só é permitido criar pastas dentro de ${this.subRaiz}`), { code: 'EPERM' });
       }
       const interno = this.caminhoInterno(caminhoDrive);
       if (interno === '/') throw Object.assign(new Error('Pasta raiz já existe'), { code: 'EEXIST' });
@@ -1585,7 +1585,7 @@ class PonteTeleDrive {
       // Uploads to the same disk wait in line; one whose client already hung up is not started.
       if (desistir && desistir()) throw Object.assign(new Error('Upload dropped: the client gave up before its turn.'), { code: 'ECANCELED' });
       if (!this.ehCaminhoTeleDrive(caminhoDrive)) {
-        throw Object.assign(new Error('Escrita permitida apenas dentro de ' + this.subRaiz), { code: 'EPERM' });
+        throw Object.assign(new Error(`Escrita permitida apenas dentro de ${this.subRaiz}`), { code: 'EPERM' });
       }
       const interno = this.caminhoInterno(caminhoDrive);
       const nome = sanitizarNome(baseOf(interno));
@@ -1693,7 +1693,7 @@ class PonteTeleDrive {
             const remoto = Buffer.concat(bufs).subarray(0, n);
             const local = Buffer.alloc(n);
             fs.readSync(fd, local, 0, n, pt.offset);
-            if (!remoto.equals(local)) throw new Error('conteúdo diferente na parte ' + (pi + 1));
+            if (!remoto.equals(local)) throw new Error(`conteúdo diferente na parte ${pi + 1}`);
           }
         } finally { fs.closeSync(fd); }
         return f;
@@ -1776,7 +1776,7 @@ class PonteTeleDrive {
   async apagar(caminhoDrive, { lixo = false, index = null } = {}) {
     return this._comLock(async () => {
       if (!this.ehCaminhoTeleDrive(caminhoDrive)) {
-        throw Object.assign(new Error('Apagamento permitido apenas dentro de ' + this.subRaiz), { code: 'EPERM' });
+        throw Object.assign(new Error(`Apagamento permitido apenas dentro de ${this.subRaiz}`), { code: 'EPERM' });
       }
       const interno = this.caminhoInterno(caminhoDrive);
       if (interno === '/') {
@@ -1854,7 +1854,7 @@ class PonteTeleDrive {
   async mover(deDrive, paraDrive, { index = null } = {}) {
     return this._comLock(async () => {
       if (!this.ehCaminhoTeleDrive(deDrive) || !this.ehCaminhoTeleDrive(paraDrive)) {
-        throw Object.assign(new Error('Mover/renomear permitido apenas dentro de ' + this.subRaiz), { code: 'EPERM' });
+        throw Object.assign(new Error(`Mover/renomear permitido apenas dentro de ${this.subRaiz}`), { code: 'EPERM' });
       }
       const deInt = this.caminhoInterno(deDrive);
       const paraInt = this.caminhoInterno(paraDrive);

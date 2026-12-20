@@ -6,6 +6,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { TX_PT } = require('./textos-visiveis.test.js');
 const { TelegramStorage } = require('../src/telegram');
 
 const RAIZ = path.join(__dirname, '..');
@@ -129,6 +130,7 @@ caso('/_api/transferencias leva o resumo do FloodWait', () => {
 caso('caixa de transferências: linha discreta, detalhe no title e na caixa aberta, traduzida', () => {
   const ctx = { console, Date, String, Math, localStorage: { getItem: () => null } };
   vm.createContext(ctx);
+  vm.runInContext(TX_PT, ctx);
   vm.runInContext(fs.readFileSync(path.join(RAIZ, 'src', 'ui', 'cliente', '01-base.js'), 'utf8').match(/const esc = [^\n]+/)[0].replace('const esc', 'var esc'), ctx);
   const t = fs.readFileSync(path.join(RAIZ, 'src', 'ui', 'cliente', '13-transferencias.js'), 'utf8');
   const pedaco = t.slice(t.indexOf('function tempoLegivel'), t.indexOf('function dataLegivel'))
@@ -247,6 +249,7 @@ caso('limite Premium (FLOOD_PREMIUM_WAIT): só espera, sem abrandar, linha calma
 caso('caixa: linha do limite Premium com detalhe e tradução', () => {
   const ctx = { console, Date, String, Math };
   vm.createContext(ctx);
+  vm.runInContext(TX_PT, ctx);
   vm.runInContext("var esc = (s) => String(s ?? '');", ctx);
   const t = fs.readFileSync(path.join(RAIZ, 'src', 'ui', 'cliente', '13-transferencias.js'), 'utf8');
   vm.runInContext(t.slice(t.indexOf('function tempoLegivel'), t.indexOf('function dataLegivel')) + t.slice(t.indexOf('function horaCurta'), t.indexOf('function renderTray')), ctx);

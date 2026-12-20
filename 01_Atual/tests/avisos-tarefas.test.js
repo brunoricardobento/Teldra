@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const vm = require('vm');
+const { TX_PT } = require('./textos-visiveis.test.js');
 
 const RAIZ = path.join(__dirname, '..');
 const CLIENTE = path.join(RAIZ, 'src', 'ui', 'cliente');
@@ -27,6 +28,7 @@ function base() {
   } });
   const ctx = { document: { getElementById: (id) => { const e = el(id); e.classList._o = e; return e; } }, setTimeout, clearTimeout, console };
   vm.createContext(ctx);
+  vm.runInContext(TX_PT, ctx);
   const src = fs.readFileSync(path.join(CLIENTE, '01-base.js'), 'utf8');
   const ini = src.indexOf('const esc = ');
   const fim = src.indexOf('function rotaDisco');

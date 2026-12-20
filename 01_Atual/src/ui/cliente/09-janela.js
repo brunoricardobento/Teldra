@@ -20,7 +20,7 @@ function ligarJanelaViva() {
       if (!_aReiniciar) { _aReiniciar = true; esperarServidorEVoltar(); }
     });
     _ligacaoJanela.addEventListener('sair', function () {
-      mostrarAvisoServidor('⏻', 'O Teldra foi desligado', 'Os discos virtuais foram desmontados. Pode fechar esta janela.');
+      mostrarAvisoServidor('⏻', tx('O Teldra foi desligado'), tx('Os discos virtuais foram desmontados. Pode fechar esta janela.'));
       try { _ligacaoJanela.close(); } catch {}
       // O servidor fecha a janela pelo perfil do navegador. Se o painel abriu noutro navegador (ex.: o
       // padrão do sistema, no Linux sem Chromium), tenta fechar-se ele próprio; se o navegador recusar, fica o aviso.
@@ -31,7 +31,7 @@ function ligarJanelaViva() {
 
 // Depois de reiniciar: espera que o servidor responda outra vez e recarrega a página.
 async function esperarServidorEVoltar() {
-  mostrarAvisoServidor('⟳', 'A reiniciar o servidor…', 'A desmontar e voltar a montar os discos. O painel volta sozinho dentro de segundos.');
+  mostrarAvisoServidor('⟳', tx('A reiniciar o servidor…'), tx('A desmontar e voltar a montar os discos. O painel volta sozinho dentro de segundos.'));
   try { if (_ligacaoJanela) _ligacaoJanela.close(); } catch {}
   // O servidor antigo continua a responder enquanto desmonta os discos (num PC ocupado, vários segundos).
   // Recarregar nessa altura dava «127.0.0.1 recusou-se a ligar» quando ele fechava: só se recarrega
@@ -50,22 +50,22 @@ async function esperarServidorEVoltar() {
     } catch { caiu = true; }
     await new Promise(function (r) { setTimeout(r, 1000); });
   }
-  mostrarAvisoServidor('⚠️', 'O servidor não voltou', 'Abra o Teldra pelo atalho Iniciar-Teldra. Os detalhes ficam em dados/servidor-err.log.');
+  mostrarAvisoServidor('⚠️', tx('O servidor não voltou'), tx('Abra o Teldra pelo atalho Iniciar-Teldra. Os detalhes ficam em dados/servidor-err.log.'));
 }
 
 async function reiniciarTeldra() {
-  if (!confirm('Reiniciar o servidor Teldra?\n\nOs discos virtuais são desmontados e voltam a montar. Transferências a decorrer são interrompidas.')) return;
+  if (!confirm(tx('Reiniciar o servidor Teldra?\n\nOs discos virtuais são desmontados e voltam a montar. Transferências a decorrer são interrompidas.'))) return;
   _aReiniciar = true;
   try { await api('/_api/servidor/reiniciar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); }
-  catch (e) { _aReiniciar = false; toast('Erro: ' + e.message, 6000); return; }
+  catch (e) { _aReiniciar = false; toast(tx('Erro: {}', tx(e.message)), 6000); return; }
   esperarServidorEVoltar();
 }
 
 async function sairDaTeldra() {
-  if (!confirm('Sair do Teldra?\n\nOs discos virtuais são desmontados, o painel fecha e o servidor desliga-se. Para voltar, use o atalho Iniciar-Teldra.')) return;
-  mostrarAvisoServidor('⏻', 'A sair do Teldra…', 'A desmontar os discos virtuais e a desligar o servidor.');
-  try { await api('/_api/servidor/sair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ origem: 'botão ⏻ do painel' }) }); }
-  catch (e) { toast('Erro: ' + e.message, 6000); }
+  if (!confirm(tx('Sair do Teldra?\n\nOs discos virtuais são desmontados, o painel fecha e o servidor desliga-se. Para voltar, use o atalho Iniciar-Teldra.'))) return;
+  mostrarAvisoServidor('⏻', tx('A sair do Teldra…'), tx('A desmontar os discos virtuais e a desligar o servidor.'));
+  try { await api('/_api/servidor/sair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ origem: tx('botão ⏻ do painel') }) }); }
+  catch (e) { toast(tx('Erro: {}', tx(e.message)), 6000); }
 }
 
 // Esc sem nada aberto: fecha o painel. Numa janela solta (editor/visualizador) fecha só essa.

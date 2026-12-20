@@ -481,20 +481,20 @@
           <details id="passosGdOAuth">
             <summary style="cursor:pointer;font-size:12.5px"><b>Como criar a tua credencial Google (passo a passo)</b></summary>
             <ol id="gdTutorialLista" style="font-size:12.5px;line-height:1.55;margin:8px 0 0 18px;padding:0">
-              <li>Entra na Google Cloud com a tua conta Google e <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">cria um projeto</a>. Nome: <b>Teldra</b>. Carrega em <b>Criar</b> e espera uns segundos.</li>
-              <li>Com o projeto escolhido no topo da página, <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">ativa a Google Drive API</a> (botão <b>Ativar</b>).</li>
-              <li>Abre a <a href="https://console.cloud.google.com/auth/branding" target="_blank" rel="noopener">Google Auth Platform</a> e carrega em <b>Começar</b>. Nome da app: <b>Teldra</b>. Email de apoio: o teu. Público: <b>Externo</b>. Contacto: o teu email. Aceita a política e carrega em <b>Criar</b>.</li>
-              <li>Em <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Público-alvo</a> (Audience), em <b>Utilizadores de teste</b>, carrega em <b>Adicionar utilizadores</b> e escreve o email da conta Google onde está o teu Drive. Guarda.</li>
-              <li>Em <a href="https://console.cloud.google.com/auth/clients/create" target="_blank" rel="noopener">Clientes → Criar cliente</a>, escolhe o tipo <b>App para computador</b> (Desktop app), dá-lhe um nome qualquer e carrega em <b>Criar</b>. Não precisas de URI de redirecionamento.</li>
-              <li>Na janela que aparece, carrega em <b>Transferir JSON</b> (Download JSON). Se a fechaste, abre o cliente na lista e transfere o JSON de lá.</li>
-              <li>Aqui no Teldra, carrega em <b>📂 Importar ficheiro JSON da Google Cloud</b> e depois em <b>🟢 Entrar com Google</b>. Se a Google avisar que a app não foi validada, carrega em <b>Avançadas</b> e depois em <b>Aceder a Teldra</b>: a app é tua e só tu a usas.</li>
-              <li style="color:var(--muted)">Opcional, mas recomendado: com a app em modo de teste, a Google obriga a voltar a entrar ao fim de 7 dias. Para evitar isso, em <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Público-alvo</a> carrega em <b>Publicar app</b> e confirma. Não precisas de pedir validação à Google para uso pessoal. Se o botão estiver cinzento, a Google pede uma página inicial e uma política de privacidade em <b>Marca</b> (Branding); nesse caso podes continuar em modo de teste e entrar de novo quando pedir.</li>
+              <li data-tx>Entra na Google Cloud com a tua conta Google e <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">cria um projeto</a>. Nome: <b>Teldra</b>. Carrega em <b>Criar</b> e espera uns segundos.</li>
+              <li data-tx>Com o projeto escolhido no topo da página, <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">ativa a Google Drive API</a> (botão <b>Ativar</b>).</li>
+              <li data-tx>Abre a <a href="https://console.cloud.google.com/auth/branding" target="_blank" rel="noopener">Google Auth Platform</a> e carrega em <b>Começar</b>. Nome da app: <b>Teldra</b>. Email de apoio: o teu. Público: <b>Externo</b>. Contacto: o teu email. Aceita a política e carrega em <b>Criar</b>.</li>
+              <li data-tx>Em <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Público-alvo</a> (Audience), em <b>Utilizadores de teste</b>, carrega em <b>Adicionar utilizadores</b> e escreve o email da conta Google onde está o teu Drive. Guarda.</li>
+              <li data-tx>Em <a href="https://console.cloud.google.com/auth/clients/create" target="_blank" rel="noopener">Clientes → Criar cliente</a>, escolhe o tipo <b>App para computador</b> (Desktop app), dá-lhe um nome qualquer e carrega em <b>Criar</b>. Não precisas de URI de redirecionamento.</li>
+              <li data-tx>Na janela que aparece, carrega em <b>Transferir JSON</b> (Download JSON). Se a fechaste, abre o cliente na lista e transfere o JSON de lá.</li>
+              <li data-tx>Aqui no Teldra, carrega em <b>📂 Importar ficheiro JSON da Google Cloud</b> e depois em <b>🟢 Entrar com Google</b>. Se a Google avisar que a app não foi validada, carrega em <b>Avançadas</b> e depois em <b>Aceder a Teldra</b>: a app é tua e só tu a usas.</li>
+              <li data-tx style="color:var(--muted)">Opcional, mas recomendado: com a app em modo de teste, a Google obriga a voltar a entrar ao fim de 7 dias. Para evitar isso, em <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Público-alvo</a> carrega em <b>Publicar app</b> e confirma. Não precisas de pedir validação à Google para uso pessoal. Se o botão estiver cinzento, a Google pede uma página inicial e uma política de privacidade em <b>Marca</b> (Branding); nesse caso podes continuar em modo de teste e entrar de novo quando pedir.</li>
             </ol>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px">
               <button class="btn sm" type="button" onclick="copiarTutorialGd()">📋 Copiar passos</button>
               <span style="font-size:11.5px;color:var(--muted)">Copia o texto com os links, para colar noutro lado.</span>
             </div>
-            <div style="font-size:11.5px;color:var(--muted);margin-top:8px">Só se escolheres o tipo <b>App Web</b> em vez de App para computador: junta este URI em <b>URIs de redirecionamento autorizados</b>.</div>
+            <div data-tx style="font-size:11.5px;color:var(--muted);margin-top:8px">Só se escolheres o tipo <b>App Web</b> em vez de App para computador: junta este URI em <b>URIs de redirecionamento autorizados</b>.</div>
             <div style="display:flex;gap:6px;align-items:center;margin-top:4px">
               <input id="gdRedirectUri" readonly style="flex:1;background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:6px 8px;font-size:12px;user-select:text">
               <button class="btn sm" onclick="copyText(document.getElementById('gdRedirectUri').value)">📋 Copiar</button>
@@ -523,8 +523,8 @@
         </div>
         <div class="set-card">
           <b>⚡ Ligação rápida via rclone (cliente público partilhado)</b>
-          <div style="font-size:12px;color:#fde68a;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.35);border-radius:8px;padding:7px 9px">
-            ⚠️ Este acesso do <b>rclone</b> (<code>202264815644</code>) é partilhado por todos os utilizadores do rclone, por isso os erros <i>Quota exceeded (HTTP 403)</i> já são frequentes. A Google anunciou limites de pedidos mais apertados para este tipo de acesso a partir de 1 de abril de 2027. Para um funcionamento estável, usa as credenciais OAuth próprias acima.
+          <div data-tx style="font-size:12px;color:#fde68a;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.35);border-radius:8px;padding:7px 9px">
+            ⚠️ Este acesso do <b>rclone</b> (<code>202264815644</code>) é partilhado por todos os utilizadores do rclone, por isso os erros <i translate="no">Quota exceeded (HTTP 403)</i> já são frequentes. A Google anunciou limites de pedidos mais apertados para este tipo de acesso a partir de 1 de abril de 2027. Para um funcionamento estável, usa as credenciais OAuth próprias acima.
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <button class="btn sm" id="btnGdQuick" onclick="startGdriveQuick()">Entrar via cliente partilhado rclone</button>
@@ -581,12 +581,12 @@
           <details id="passosChaveApi">
             <summary style="cursor:pointer;font-size:12.5px"><b>Como obter a tua chave (5 minutos, só uma vez)</b></summary>
             <ol style="font-size:12.5px;line-height:1.55;margin:8px 0 0 18px;padding:0">
-              <li>Abre <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a> e entra com o teu número de telefone, com o indicativo (ex.: +351…). O código chega à app do Telegram, não por SMS.</li>
-              <li>Escolhe <b>API development tools</b>.</li>
-              <li>Preenche <b>App title</b> (ex.: Teldra) e <b>Short name</b> (ex.: teldra, só letras e números). Em <b>Platform</b> escolhe Desktop. O resto pode ficar vazio.</li>
-              <li style="color:var(--muted)">O <b>App title</b> é o nome que o Telegram mostra em <i>Definições → Dispositivos</i> («API Teldra 3.7.0»). Cada número de telefone só tem uma app: se já lá tens uma (ex.: TeleDrive), basta mudar-lhe o título e carregar em <b>Save changes</b>; o api_id fica igual e não precisas de voltar a entrar.</li>
-              <li>Carrega em <b>Create application</b>.</li>
-              <li>Copia o <b>App api_id</b> (um número) e o <b>App api_hash</b> (32 letras e números) para as caixas abaixo e carrega em <b>Guardar chave</b>.</li>
+              <li data-tx>Abre <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a> e entra com o teu número de telefone, com o indicativo (ex.: +351…). O código chega à app do Telegram, não por SMS.</li>
+              <li data-tx>Escolhe <b>API development tools</b>.</li>
+              <li data-tx>Preenche <b translate="no">App title</b> (ex.: Teldra) e <b translate="no">Short name</b> (ex.: teldra, só letras e números). Em <b>Platform</b> escolhe Desktop. O resto pode ficar vazio.</li>
+              <li data-tx style="color:var(--muted)">O <b translate="no">App title</b> é o nome que o Telegram mostra em <i>Definições → Dispositivos</i> («API Teldra 3.7.0»). Cada número de telefone só tem uma app: se já lá tens uma (ex.: TeleDrive), basta mudar-lhe o título e carregar em <b translate="no">Save changes</b>; o api_id fica igual e não precisas de voltar a entrar.</li>
+              <li data-tx>Carrega em <b translate="no">Create application</b>.</li>
+              <li data-tx>Copia o <b translate="no">App api_id</b> (um número) e o <b translate="no">App api_hash</b> (32 letras e números) para as caixas abaixo e carrega em <b>Guardar chave</b>.</li>
             </ol>
             <div style="font-size:11.5px;color:var(--muted);margin-top:6px">A chave é tua e não se partilha. Fica só neste PC, na pasta de dados do Teldra, e mantém-se quando reinstalas ou atualizas.</div>
           </details>
@@ -605,7 +605,7 @@
             <button class="btn primary sm" onclick="saveApiCreds(false)">Guardar chave</button>
             <button class="btn sm" id="btnRemoverChave" onclick="saveApiCreds(true)">Remover chave deste PC</button>
           </div>
-          <div style="font-size:11.5px;color:var(--muted)">Guardada em <code id="lblPastaChave">config.json</code>. Ao trocar de chave é preciso iniciar sessão outra vez abaixo.</div>
+          <div data-tx style="font-size:11.5px;color:var(--muted)">Guardada em <code id="lblPastaChave">config.json</code>. Ao trocar de chave é preciso iniciar sessão outra vez abaixo.</div>
         </div>
 
         <div class="set-card">
@@ -700,7 +700,7 @@
             </div>
             <div class="qr-box" id="qrDisplay" style="display:none">
               <img id="qrImg" alt="QR Code Telegram">
-              <div style="font-size:12px;color:var(--muted)">No telemóvel: <b>Telegram → Definições → Dispositivos → Ligar dispositivo de secretária</b></div>
+              <div data-tx style="font-size:12px;color:var(--muted)">No telemóvel: <b>Telegram → Definições → Dispositivos → Ligar dispositivo de secretária</b></div>
             </div>
           </div>
 
@@ -753,7 +753,7 @@
         </div>
       </div>
       <div class="field">
-        <label>Nome da pasta (aceita subpastas aninhadas, ex.: <code>Filmes/2026/Acao</code>)</label>
+        <label data-tx>Nome da pasta (aceita subpastas aninhadas, ex.: <code>Filmes/2026/Acao</code>)</label>
         <input id="mkdirName" placeholder="Ex.: Filmes/2026" onkeydown="if(event.key==='Enter')submitMkdir()">
       </div>
       <div style="font-size:12px;color:var(--muted)" id="mkdirHint">Sincronizada automaticamente na nuvem selecionada — visível no Windows, Linux e Android.</div>
@@ -774,7 +774,7 @@
         <label>Novo nome</label>
         <input id="renameInput" onkeydown="if(event.key==='Enter')submitRename()">
       </div>
-      <div style="font-size:12px;color:var(--muted)">Para mudar de pasta, use <b>📦 Mover</b> ou arraste o item para cima da pasta de destino.</div>
+      <div data-tx style="font-size:12px;color:var(--muted)">Para mudar de pasta, use <b>📦 Mover</b> ou arraste o item para cima da pasta de destino.</div>
     </div>
     <div class="modal-ft">
       <button class="btn" onclick="closeModal('renameModal')">Cancelar</button>
@@ -808,12 +808,12 @@
     <div class="modal-bd">
       <div class="field"><label>Nome do disco</label><input id="canalCriarNome" placeholder="Ex.: Fotos" maxlength="93" oninput="atualizarPreviaCanal()"><div style="font-size:11px;color:var(--muted);text-align:right" id="canalCriarConta">0 / 93</div></div>
       <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><input type="checkbox" id="canalCriarCompat" checked onchange="atualizarPreviaCanal()"> <span><b>Compatível com TeleDrive</b><br><span style="color:var(--muted);font-size:12px">O canal chama-se "TeleDrive …" e também funciona nas apps TeleDrive (Windows e Android). Sem isto, o nome fica livre e o disco só funciona no Teldra (podes ligar a compatibilidade mais tarde).</span></span></label>
-      <div style="font-size:12px;color:var(--muted)">Nome do canal no Telegram: <b id="canalCriarPrevia">TeleDrive</b><br>O aviso no fim do nome («não apagar no Telegram», na língua do Teldra) protege o canal contra apagamentos por engano e não aparece no Teldra.</div>
+      <div data-tx style="font-size:12px;color:var(--muted)">Nome do canal no Telegram: <b id="canalCriarPrevia">TeleDrive</b><br>O aviso no fim do nome («não apagar no Telegram», na língua do Teldra) protege o canal contra apagamentos por engano e não aparece no Teldra.</div>
       <fieldset style="border:0;border-top:1px solid var(--line,#1f2937);margin:4px 0 0;padding:10px 0 0;display:flex;flex-direction:column;gap:8px;font-size:13px">
         <legend style="font-weight:600;padding:0 6px 0 0">Encriptação dos envios</legend>
         <label style="display:flex;gap:8px;align-items:flex-start"><input type="radio" name="canalCriarCifra" value="nao" checked> <span>Desligada</span></label>
-        <label style="display:flex;gap:8px;align-items:flex-start"><input type="radio" name="canalCriarCifra" value="teledrive"> <span><b>Chave TeleDrive</b> (partilhada)<br><span style="color:var(--muted);font-size:12px">A mesma chave dos outros discos. Abre também na app TeleDrive original.</span></span></label>
-        <label style="display:flex;gap:8px;align-items:flex-start"><input type="radio" name="canalCriarCifra" value="teldra"> <span><b>Chave Teldra</b> (só este disco)<br><span style="color:var(--muted);font-size:12px">Uma chave própria, com outra frase. Não abre na app TeleDrive original (Mahmud0808).</span></span></label>
+        <label style="display:flex;gap:8px;align-items:flex-start"><input type="radio" name="canalCriarCifra" value="teledrive"> <span data-tx><b>Chave TeleDrive</b> (partilhada)<br><span style="color:var(--muted);font-size:12px">A mesma chave dos outros discos. Abre também na app TeleDrive original.</span></span></label>
+        <label style="display:flex;gap:8px;align-items:flex-start"><input type="radio" name="canalCriarCifra" value="teldra"> <span data-tx><b>Chave Teldra</b> (só este disco)<br><span style="color:var(--muted);font-size:12px">Uma chave própria, com outra frase. Não abre na app TeleDrive original (Mahmud0808).</span></span></label>
         <div style="font-size:12px;color:var(--muted)">Depois de criar, o Teldra abre a Encriptação para escreveres a frase.</div>
       </fieldset>
     </div>
@@ -829,7 +829,7 @@
     <div class="modal-hd"><h3>Renomear disco</h3><button class="btn sm" onclick="closeModal('canalRenomearModal')">✕</button></div>
     <div class="modal-bd">
       <div class="field"><label>Novo nome do disco</label><input id="canalRenomearNome" maxlength="93" oninput="atualizarPreviaRenomear()"><div style="font-size:11px;color:var(--muted);text-align:right" id="canalRenomearConta">0 / 93</div></div>
-      <div style="font-size:12px;color:var(--muted)">Nome do canal no Telegram: <b id="canalRenomearPrevia"></b></div>
+      <div data-tx style="font-size:12px;color:var(--muted)">Nome do canal no Telegram: <b id="canalRenomearPrevia"></b></div>
     </div>
     <div class="modal-ft">
       <button class="btn" onclick="closeModal('canalRenomearModal')">Cancelar</button>
@@ -856,7 +856,7 @@
   <div class="modal">
     <div class="modal-hd"><h3>Usar canal como disco</h3><button class="btn sm" onclick="closeModal('canalAdotarModal')">✕</button></div>
     <div class="modal-bd">
-      <p style="margin:0;line-height:1.55">Vais usar o canal <b id="canalAdotarTitulo"></b> como disco.</p>
+      <p data-tx style="margin:0;line-height:1.55">Vais usar o canal <b id="canalAdotarTitulo"></b> como disco.</p>
       <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><input type="checkbox" id="canalAdotarCompat" checked onchange="atualizarAvisoAdotar()"> <span><b>Compatível com TeleDrive</b></span></label>
       <div id="canalAdotarAviso" style="font-size:12px;background:var(--bg3);padding:10px;border-radius:8px;border:1px solid var(--border);line-height:1.5"></div>
     </div>
@@ -871,11 +871,11 @@
   <div class="modal" style="border:2px solid #ef4444">
     <div class="modal-hd" style="background:rgba(239,68,68,.18)"><h3 style="color:#fca5a5">⚠️ Apagar definitivamente o disco</h3><button class="btn sm" onclick="closeModal('canalApagarModal')">✕</button></div>
     <div class="modal-bd">
-      <div style="background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.5);color:#fecaca;padding:12px;border-radius:8px;line-height:1.55">
+      <div data-tx style="background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.5);color:#fecaca;padding:12px;border-radius:8px;line-height:1.55">
         Vais apagar o canal <b id="canalApagarTitulo"></b> no Telegram. É nesse canal que este disco está guardado.<br><br>
         <b>Isto purga e descarta o disco para sempre</b>: todos os ficheiros e pastas desaparecem, em todos os dispositivos (Teldra, TeleDrive Windows e Android). Não há reciclagem nem forma de recuperar.
       </div>
-      <div class="field"><label>Para confirmar, escreve <b>APAGAR</b></label><input id="canalApagarConfirm" autocomplete="off" oninput="document.getElementById('btnCanalApagar').disabled = this.value.trim() !== 'APAGAR'"></div>
+      <div class="field"><label data-tx>Para confirmar, escreve <b>APAGAR</b></label><input id="canalApagarConfirm" autocomplete="off" oninput="document.getElementById('btnCanalApagar').disabled = this.value.trim() !== 'APAGAR'"></div>
     </div>
     <div class="modal-ft">
       <button class="btn" onclick="closeModal('canalApagarModal')">Cancelar</button>
@@ -888,13 +888,13 @@
   <div class="modal" style="border:2px solid #ef4444;max-width:540px">
     <div class="modal-hd" style="background:rgba(239,68,68,.18)"><h3 style="color:#fca5a5">⚠️ Formatar o disco</h3><button class="btn sm" onclick="closeModal('canalFormatarModal')">✕</button></div>
     <div class="modal-bd">
-      <div style="background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.5);color:#fecaca;padding:12px;border-radius:8px;line-height:1.55">
+      <div data-tx style="background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.5);color:#fecaca;padding:12px;border-radius:8px;line-height:1.55">
         Vais apagar <b id="canalFormatarQuanto"></b> do disco <b id="canalFormatarTitulo"></b>, em todos os dispositivos (Teldra, TeleDrive Windows e Android).<br><br>
         <b>É definitivo</b>: os ficheiros não passam pela Reciclagem e a Reciclagem deste disco também fica vazia. Não há forma de os recuperar.<br><br>
         Ficam o canal, o nome, a letra, as definições e a marca TeleDrive, por isso o telemóvel continua a reconhecer o disco, agora vazio.
       </div>
-      <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><input type="checkbox" id="canalFormatarChave"> <span>Apagar também a cópia da chave de encriptação (<code>teledrive.keybackup</code>). Por omissão fica, para continuares a poder restaurar a chave noutro aparelho.</span></label>
-      <div class="field"><label>Para confirmar, escreve o nome do disco: <b id="canalFormatarNome"></b></label><input id="canalFormatarConfirm" autocomplete="off" oninput="atualizarFormatar()"></div>
+      <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><input type="checkbox" id="canalFormatarChave"> <span data-tx>Apagar também a cópia da chave de encriptação (<code>teledrive.keybackup</code>). Por omissão fica, para continuares a poder restaurar a chave noutro aparelho.</span></label>
+      <div class="field"><label data-tx>Para confirmar, escreve o nome do disco: <b id="canalFormatarNome"></b></label><input id="canalFormatarConfirm" autocomplete="off" oninput="atualizarFormatar()"></div>
     </div>
     <div class="modal-ft">
       <button class="btn" onclick="closeModal('canalFormatarModal')">Cancelar</button>
@@ -908,7 +908,7 @@
     <div class="modal-hd"><h3>Confirmar eliminação</h3><button class="btn sm" onclick="closeModal('deleteModal')">✕</button></div>
     <div class="modal-bd">
       <p id="delText" style="margin:0;line-height:1.55"></p>
-      <div style="font-size:12px;color:var(--muted);background:var(--bg3);padding:10px;border-radius:8px;border:1px solid var(--border)">
+      <div data-tx style="font-size:12px;color:var(--muted);background:var(--bg3);padding:10px;border-radius:8px;border:1px solid var(--border)">
         Os ficheiros internos de estrutura (<code>teledrive.folders.json</code>, índices) estão protegidos e nunca são afetados.
       </div>
     </div>
@@ -1043,7 +1043,7 @@
     <div class="modal-hd"><h3>Ficheiros que já existem</h3><button class="btn sm" onclick="cancelarConflitos()">✕</button></div>
     <div class="modal-bd">
       <p style="margin:0;font-size:13px" id="conflitoResumo"></p>
-      <label id="conflitoIguaisBox" style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><input type="checkbox" id="conflitoIguais" checked onchange="mostrarConflitoAtual()"> <span>Saltar logo os iguais (<span id="conflitoIguaisN"></span>): mesmo tamanho e a cópia no disco não é mais antiga</span></label>
+      <label id="conflitoIguaisBox" style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><input type="checkbox" id="conflitoIguais" checked onchange="mostrarConflitoAtual()"> <span data-tx>Saltar logo os iguais (<span id="conflitoIguaisN"></span>): mesmo tamanho e a cópia no disco não é mais antiga</span></label>
       <div class="conflito-caixa">
         <div style="font-weight:600;word-break:break-all" id="conflitoNome"></div>
         <div class="conflito-lado"><span>No disco</span><b id="conflitoExistente"></b></div>
@@ -1051,7 +1051,7 @@
         <div id="conflitoIgualAviso" style="display:none;font-size:12px;color:#86efac">Parece o mesmo ficheiro.</div>
         <div id="conflitoIncompletoAviso" style="display:none;font-size:12px;color:#fcd34d"></div>
       </div>
-      <label id="conflitoTodosBox" style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="conflitoTodos"> <span>Fazer o mesmo para todos os restantes <span id="conflitoTodosN"></span></span></label>
+      <label id="conflitoTodosBox" style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="conflitoTodos"> <span data-tx>Fazer o mesmo para todos os restantes <span id="conflitoTodosN"></span></span></label>
     </div>
     <div class="modal-ft" style="flex-wrap:wrap">
       <button class="btn" onclick="cancelarConflitos()">Cancelar</button>
@@ -1091,10 +1091,10 @@
         <div class="conflito-lado"><span>Formato da imagem</span><b id="conversaoMotivo" translate="no"></b></div>
         <div class="conflito-lado"><span>Tamanho</span><b id="conversaoTamanho"></b></div>
       </div>
-      <p style="margin:0;font-size:13px"><b>Converter para MP4 (recomendado)</b>: o Teldra converte o vídeo neste PC para H.264 e envia só o MP4. A TV, o Chromecast e os telemóveis passam a mostrar a imagem. Demora (minutos, conforme o PC) e usa muito o processador; a qualidade fica praticamente igual e o tamanho parecido. O ficheiro original no teu PC não é tocado.</p>
-      <p style="margin:0;font-size:13px"><b>Enviar assim</b>: envia já, sem esperar. No Chromecast só se ouve o som e se veem as legendas (no telemóvel abre pelo VLC do Teldra, que converte na hora e aquece o telemóvel). Podes converter mais tarde com «Converter para MP4», mas aí o vídeo tem de ser baixado e enviado outra vez.</p>
-      <label id="conversaoTodosBox" style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="conversaoTodos"> <span>Fazer o mesmo para os outros vídeos à espera <span id="conversaoTodosN"></span></span></label>
-      <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><input type="checkbox" id="conversaoGuardar"> <span>Guardar também uma cópia do MP4 neste PC, em <b id="conversaoPasta" translate="no" style="word-break:break-all"></b></span></label>
+      <p data-tx style="margin:0;font-size:13px"><b>Converter para MP4 (recomendado)</b>: o Teldra converte o vídeo neste PC para H.264 e envia só o MP4. A TV, o Chromecast e os telemóveis passam a mostrar a imagem. Demora (minutos, conforme o PC) e usa muito o processador; a qualidade fica praticamente igual e o tamanho parecido. O ficheiro original no teu PC não é tocado.</p>
+      <p data-tx style="margin:0;font-size:13px"><b>Enviar assim</b>: envia já, sem esperar. No Chromecast só se ouve o som e se veem as legendas (no telemóvel abre pelo VLC do Teldra, que converte na hora e aquece o telemóvel). Podes converter mais tarde com «Converter para MP4», mas aí o vídeo tem de ser baixado e enviado outra vez.</p>
+      <label id="conversaoTodosBox" style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="conversaoTodos"> <span data-tx>Fazer o mesmo para os outros vídeos à espera <span id="conversaoTodosN"></span></span></label>
+      <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><input type="checkbox" id="conversaoGuardar"> <span data-tx>Guardar também uma cópia do MP4 neste PC, em <b id="conversaoPasta" translate="no" style="word-break:break-all"></b></span></label>
       <label style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="conversaoLembrar"> <span>Não voltar a perguntar (muda-se nas Definições)</span></label>
       <p style="margin:0;font-size:12px;color:var(--muted,#8b9bb4)">Sem resposta em 3 minutos, o vídeo é enviado assim.</p>
     </div>

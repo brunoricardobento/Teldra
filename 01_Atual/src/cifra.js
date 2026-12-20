@@ -403,6 +403,54 @@ function decifrarLegendaComChaves(chaves, legenda) {
   return null;
 }
 
+
+// ---------- Recovery code and device-to-device transfer (20/12, asked by Bruno) ----------
+// Both are extra copies of a key in the disk's channel, as TEXT messages (the original TeleDrive app
+// only lists documents, so it never sees nor deletes them, and never mistakes them for its own copy).
+// First line: marker + scope ("teledrive" = the shared key, "teldra" = the disk's own key) [+ expiry ms].
+// Next lines: Base64 of the same TDKB blob, protected by the code instead of the passphrase.
+const MARCA_RECUPERACAO = '#teldra-recovery';
+const MARCA_TRANSFERENCIA = '#teldra-keytransfer';
+// Crockford Base32 (no I, L, O, U): easy to read aloud and to type on a phone.
+const ALFABETO_CODIGO = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const TAM_CODIGO_RECUPERACAO = 24; // 120 bits, shown as 6 groups of 4
+const TAM_CODIGO_TRANSFERENCIA = 8; // 40 bits, lives 10 minutes in the user's own channel
+const VALIDADE_TRANSFERENCIA = 10 * 60 * 1000;
+
+function gerarCodigo(n) {
+  const b = crypto.randomBytes(n);
+  let s = '';
+  for (let i = 0; i < n; i++) s += ALFABETO_CODIGO[b[i] & 31];
+  return s;
+}
+/** Code as typed (spaces, dashes, lower case, O for 0, I/L for 1) -> canonical form used as the KDF input. */
+function normalizarCodigo(x) {
+  return String(x || '').toUpperCase().replace(/[O]/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-Z]/g, '');
+}
+function mostrarCodigo(c) { return String(c).match(/.{1,4}/g).join('-'); }
+/** Which kind of code this is, by length: 'recuperacao', 'transferencia' or null. */
+function tipoDeCodigo(x) {
+  const n = normalizarCodigo(x).length;
+  if (n === TAM_CODIGO_RECUPERACAO) return 'recuperacao';
+  if (n === TAM_CODIGO_TRANSFERENCIA) return 'transferencia';
+  return null;
+}
+/** Text of the message: "<marker> <scope>[ <expiry ms>]\n<Base64>". */
+function textoCopiaEspecial(marca, ambito, blob, expira = null) {
+  return `${marca} ${ambito === 'teldra' ? 'teldra' : 'teledrive'}${expira ? ` ${Math.floor(expira)}` : ''}\n${Buffer.from(blob).toString('base64')}`;
+}
+/** Reads a recovery or transfer message: { marca, ambito, expira, blob } or null. */
+function lerCopiaEspecial(texto) {
+  const linhas = String(texto || '').split(/\r?\n/);
+  const cab = linhas[0].trim().split(/\s+/);
+  if (cab[0] !== MARCA_RECUPERACAO && cab[0] !== MARCA_TRANSFERENCIA) return null;
+  const ambito = cab[1] === 'teldra' ? 'teldra' : 'teledrive';
+  const expira = cab[2] && /^\d+$/.test(cab[2]) ? Number(cab[2]) : null;
+  const blob = Buffer.from(linhas.slice(1).join('').replace(/\s+/g, ''), 'base64');
+  if (!blob.length) return null;
+  return { marca: cab[0], ambito, expira, blob };
+}
+
 // ---------- Chaveiro local (dados/cifra.json) ----------
 class Chaveiro {
   constructor(dadosDir) {
@@ -634,4 +682,6 @@ module.exports = {
   tamanhoCifrado, tamanhoClaro, cifrarFicheiro, cifradorSequencial, decifrarTudo, decifrarIntervalo, salDe,
   codificarCopia, decodificarCopia, lerCopia, variantesFrase, abrirCopia,
   Chaveiro, obterChaveiro, idChave, decifrarLegendaComChaves,
+  MARCA_RECUPERACAO, MARCA_TRANSFERENCIA, TAM_CODIGO_RECUPERACAO, TAM_CODIGO_TRANSFERENCIA, VALIDADE_TRANSFERENCIA,
+  gerarCodigo, normalizarCodigo, mostrarCodigo, tipoDeCodigo, textoCopiaEspecial, lerCopiaEspecial,
 };

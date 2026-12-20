@@ -8,6 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const vm = require('vm');
+const { TX_PT } = require('./textos-visiveis.test.js');
 const { PonteTeleDrive } = require('../src/teledrive');
 const { IndexStore } = require('../src/index-store');
 
@@ -235,6 +236,7 @@ function sandbox(ficheiros, extra) {
   };
   ctx.window = Object.assign(ctx.window, ctx);
   vm.createContext(ctx);
+  vm.runInContext(TX_PT, ctx);
   for (const f of ficheiros) vm.runInContext(ler(f), ctx, { filename: f });
   ctx._elementos = elementos;
   return ctx;

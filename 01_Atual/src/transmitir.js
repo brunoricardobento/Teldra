@@ -441,7 +441,7 @@ class SessaoCast {
       if (v) { this.st.volume = Number(v.level); this.st.mudo = !!v.muted; }
       if (this.sessaoId && !(d.status.applications || []).some((a) => a.sessionId === this.sessaoId)) {
         // Outra app (ou outro telemóvel) tomou conta do aparelho
-        this.fechou(new Error('Outro aparelho começou a transmitir para ' + this.aparelho.nome));
+        this.fechou(new Error(`Outro aparelho começou a transmitir para ${this.aparelho.nome}`));
       }
     }
     if (d.type === 'MEDIA_STATUS' && Array.isArray(d.status) && d.status[0]) this.estadoMedia(d.status[0]);
@@ -545,7 +545,7 @@ class SessaoCast {
     try { this.s && this.s.destroy(); } catch {}
     for (const w of this.espera.values()) w.reject(erro || new Error('Ligação ao aparelho perdida'));
     this.espera.clear();
-    if (!this.fechando && this.aoFechar) this.aoFechar(erro || new Error('A ligação a ' + this.aparelho.nome + ' foi perdida.'));
+    if (!this.fechando && this.aoFechar) this.aoFechar(erro || new Error(`A ligação a ${this.aparelho.nome} foi perdida.`));
   }
 }
 function textoErroCast(d) {
@@ -966,7 +966,7 @@ async function decidir(aparelho, { tipo, nome, origem, inicio, faixaAudio }) {
   if (tipo === 'imagem') {
     const ok = cast ? CAST_IMAGEM_OK.has(e) : DLNA_IMAGEM_OK.has(e) || e === 'webp';
     if (ok || !temFfmpeg) {
-      if (!ok && cast) throw new Error('O Chromecast não mostra imagens .' + e + ' e este PC não tem o ffmpeg para as converter.');
+      if (!ok && cast) throw new Error(`O Chromecast não mostra imagens .${e} e este PC não tem o ffmpeg para as converter.`);
       return { bilhete: { modo: 'direto', mime: mimeDe(nome) }, mime: mimeDe(nome) };
     }
     return { bilhete: { modo: 'imagem', mime: 'image/jpeg' }, mime: 'image/jpeg', convertido: 'JPEG' };
@@ -1021,7 +1021,7 @@ async function iniciar({ aparelhoId, tipo, fonte, inicio = 0, faixaAudio = 0, ti
   if (!sessao) {
     const cliente = aparelho.tipo === 'chromecast' ? new SessaoCast(aparelho) : new SessaoDlna(aparelho);
     sessao = { aparelho, cliente, seq: 0 };
-    try { await cliente.ligar(); } catch (e) { sessao = null; throw new Error('Não consegui ligar a ' + aparelho.nome + ': ' + (e.message || e)); }
+    try { await cliente.ligar(); } catch (e) { sessao = null; throw new Error(`Não consegui ligar a ${aparelho.nome}: ${e.message || e}`); }
     const s = sessao;
     cliente.aoFechar = (erro) => { if (sessao === s) { log(`[Transmitir] ${erro.message}`); s.erro = erro.message; s.fechadoEm = Date.now(); s.cliente.st.estado = 'desligado'; } };
     clearInterval(vigia);

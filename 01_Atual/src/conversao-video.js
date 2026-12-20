@@ -40,7 +40,11 @@ function definirPreferencia(p) {
 
 // Ficar com o MP4 convertido neste PC: 'apagar' (por omissão) ou 'pasta' (cópia numa pasta
 // escolhida, com as mesmas subpastas da nuvem), para não ter de o baixar outra vez.
-const PASTA_MP4_PADRAO = path.join(os.homedir(), 'Videos', 'Teldra convertidos');
+// Nome em inglês (pastas criadas pelo Teldra são em inglês). Quem já tem a antiga «Teldra convertidos»
+// (e ainda não a nova) continua a usá-la, para não partir as cópias em duas pastas.
+const PASTA_MP4_NOVA = path.join(os.homedir(), 'Videos', 'Teldra converted');
+const PASTA_MP4_ANTIGA = path.join(os.homedir(), 'Videos', 'Teldra convertidos');
+const PASTA_MP4_PADRAO = (() => { try { return fs.existsSync(PASTA_MP4_ANTIGA) && !fs.existsSync(PASTA_MP4_NOVA) ? PASTA_MP4_ANTIGA : PASTA_MP4_NOVA; } catch { return PASTA_MP4_NOVA; } })();
 let guardarMp4 = 'apagar';
 let pastaMp4 = '';
 let aoMudarGuardar = null;
@@ -246,12 +250,45 @@ function argsVideoLeve(cod) {
   }
 }
 
-function correrFfmpeg(args, duracao, onProgresso, sinal) {
+// ---- Suspender/retomar o ffmpeg a meio (pausa da sincronização, pedido do Bruno 20/12) ----
+// Windows: NtSuspendProcess/NtResumeProcess (ntdll) por PowerShell; Linux/macOS: SIGSTOP/SIGCONT.
+const suspensos = new Set();
+function sinalProcesso(cp, suspender) {
+  if (!cp || !cp.pid || cp.exitCode != null) return Promise.resolve(false);
+  if (process.platform !== 'win32') {
+    try { process.kill(cp.pid, suspender ? 'SIGSTOP' : 'SIGCONT'); } catch { return Promise.resolve(false); }
+    if (suspender) suspensos.add(cp); else suspensos.delete(cp);
+    return Promise.resolve(true);
+  }
+  const fn = suspender ? 'NtSuspendProcess' : 'NtResumeProcess';
+  const ps = 'Add-Type -Name N -Namespace T -MemberDefinition \'[DllImport("ntdll.dll")] public static extern int ' + fn + '(System.IntPtr h);\'; '
+    + '$p = [System.Diagnostics.Process]::GetProcessById([int]$env:TELDRA_PID); [void][T.N]::' + fn + '($p.Handle)';
+  return new Promise((resolve) => {
+    const { execFile } = require('child_process');
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps],
+      { windowsHide: true, timeout: 30000, env: { ...process.env, TELDRA_PID: String(cp.pid) } }, (e) => {
+        if (!e) { if (suspender) suspensos.add(cp); else suspensos.delete(cp); }
+        resolve(!e);
+      });
+  });
+}
+const suspenderFfmpeg = (cp) => sinalProcesso(cp, true);
+const retomarFfmpeg = (cp) => sinalProcesso(cp, false);
+// Se o Teldra fechar com uma conversão em pausa, o ffmpeg não pode ficar parado para sempre no sistema.
+process.on('exit', () => { for (const cp of suspensos) { try { if (process.platform !== 'win32') process.kill(cp.pid, 'SIGCONT'); cp.kill('SIGKILL'); } catch {} } });
+
+function correrFfmpeg(args, duracao, onProgresso, sinal, controlo) {
   return new Promise((resolve, reject) => {
     const cp = spawn(encontrarFerramentaMedia('ffmpeg'), args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    if (controlo) { controlo.cp = cp; if (controlo.pausado) sinalProcesso(cp, true); } // pausa pedida entre dois ffmpeg
     let erro = '';
     let resto = '';
-    const parar = () => { try { cp.kill(); } catch {} };
+    const parar = () => {
+      // Um processo parado com SIGSTOP só recebe o SIGTERM depois de continuar.
+      if (suspensos.has(cp) && process.platform !== 'win32') try { process.kill(cp.pid, 'SIGCONT'); } catch {}
+      suspensos.delete(cp);
+      try { cp.kill(); } catch {}
+    };
     if (sinal) { if (sinal.aborted) parar(); else sinal.addEventListener('abort', parar, { once: true }); }
     cp.stdout.on('data', (d) => {
       resto += d.toString('utf8');
@@ -264,9 +301,11 @@ function correrFfmpeg(args, duracao, onProgresso, sinal) {
     cp.stderr.on('data', (d) => { erro = (erro + d.toString('utf8')).slice(-2000); });
     cp.on('error', reject);
     cp.on('exit', (code) => {
+      suspensos.delete(cp);
+      if (controlo && controlo.cp === cp) controlo.cp = null;
       if (sinal && sinal.aborted) return reject(Object.assign(new Error('Conversão cancelada'), { code: 'ECANCELED' }));
       if (code === 0) resolve();
-      else reject(new Error('ffmpeg terminou com o código ' + code + ': ' + erro.split('\n').filter(Boolean).slice(-2).join(' ')));
+      else reject(new Error(`ffmpeg terminou com o código ${code}: ${erro.split('\n').filter(Boolean).slice(-2).join(' ')}`));
     });
   });
 }
@@ -349,7 +388,8 @@ const PASTA_COM_ERRO = '.teldra-with-errors';
 const PASTAS_ANTIGAS = { '.teldra-conversao': PASTA_CONVERSAO, '.teldra-com-erro': PASTA_COM_ERRO, 'Teldra - originais convertidos': PASTA_ORIGINAIS };
 const PASTAS_DO_TELDRA = new Set([PASTA_CONVERSAO, PASTA_ORIGINAIS, PASTA_COM_ERRO, ...Object.keys(PASTAS_ANTIGAS)]);
 const NOMES_COM_ERRO = [PASTA_COM_ERRO, '.teldra-com-erro'];
-const NOMES_CONVERSAO = [PASTA_CONVERSAO, '.teldra-conversao'];
+// Pastas temporárias das conversões (só têm MP4 a meio: apagam-se inteiras). A última é a alternativa na pasta temporária do Teldra.
+const NOMES_CONVERSAO = [PASTA_CONVERSAO, '.teldra-conversao', 'conversao-sincronizacao'];
 /** true para as pastas do Teldra (nomes novos e antigos): nunca se sincronizam. */
 function ehPastaDoTeldra(nome) { return PASTAS_DO_TELDRA.has(nome); }
 /** Caminho com o nome antigo de uma pasta do Teldra trocado pelo novo (para caminhos guardados antes da mudança). */
@@ -481,6 +521,8 @@ function moverFicheiro(de, para) {
  * Manda um ficheiro do PC para a Reciclagem do sistema (Windows: Reciclagem; Linux: Lixo com o gio).
  * Nunca apaga de vez: se não conseguir, o ficheiro fica onde está e a promessa rejeita.
  */
+const PRAZO_RECICLAGEM_MS = 180000;
+const VIGIA_RECICLAGEM_MS = 5000;
 function paraReciclagemDoPc(ficheiro) {
   const { execFile } = require('child_process');
   return new Promise((resolve, reject) => {
@@ -497,17 +539,28 @@ function paraReciclagemDoPc(ficheiro) {
       const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps],
         { windowsHide: true, stdio: 'ignore', env: { ...process.env, TELDRA_RECICLAR: ficheiro } });
       let acabou = false;
-      const prazo = setTimeout(() => {
+      // O Windows pode demorar mais de um minuto a responder com o ficheiro já na Reciclagem (Reciclagem grande
+      // ou cheia num disco lento, ex.: o X: do Synology, 20/12: cinco avisos «não respondeu em 60 s» com os .avi
+      // já fora da pasta). Por isso conta o que está no disco: o ficheiro saiu da pasta = feito. Só ao fim de
+      // 3 min, com o ficheiro ainda lá, desiste (provavelmente há uma janela do Windows à espera de resposta).
+      const inicio = Date.now();
+      const vigia = setInterval(() => {
         if (acabou) return;
+        const saiu = !fs.existsSync(ficheiro);
+        if (!saiu && Date.now() - inicio < PRAZO_RECICLAGEM_MS) return;
         acabou = true;
+        clearInterval(vigia);
+        // Saiu da pasta: o PowerShell acaba sozinho (matá-lo agora podia deixar a Reciclagem sem o registo do ficheiro).
+        if (saiu) return resolve();
         try { execFile('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true }, () => {}); } catch {}
-        reject(Object.assign(new Error('o Windows não respondeu em 60 s (pode ter aberto uma janela a pedir confirmação)'), { code: 'ETIMEDOUT' }));
-      }, 60000);
-      p.on('error', (e) => { if (acabou) return; acabou = true; clearTimeout(prazo); reject(e); });
+        reject(Object.assign(new Error(`o Windows não respondeu em ${Math.round(PRAZO_RECICLAGEM_MS / 1000)} s (pode ter aberto uma janela a pedir confirmação)`), { code: 'ETIMEDOUT' }));
+      }, VIGIA_RECICLAGEM_MS);
+      const prazo = vigia;
+      p.on('error', (e) => { if (acabou) return; acabou = true; clearInterval(prazo); reject(e); });
       p.on('exit', (code) => {
-        if (acabou) return; acabou = true; clearTimeout(prazo);
+        if (acabou) return; acabou = true; clearInterval(prazo);
         if (code === 3) return reject(Object.assign(new Error('este disco não tem Reciclagem'), { code: 'ESEMRECICLAGEM' }));
-        fim(code ? new Error('o PowerShell terminou com o código ' + code) : null);
+        fim(code ? new Error(`o PowerShell terminou com o código ${code}`) : null);
       });
     } else {
       execFile('gio', ['trash', ficheiro], { timeout: 60000 }, (e) => {
@@ -523,7 +576,7 @@ function paraReciclagemDoPc(ficheiro) {
  * com as legendas de texto embutidas passadas para mov_text. Devolve o caminho do MP4.
  * Com remux, a imagem H.264 é copiada tal como está (só muda o contentor e, se preciso, o som).
  */
-async function converter(entrada, info, { onProgresso, sinal, pastaTmp, leve = false, remux = false, onCodificador } = {}) {
+async function converter(entrada, info, { onProgresso, sinal, pastaTmp, leve = false, remux = false, onCodificador, controlo } = {}) {
   const saida = path.join(pastaTmp || path.dirname(entrada), 'conv-' + crypto.randomBytes(6).toString('hex') + '.mp4');
   const duracao = (info && info.duracao) || 0;
   let ultimoErro = null;
@@ -538,7 +591,7 @@ async function converter(entrada, info, { onProgresso, sinal, pastaTmp, leve = f
     if (onCodificador) try { onCodificador(cod); } catch {}
     for (const legendas of [true, false]) {
       try {
-        await correrFfmpeg(montar(cod, legendas), duracao, onProgresso, sinal);
+        await correrFfmpeg(montar(cod, legendas), duracao, onProgresso, sinal, controlo);
         return saida;
       } catch (e) {
         try { fs.rmSync(saida, { force: true }); } catch {}
@@ -587,6 +640,6 @@ module.exports = {
   ehVideoPeloNome, disponivel, avaliar, analisar, descrever, estimarTamanho, completarInfo, converter, codificadores, argsVideo, argsVideoLeve,
   perguntar, responder, listaPerguntas,
   configurarGuardar, obterGuardar, definirGuardar, guardarCopia, PASTA_MP4_PADRAO,
-  FORMATO_NATIVO, decidirMp4, analisarParaMp4, estimarSegundos, verificarMp4, podarComErro, limparComErroVazias,
+  FORMATO_NATIVO, decidirMp4, analisarParaMp4, estimarSegundos, verificarMp4, suspenderFfmpeg, retomarFfmpeg, podarComErro, limparComErroVazias,
   PASTA_CONVERSAO, PASTA_ORIGINAIS, PASTA_COM_ERRO, PASTAS_ANTIGAS, ehPastaDoTeldra, caminhoMigrado, migrarPastasAntigas, raizDoDisco, espacoLivre, pastaTemporariaPara, limparPastaConversao, moverFicheiro, paraReciclagemDoPc,
 };

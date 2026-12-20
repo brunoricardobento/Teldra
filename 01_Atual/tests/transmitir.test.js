@@ -416,8 +416,8 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
     const html = renderUi();
     assert.ok(/id="pvCast"[^>]*onclick="abrirTransmitir\(event\)"/.test(html));
     assert.ok(/id="mpCastBtn"/.test(html));
-    assert.ok(html.includes("title=\"Transmitir para a TV (Chromecast ou DLNA)\">' + ICONE_CAST + ' <span>Transmitir</span></button>' : ''"), 'visor de fotos em janela própria');
-    assert.ok(/class="vid-ov-btn cast-ico-btn" data-cast-btn[^']*' \+ ICONE_CAST/.test(html), 'ícone Cast transparente nos controlos por cima do vídeo (janela e ecrã inteiro)');
+    assert.ok(html.includes("title=\"${txH('Transmitir para a TV (Chromecast ou DLNA)')}\">${ICONE_CAST} <span>${txH('Transmitir')}</span></button>` : '')"), 'visor de fotos em janela própria');
+    assert.ok(/class="vid-ov-btn cast-ico-btn" data-cast-btn[^>]*>(' \+ ICONE_CAST|\$\{ICONE_CAST\})/.test(html), 'ícone Cast transparente nos controlos por cima do vídeo (janela e ecrã inteiro)');
     assert.ok(html.includes('.player-stage.casting'), 'o palco não encolhe durante a transmissão');
     for (const f of ['playerTogglePlay() { if (transmitirAtivo()) return transmitirTocarPausa();', 'playerSeekInput(val) { if (transmitirAtivo())', 'playerSetVol(v) { if (transmitirAtivo())', 'playerSkip(delta) { if (transmitirAtivo())']) assert.ok(html.includes(f), f);
     assert.ok(html.includes('return transmitirItemAtual(it);'), 'Seguinte/Anterior passam para a TV');
@@ -426,7 +426,7 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
     assert.ok(html.includes('function playerStopVideo() { if (transmitirAtivo()) return stopPlayer({ pararTv: true });'), '⏹ para a TV');
     assert.ok(html.includes('function barraTransmitirAbrir()') && html.includes("cast.retomar === it.path"), 'barra «A transmitir para…» reabre o leitor sem recomeçar');
     assert.ok(!html.includes("keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ acao: 'parar' })"), 'fechar a janela da foto não para a TV');
-    assert.ok(html.includes("emCurso('A ligar a «'"), 'tarefas demoradas com emCurso, não toast');
+    assert.ok(html.includes("emCurso(tx('A ligar a «{}»'"), 'tarefas demoradas com emCurso, não toast');
     assert.ok(html.includes('transmitir\\/estado)\\b'), 'o vigia não conta como pedido pendente');
   });
 
@@ -446,7 +446,7 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
     assert.strictEqual(fn([L('f.idx'), L('f.sub'), L('f.srt')]).length, 1, 'srt + VobSub → o srt é o único');
     assert.ok(/const autoExt = externos\.length === 1 \? externos\[0\] : null;/.test(leitor));
     assert.ok(leitor.includes('sincronizarMenuLegendas(player.activeSubPath);'), 'o menu mostra a legenda ativa (também a do PC)');
-    assert.ok(cli.includes('🔊 Áudio <select class="vid-ov-sel" onchange="selectAudioTrack(this.value)">'), 'faixa de som escolhida na capa da transmissão');
+    assert.ok(cli.includes("${txH('🔊 Áudio')} <select class=\"vid-ov-sel\" onchange=\"selectAudioTrack(this.value)\">"), 'faixa de som escolhida na capa da transmissão');
     assert.ok(leitor.includes("if (transmitirAtivo()) { player.activeAudio = val; return transmitirRecarregar(); }"), 'trocar a faixa recarrega na TV');
   });
 
@@ -464,7 +464,7 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
     assert.strictEqual(I.POSICOES_LEGENDA[I.faixaDaPosicao(I.POSICOES_LEGENDA, 88) - 1], 88);
     assert.strictEqual(I.POSICOES_LEGENDA[I.faixaDaPosicao(I.POSICOES_LEGENDA, 50) - 1], 48, 'posição escrita à mão → a faixa mais próxima');
     assert.ok(cli.includes('(document.fullscreenElement || document.webkitFullscreenElement || document.body).appendChild(pop)'), 'a lista de aparelhos aparece em ecrã inteiro');
-    assert.ok(/data-cast-btn onclick="abrirTransmitir\(event\)"[^\n]*\n[^\n]*playerFullscreen\(\)" title="Ecrã inteiro \(F\)"/.test(leitor), 'ecrã inteiro sempre o último à direita');
+    assert.ok(/data-cast-btn onclick="abrirTransmitir\(event\)"[^\n]*(\n[^\n]*)?playerFullscreen\(\)" title="\$\{txH\('Ecrã inteiro \(F\)'\)\}">⛶<\/button>` : ''\)\}<\/div>/.test(leitor), 'ecrã inteiro sempre o último à direita');
   });
 
   await caso('Reiniciar: o painel só recarrega quando responder o servidor novo', () => {

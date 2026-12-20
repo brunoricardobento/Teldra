@@ -610,7 +610,7 @@ class TelegramStorage {
         if (this.floodState.active && Date.now() < (this.floodState.cooldownUntil || 0)) { ultimo = Date.now(); return; }
         if (Date.now() - ultimo < (this.envioParadoMs || 120000)) return;
         abandonado = true;
-        reject(Object.assign(new Error('o envio parou (sem progresso há ' + Math.round((Date.now() - ultimo) / 1000) + ' s): ligação ao Telegram presa'), { code: 'ETIMEDOUT' }));
+        reject(Object.assign(new Error(`o envio parou (sem progresso há ${Math.round((Date.now() - ultimo) / 1000)} s): ligação ao Telegram presa`), { code: 'ETIMEDOUT' }));
       }, 5000);
     });
     envio.then((m) => {
@@ -699,7 +699,7 @@ class TelegramStorage {
         if (this.floodState.active && Date.now() < (this.floodState.cooldownUntil || 0)) { ultimo = Date.now(); return; }
         if (Date.now() - ultimo < (this.envioParadoMs || 120000)) return;
         abandonado = true;
-        reject(Object.assign(new Error('o envio parou (sem progresso há ' + Math.round((Date.now() - ultimo) / 1000) + ' s): ligação ao Telegram presa'), { code: 'ETIMEDOUT' }));
+        reject(Object.assign(new Error(`o envio parou (sem progresso há ${Math.round((Date.now() - ultimo) / 1000)} s): ligação ao Telegram presa`), { code: 'ETIMEDOUT' }));
       }, 5000);
     });
     envio.then((m) => {
@@ -788,6 +788,25 @@ class TelegramStorage {
     const [lida] = await this.client.getMessages(peer, { ids: [msg.id] });
     if (!lida || String(lida.message || '') !== texto) throw new Error('O Telegram não confirmou a cópia da chave.');
     return { msgId: msg.id };
+  }
+
+  /**
+   * Text messages of the channel that start with `marca` (recovery codes, device-to-device transfers),
+   * newest first. Telegram search is slow to index new messages, so it also reads the newest
+   * `recentes` messages and the ids already known (`ids`).
+   */
+  async procurarTextosChave(ref, marca, { ids = [], recentes = 300 } = {}) {
+    const peer = this._peerDe(ref);
+    const ok = (m) => m && !m.media && String(m.message || '').startsWith(marca);
+    const achadas = new Map();
+    const juntar = (lista) => { for (const m of lista || []) if (ok(m)) achadas.set(m.id, m); };
+    try { juntar(await this.client.getMessages(peer, { limit: 50, search: marca })); } catch {}
+    const conhecidos = [...new Set(ids)].filter((x) => Number.isInteger(x) && x > 0 && !achadas.has(x));
+    if (conhecidos.length) { try { juntar(await this.client.getMessages(peer, { ids: conhecidos })); } catch {} }
+    if (recentes > 0) {
+      try { for await (const m of this.client.iterMessages(peer, { limit: recentes })) if (ok(m)) achadas.set(m.id, m); } catch {}
+    }
+    return [...achadas.values()].sort((a, b) => b.id - a.id);
   }
 
   /** Bytes de uma cópia da chave: de um documento (teledrive.keybackup) ou de uma mensagem de texto. */

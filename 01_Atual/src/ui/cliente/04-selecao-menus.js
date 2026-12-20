@@ -138,8 +138,8 @@ async function copiarItens(paths, cortar) {
   const texto = paths.join('\n');
   state.copiados = { paths: paths.slice(), texto: texto, cortar: !!cortar };
   try { await navigator.clipboard.writeText(texto); } catch (e) {}
-  const nome = paths.length === 1 ? '«' + paths[0].split('/').pop() + '»' : paths.length + ' itens';
-  toast((cortar ? 'Cortado: ' : 'Copiado: ') + nome + '. Abre a pasta de destino e cola (Ctrl+V)' + (cortar ? ' para o mover.' : '.'), 4200);
+  const nome = paths.length === 1 ? '«' + paths[0].split('/').pop() + '»' : tx('{} itens', paths.length);
+  toast((cortar ? tx('Cortado: {}. Abre a pasta de destino e cola (Ctrl+V) para o mover.', nome) : tx('Copiado: {}. Abre a pasta de destino e cola (Ctrl+V).', nome)), 4200);
   if (typeof renderItems === 'function') renderItems();
 }
 function cortarItens(paths) { return copiarItens(paths, true); }
@@ -153,7 +153,7 @@ function imagemDoEvento(dados) {
       if (f) {
         const d = new Date(), z = n => String(n).padStart(2, '0');
         const ext = (it.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
-        const nome = 'Imagem colada ' + d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate()) + ' ' + z(d.getHours()) + '-' + z(d.getMinutes()) + '-' + z(d.getSeconds()) + '.' + ext;
+        const nome = tx('Imagem colada {}', d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate()) + ' ' + z(d.getHours()) + '-' + z(d.getMinutes()) + '-' + z(d.getSeconds()) + '.' + ext);
         return new File([f], nome, { type: it.type });
       }
     }
@@ -165,7 +165,7 @@ async function colarCopiados(destDir) {
   if (state.copiados.cortar) {
     // Cortar + Colar = mover (com a mesma pergunta de conflitos). Depois de colado, deixa de estar cortado.
     const fora = paths.filter(p => parentPath(p) !== destDir);
-    if (!fora.length) { toast('Os itens cortados já estão nesta pasta.'); return; }
+    if (!fora.length) { toast(tx('Os itens cortados já estão nesta pasta.')); return; }
     state.copiados = null;
     await executeBatchMove(fora, destDir);
     return;
@@ -173,11 +173,11 @@ async function colarCopiados(destDir) {
   // Copiar para a pasta onde o item já está: pergunta antes de fazer a «(cópia)».
   const mesmos = paths.filter(p => parentPath(p) === destDir);
   if (mesmos.length) {
-    const nomes = mesmos.length === 1 ? '«' + mesmos[0].split('/').pop() + '» já está' : mesmos.length + ' dos itens já estão';
-    const v = await escolher('Já existe nesta pasta', nomes + ' nesta pasta. Queres criar uma cópia com outro nome («… (cópia)»)?', [
-      { valor: 'cancelar', texto: 'Cancelar' },
-      ...(mesmos.length < paths.length ? [{ valor: 'outros', texto: 'Copiar só os outros' }] : []),
-      { valor: 'copia', texto: 'Criar cópia', principal: true },
+    const nomes = mesmos.length === 1 ? tx('«{}» já está', mesmos[0].split('/').pop()) : tx('{} dos itens já estão', mesmos.length);
+    const v = await escolher(tx('Já existe nesta pasta'), tx('{} nesta pasta. Queres criar uma cópia com outro nome («… (cópia)»)?', nomes), [
+      { valor: 'cancelar', texto: tx('Cancelar') },
+      ...(mesmos.length < paths.length ? [{ valor: 'outros', texto: tx('Copiar só os outros') }] : []),
+      { valor: 'copia', texto: tx('Criar cópia'), principal: true },
     ]);
     if (!v || v === 'cancelar') return;
     if (v === 'outros') return colarCaminhos(paths.filter(p => parentPath(p) !== destDir), destDir);
@@ -194,14 +194,14 @@ async function colarCaminhos(paths, destDir) {
     }
   } catch (e) {}
   try {
-    const r = await comOperacao('A copiar ' + (paths.length === 1 ? '«' + paths[0].split('/').pop() + '»' : paths.length + ' itens'), (opId, signal) => api('/_api/batch', { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'copy', paths: paths, destDir: destDir, conflito: conflito, opId: opId }) }));
+    const r = await comOperacao(tx('A copiar {}', (paths.length === 1 ? '«' + paths[0].split('/').pop() + '»' : tx('{} itens', paths.length))), (opId, signal) => api('/_api/batch', { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'copy', paths: paths, destDir: destDir, conflito: conflito, opId: opId }) }));
     if (!r) return;
-    if (r.cancelado) { toast('Cancelado: ' + r.done + ' item(ns) já tinham sido copiados.', 5000); await loadList(); return; }
-    const salt = r.saltados ? (r.saltados + (r.saltados === 1 ? ' ficheiro saltado' : ' ficheiros saltados') + ' (já existiam iguais).') : '';
-    if (r.errors && r.errors.length) toast('Copiados ' + r.done + '; erro: ' + r.errors[0].error, 6000);
+    if (r.cancelado) { toast(tx('Cancelado: {} item(ns) já tinham sido copiados.', r.done), 5000); await loadList(); return; }
+    const salt = r.saltados ? (r.saltados === 1 ? tx('{} ficheiro saltado (já existia igual).', r.saltados) : tx('{} ficheiros saltados (já existiam iguais).', r.saltados)) : '';
+    if (r.errors && r.errors.length) toast(tx('Copiados {}; erro: {}', r.done, tx(r.errors[0].error)), 6000);
     else if (salt && r.saltados >= r.done) toast(salt, 5000);
-    else toast('Copiado(s) ' + r.done + ' item(ns).' + (salt ? ' ' + salt : ''), salt ? 5000 : undefined);
-  } catch (e) { toast('Erro ao copiar: ' + e.message, 6000); }
+    else toast(tx('Copiado(s) {} item(ns).{}', r.done, (salt ? ' ' + salt : '')), salt ? 5000 : undefined);
+  } catch (e) { toast(tx('Erro ao copiar: {}', tx(e.message)), 6000); }
   await loadList();
 }
 async function colarDoSistema(destDir) {
@@ -213,21 +213,21 @@ async function colarDoSistema(destDir) {
       if (!conflito) return;
     }
   } catch (e) {}
-  await emCurso('A colar do PC…', async function () {
+  await emCurso(tx('A colar do PC…'), async function () {
     let msg = '', ms = 3400;
     try {
       const r = await api('/_api/colar-sistema', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ destDir: destDir, conflito: conflito }) });
-      if (r.tipo === 'nada') msg = 'Não há nada para colar.';
-      else if (r.errors && r.errors.length) { msg = 'Colado(s) ' + r.done + '; erro em ' + r.errors[0].path + ': ' + r.errors[0].error; ms = 6000; }
-      else msg = r.tipo === 'imagem' ? 'Imagem colada: ' + r.nome : 'Colado(s) ' + r.done + ' ficheiro(s).';
-    } catch (e) { msg = 'Erro ao colar: ' + e.message; ms = 6000; }
+      if (r.tipo === 'nada') msg = tx('Não há nada para colar.');
+      else if (r.errors && r.errors.length) { msg = tx('Colado(s) {}; erro em {}: {}', r.done, r.errors[0].path, tx(r.errors[0].error)); ms = 6000; }
+      else msg = r.tipo === 'imagem' ? tx('Imagem colada: {}', r.nome) : tx('Colado(s) {} ficheiro(s).', r.done);
+    } catch (e) { msg = tx('Erro ao colar: {}', tx(e.message)); ms = 6000; }
     try { await loadList(); } catch (e) {}
     toast(msg, ms);
   }, 'colar-pc');
 }
 async function colar(dadosEvento, destinoForcado) {
   const destDir = destinoForcado || pastaDeDestinoAtual();
-  if (!destDir) { toast('Abre uma pasta de um disco para colar.'); return; }
+  if (!destDir) { toast(tx('Abre uma pasta de um disco para colar.')); return; }
   let sis = null;
   try { sis = await api('/_api/area-transferencia'); } catch (e) { sis = null; }
   const temFicheiros = !!(sis && sis.ficheiros && sis.ficheiros.length);
@@ -240,7 +240,7 @@ async function colar(dadosEvento, destinoForcado) {
   if (sis && sis.imagem) return colarDoSistema(destDir);
   if ((!sis || !sis.ok) && dadosEvento && dadosEvento.files && dadosEvento.files.length && !destinoForcado) { await uploadQueue([...dadosEvento.files]); return; }
   if (sis && !sis.ok && sis.error) { toast(sis.error, 7000); return; }
-  toast('Não há nada para colar.');
+  toast(tx('Não há nada para colar.'));
 }
 document.addEventListener('paste', function (e) {
   const t = e.target, tag = (t && t.tagName || '').toLowerCase();
@@ -326,38 +326,20 @@ function openCtx(ev, idx) {
   const m = document.getElementById('ctxMenu');
   const moveTargets = state.selected.has(it.path) ? [...state.selected] : [it.path];
   const delIdxs = state.selected.has(it.path) ? state.items.map((x,i) => state.selected.has(x.path) ? i : -1).filter(i => i >= 0) : [idx];
-  const browserLbl = it.webViewLink ? 'Abrir no browser (Google)' : 'Abrir no browser';
+  const browserLbl = it.webViewLink ? tx('Abrir no browser (Google)') : tx('Abrir no browser');
   const isMedia = it.category === 'video' || it.category === 'audio';
   const antigos = state.items.filter(x => x.chaveAntiga && moveTargets.indexOf(x.path) >= 0).map(x => x.path);
   const acao = acaoAbrirPredefinida(it);
   const neg = (a, t) => (acao === a ? '<b>' + t + '</b>' : t);
   const optBrowser = '<button class="dd-item" onclick="closeCtx();openInBrowser(' + idx + ')"><span>🌐</span><span>' + neg('browser', browserLbl) + '</span></button>';
-  const optSistema = '<button class="dd-item" onclick="closeCtx();abrirNoSistema(state.items[' + idx + '].path,{media:' + (isMedia ? 'true' : 'false') + '})" title="' + (isMedia ? 'No VLC, se houver; senão pelo disco montado' : 'Pelo disco montado, com o programa associado') + '"><span>↗</span><span>' + neg('sistema', 'Abrir no programa do sistema') + '</span></button>';
-  const optInternal = '<button class="dd-item" onclick="closeCtx();openInternalWindow(' + idx + ')"><span>' + (it.type === 'dir' ? '📂' : (isMedia ? '▶' : '🪟')) + '</span><span>' + (it.type === 'dir' ? 'Abrir pasta' : neg('interna', isMedia ? 'Abrir no leitor do painel' : 'Abrir com janela interna')) + '</span></button>';
+  const optSistema = '<button class="dd-item" onclick="closeCtx();abrirNoSistema(state.items[' + idx + '].path,{media:' + (isMedia ? 'true' : 'false') + '})" title="' + (isMedia ? tx('No VLC, se houver; senão pelo disco montado') : tx('Pelo disco montado, com o programa associado')) + '"><span>↗</span><span>' + neg('sistema', tx('Abrir no programa do sistema')) + '</span></button>';
+  const optInternal = '<button class="dd-item" onclick="closeCtx();openInternalWindow(' + idx + ')"><span>' + (it.type === 'dir' ? '📂' : (isMedia ? '▶' : '🪟')) + '</span><span>' + (it.type === 'dir' ? tx('Abrir pasta') : neg('interna', isMedia ? tx('Abrir no leitor do painel') : tx('Abrir com janela interna'))) + '</span></button>';
   const optsAbrir = { sistema: optSistema, browser: optBrowser, interna: optInternal };
   const ordemAbrir = [acao, ...['sistema', 'browser', 'interna'].filter((a) => a !== acao)];
-  const optPref = '<button class="dd-item" onclick="closeCtx();escolherPrefAbrir(\'' + origemAbrir(it) + '\')" title="Escolher o que faz o duplo clique nos ficheiros ' + (origemAbrir(it) === 'gd' ? 'do Google Drive' : 'do Telegram') + '"><span>⚙</span><span>Predefinição de abertura' + (origemAbrir(it) === 'gd' ? ' (Drive)…' : ' (Telegram)…') + '</span></button>';
-  m.innerHTML = ''
-    + (it.type === 'file' ? ordemAbrir.map((a) => optsAbrir[a]).join('') + optPref : optInternal)
-    + (isMedia && !videoSoNoSistema(it) && transmissaoEmCurso() ? '<button class="dd-item" onclick="closeCtx();reproduzirNestePc(' + idx + ')" title="A TV continua com o que está a transmitir"><span>💻</span><span>Reproduzir neste PC</span></button>' : '')
-    + (it.type === 'file' ? '<a class="dd-item" href="' + encPath(it.path) + '?download=1" download onclick="closeCtx()"><span>↓</span><span>Descarregar</span></a>' : '')
-    + '<button class="dd-item" onclick="closeCtx();toggleStar(' + idx + ')"><span>' + (it.fav ? '☆' : '⭐') + '</span><span>' + (it.fav ? 'Remover estrela' : 'Adicionar estrela') + '</span></button>'
-    + '<button class="dd-item" onclick="closeCtx();toggleDetails(true);loadDetails(state.items[' + idx + '].path)"><span>ⓘ</span><span>Detalhes</span></button>'
-    + '<button class="dd-item" onclick="closeCtx();copiarCaminho(state.items[' + idx + '].path)"><span>📋</span><span>Copiar caminho</span></button>'
-    + ((state.isSpecial || state.search || state.typeFilter !== 'all') ? '<button class="dd-item" onclick="closeCtx();go(parentPath(state.items[' + idx + '].path))"><span>📂</span><span>Abrir a pasta onde está</span></button>' : '')
-    + (antigos.length && typeof window.atualizarCifra === 'function' ? '<button class="dd-item" onclick="closeCtx();atualizarCifra(' + esc(JSON.stringify(antigos)) + ')" title="Volta a cifrar com a chave atual, para o TeleDrive o abrir"><span>🔑</span><span>Atualizar cifra' + (antigos.length > 1 ? ' (' + antigos.length + ')' : '') + '</span></button>' : '')
-    + (it.category === 'video' && state.status && state.status.ffmpegAvailable && !it.merged ? '<button class="dd-item" onclick="closeCtx();converterParaMp4(' + esc(JSON.stringify(state.items.filter(x => x.category === 'video' && moveTargets.indexOf(x.path) >= 0).map(x => x.path))) + ')" title="Para a TV, o Chromecast e os telemóveis conseguirem mostrar a imagem (H.264). O original vai para a Reciclagem."><span>🎞</span><span>Converter para MP4' + (moveTargets.length > 1 ? ' (' + state.items.filter(x => x.category === 'video' && moveTargets.indexOf(x.path) >= 0).length + ')' : '') + '</span></button>' : '')
-    + (it.category === 'video' && state.status && state.status.ffmpegAvailable && !it.merged && moveTargets.length === 1 ? '<button class="dd-item" onclick="closeCtx();criarVersaoLeve(state.items[' + idx + '].path)" title="Uma cópia mais leve (cerca de 5 Mbps, até 1080p) para ver por streaming numa ligação lenta. O original fica."><span>🐢</span><span>Criar versão leve</span></button>' : '')
-    + (moveTargets.length > 1 ? '<button class="dd-item" onclick="closeCtx();bulkDownload()"><span>⇩</span><span>Descarregar seleção (' + moveTargets.length + ')</span></button>' : '')
-    + '<div class="ctx-sep"></div>'
-    + (!it.merged ? '<button class="dd-item" onclick="closeCtx();cortarItens(' + esc(JSON.stringify(moveTargets)) + ')"><span>✂️</span><span>Cortar' + (moveTargets.length > 1 ? ' (' + moveTargets.length + ')' : '') + '</span><span class="dd-atalho">Ctrl+X</span></button>' : '')
-    + (!it.merged ? '<button class="dd-item" onclick="closeCtx();copiarItens(' + esc(JSON.stringify(moveTargets)) + ')"><span>⧉</span><span>Copiar' + (moveTargets.length > 1 ? ' (' + moveTargets.length + ')' : '') + '</span><span class="dd-atalho">Ctrl+C</span></button>' : '')
-    + (it.type === 'dir' && !it.merged
-      ? '<button class="dd-item" onclick="closeCtx();colar(null, state.items[' + idx + '].path)"><span>📥</span><span>Colar nesta pasta</span></button>'
-      : (pastaDeDestinoAtual() ? '<button class="dd-item" onclick="closeCtx();colar(null)"><span>📥</span><span>Colar</span><span class="dd-atalho">Ctrl+V</span></button>' : ''))
-    + (!it.merged ? '<button class="dd-item" onclick="closeCtx();openRename(' + idx + ')"><span>✎</span><span>Renomear</span></button>' : '')
-    + (!it.merged ? '<button class="dd-item" onclick="closeCtx();openMoveModal(' + esc(JSON.stringify(moveTargets)) + ')"><span>📦</span><span>Mover para...</span></button>' : '')
-    + '<button class="dd-item" style="color:#fca5a5" onclick="closeCtx();openDelete(' + JSON.stringify(delIdxs) + ')"><span>🗑</span><span>Apagar</span></button>';
+  const optPref = `<button class="dd-item" onclick="closeCtx();escolherPrefAbrir('${origemAbrir(it)}')" title="${txH('Escolher o que faz o duplo clique nos ficheiros {}', (origemAbrir(it) === 'gd' ? tx('do Google Drive') : tx('do Telegram')))}"><span>⚙</span><span>${txH('Predefinição de abertura{}', (origemAbrir(it) === 'gd' ? ' (Drive)…' : ' (Telegram)…'))}</span></button>`;
+  m.innerHTML = `${(it.type === 'file' ? ordemAbrir.map((a) => optsAbrir[a]).join('') + optPref : optInternal)}${(isMedia && !videoSoNoSistema(it) && transmissaoEmCurso() ? `<button class="dd-item" onclick="closeCtx();reproduzirNestePc(${idx})" title="${txH('A TV continua com o que está a transmitir')}"><span>💻</span><span>${txH('Reproduzir neste PC')}</span></button>` : '')}${(it.type === 'file' ? `<a class="dd-item" href="${encPath(it.path)}?download=1" download onclick="closeCtx()"><span>↓</span><span>${txH('Descarregar')}</span></a>` : '')}<button class="dd-item" onclick="closeCtx();toggleStar(${idx})"><span>${(it.fav ? '☆' : '⭐')}</span><span>${(it.fav ? tx('Remover estrela') : tx('Adicionar estrela'))}</span></button><button class="dd-item" onclick="closeCtx();toggleDetails(true);loadDetails(state.items[${idx}].path)"><span>ⓘ</span><span>${txH('Detalhes')}</span></button><button class="dd-item" onclick="closeCtx();copiarCaminho(state.items[${idx}].path)"><span>📋</span><span>${txH('Copiar caminho')}</span></button>${((state.isSpecial || state.search || state.typeFilter !== 'all') ? `<button class="dd-item" onclick="closeCtx();go(parentPath(state.items[${idx}].path))"><span>📂</span><span>${txH('Abrir a pasta onde está')}</span></button>` : '')}${(antigos.length && typeof window.atualizarCifra === 'function' ? `<button class="dd-item" onclick="closeCtx();atualizarCifra(${esc(JSON.stringify(antigos))})" title="${txH('Volta a cifrar com a chave atual, para o TeleDrive o abrir')}"><span>🔑</span><span>${txH('Atualizar cifra{}', (antigos.length > 1 ? ' (' + antigos.length + ')' : ''))}</span></button>` : '')}${(it.category === 'video' && state.status && state.status.ffmpegAvailable && !it.merged ? `<button class="dd-item" onclick="closeCtx();converterParaMp4(${esc(JSON.stringify(state.items.filter(x => x.category === 'video' && moveTargets.indexOf(x.path) >= 0).map(x => x.path)))})" title="${txH('Para a TV, o Chromecast e os telemóveis conseguirem mostrar a imagem (H.264). O original vai para a Reciclagem.')}"><span>🎞</span><span>${txH('Converter para MP4{}', (moveTargets.length > 1 ? ' (' + state.items.filter(x => x.category === 'video' && moveTargets.indexOf(x.path) >= 0).length + ')' : ''))}</span></button>` : '')}${(it.category === 'video' && state.status && state.status.ffmpegAvailable && !it.merged && moveTargets.length === 1 ? `<button class="dd-item" onclick="closeCtx();criarVersaoLeve(state.items[${idx}].path)" title="${txH('Uma cópia mais leve (cerca de 5 Mbps, até 1080p) para ver por streaming numa ligação lenta. O original fica.')}"><span>🐢</span><span>${txH('Criar versão leve')}</span></button>` : '')}${(moveTargets.length > 1 ? `<button class="dd-item" onclick="closeCtx();bulkDownload()"><span>⇩</span><span>${txH('Descarregar seleção ({})', moveTargets.length)}</span></button>` : '')}<div class="ctx-sep"></div>${(!it.merged ? '<button class="dd-item" onclick="closeCtx();cortarItens(' + esc(JSON.stringify(moveTargets)) + ')"><span>✂️</span><span>' + tx('Cortar') + (moveTargets.length > 1 ? ' (' + moveTargets.length + ')' : '') + '</span><span class="dd-atalho">Ctrl+X</span></button>' : '')}${(!it.merged ? '<button class="dd-item" onclick="closeCtx();copiarItens(' + esc(JSON.stringify(moveTargets)) + ')"><span>⧉</span><span>' + tx('Copiar') + (moveTargets.length > 1 ? ' (' + moveTargets.length + ')' : '') + '</span><span class="dd-atalho">Ctrl+C</span></button>' : '')}${(it.type === 'dir' && !it.merged
+      ? `<button class="dd-item" onclick="closeCtx();colar(null, state.items[${idx}].path)"><span>📥</span><span>${txH('Colar nesta pasta')}</span></button>`
+      : (pastaDeDestinoAtual() ? `<button class="dd-item" onclick="closeCtx();colar(null)"><span>📥</span><span>${txH('Colar')}</span><span class="dd-atalho">Ctrl+V</span></button>` : ''))}${(!it.merged ? `<button class="dd-item" onclick="closeCtx();openRename(${idx})"><span>✎</span><span>${txH('Renomear')}</span></button>` : '')}${(!it.merged ? `<button class="dd-item" onclick="closeCtx();openMoveModal(${esc(JSON.stringify(moveTargets))})"><span>📦</span><span>${txH('Mover para...')}</span></button>` : '')}<button class="dd-item" style="color:#fca5a5" onclick="closeCtx();openDelete(${JSON.stringify(delIdxs)})"><span>🗑</span><span>${txH('Apagar')}</span></button>`;
   m.classList.add('show');
   m.style.left = Math.max(8, Math.min(ev.clientX, window.innerWidth - 220)) + 'px';
   m.style.top = Math.max(8, Math.min(ev.clientY, window.innerHeight - m.offsetHeight - 12)) + 'px';
@@ -415,7 +397,7 @@ function openStandaloneDocWindow(it, mode = 'doc') {
 async function abrirNoGoogle(url) {
   try {
     const r = await api('/_api/abrir-google', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: url }) });
-    if (r && r.ok) { toast('A abrir no navegador…'); return; }
+    if (r && r.ok) { toast(tx('A abrir no navegador…')); return; }
   } catch (e) {}
   window.open(url, '_blank', 'noopener');
 }
@@ -467,15 +449,9 @@ function openInternalModalFallback(it) {
   } else if (ext === 'pdf' || ext === 'html' || ext === 'htm') {
     body.innerHTML = '<iframe class="preview-iframe" src="' + url + '"></iframe>';
   } else if (it.isGoogleDoc) {
-    body.innerHTML = '<div class="empty"><div style="font-size:44px">📝</div><h3 translate="no">' + esc(it.name) + '</h3>'
-      + '<p>Documento nativo do Google Drive.</p>'
-      + '<div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">'
-      + (it.webViewLink ? '<button class="btn primary" data-url="' + esc(it.webViewLink) + '" onclick="abrirNoGoogle(this.dataset.url)">🌐 Abrir no Google Docs</button>' : '')
-      + '<a class="btn" href="' + url + '?download=1" download>↓ Exportar para o PC</a></div></div>';
+    body.innerHTML = `<div class="empty"><div style="font-size:44px">📝</div><h3 translate="no">${esc(it.name)}</h3><p>${txH('Documento nativo do Google Drive.')}</p><div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">${(it.webViewLink ? `<button class="btn primary" data-url="${esc(it.webViewLink)}" onclick="abrirNoGoogle(this.dataset.url)">${txH('🌐 Abrir no Google Docs')}</button>` : '')}<a class="btn" href="${url}?download=1" download>${txH('↓ Exportar para o PC')}</a></div></div>`;
   } else {
-    body.innerHTML = '<div class="empty"><div style="font-size:44px">' + fileEmoji(it.category) + '</div><h3 translate="no">' + esc(it.name) + '</h3>'
-      + '<p>Tamanho: ' + fmtBytes(it.size) + (it.partCount > 1 ? (' · ' + it.partCount + ' partes de 512 MiB remontadas') : '') + '</p>'
-      + '<a class="btn primary" href="' + url + '?download=1" download>↓ Descarregar para o PC</a></div>';
+    body.innerHTML = `<div class="empty"><div style="font-size:44px">${fileEmoji(it.category)}</div><h3 translate="no">${esc(it.name)}</h3><p>${txH('Tamanho: {}{}', fmtBytes(it.size), (it.partCount > 1 ? (tx(' · {} partes de 512 MiB remontadas', it.partCount)) : ''))}</p><a class="btn primary" href="${url}?download=1" download>${txH('↓ Descarregar para o PC')}</a></div>`;
   }
   document.getElementById('previewModal').classList.add('show');
 }
@@ -493,17 +469,10 @@ async function loadDetails(p) {
   try {
     const info = await api('/_api/info?path=' + encodeURIComponent(p));
     const cloudLbl = info.origem === 'gdrive'
-      ? '☁️ Google Drive (API v3 · Tempo real)'
-      : '✈️ Telegram (compatível com o formato TeleDrive)';
-    document.getElementById('detailsBody').innerHTML = ''
-      + '<div style="display:flex;align-items:center;gap:10px"><div class="ico ' + info.category + '">' + fileEmoji(info.category) + '</div><b translate="no" style="word-break:break-word">' + esc(info.name) + '</b></div>'
-      + '<div class="kv"><label>Nuvem</label><div class="val">' + cloudLbl + '</div></div>'
-      + '<div class="kv"><label>Tamanho</label><div class="val">' + (info.type === 'dir' ? 'Pasta' : fmtBytes(info.size) + (info.partCount > 1 ? (' (' + info.partCount + ' partes de 512 MiB)') : '') + (info.incompleto ? ' ' + partesBadgeHtml(info, true) : '')) + '</div></div>'
-      + '<div class="kv"><label>Caminho no Drive</label><div class="val" translate="no">' + esc(info.path) + '</div></div>'
-      + (info.mountPath ? '<div class="kv"><label>Caminho no Disco Virtual (VLC / Explorador)</label><div class="val">' + esc(info.mountPath) + '</div><button class="btn sm" data-cp="' + esc(info.mountPath) + '" onclick="copyText(this.dataset.cp)">📋 Copiar caminho</button></div>' : '')
-      + '<div class="kv"><label>Modificado</label><div class="val">' + fmtDate(info.mtime) + '</div></div>'
-      + '<div class="kv"><label>MIME</label><div class="val">' + esc(info.mime) + '</div></div>';
+      ? tx('☁️ Google Drive (API v3 · Tempo real)')
+      : tx('✈️ Telegram (compatível com o formato TeleDrive)');
+    document.getElementById('detailsBody').innerHTML = `<div style="display:flex;align-items:center;gap:10px"><div class="ico ${info.category}">${fileEmoji(info.category)}</div><b translate="no" style="word-break:break-word">${esc(info.name)}</b></div><div class="kv"><label>${txH('Nuvem')}</label><div class="val">${cloudLbl}</div></div><div class="kv"><label>${txH('Tamanho')}</label><div class="val">${(info.type === 'dir' ? tx('Pasta') : fmtBytes(info.size) + (info.partCount > 1 ? (tx(' ({} partes de 512 MiB)', info.partCount)) : '') + (info.incompleto ? ' ' + partesBadgeHtml(info, true) : ''))}</div></div><div class="kv"><label>${txH('Caminho no Drive')}</label><div class="val" translate="no">${esc(info.path)}</div></div>${(info.mountPath ? `<div class="kv"><label>${txH('Caminho no Disco Virtual (VLC / Explorador)')}</label><div class="val">${esc(info.mountPath)}</div><button class="btn sm" data-cp="${esc(info.mountPath)}" onclick="copyText(this.dataset.cp)">${txH('📋 Copiar caminho')}</button></div>` : '')}<div class="kv"><label>${txH('Modificado')}</label><div class="val">${fmtDate(info.mtime)}</div></div><div class="kv"><label>MIME</label><div class="val">${esc(info.mime)}</div></div>`;
   } catch (e) { console.error(e); }
 }
-function copyText(t) { navigator.clipboard?.writeText(t).then(() => toast('Caminho copiado!')).catch(() => toast(t)); }
+function copyText(t) { navigator.clipboard?.writeText(t).then(() => toast(tx('Caminho copiado!'))).catch(() => toast(t)); }
 

@@ -220,7 +220,7 @@ class EnvioDoPc {
     const srv = this.srv;
     let destino = x.destino;
     let st;
-    try { st = fs.statSync(x.local); } catch (e) { throw new Error('O ficheiro já não está no PC: ' + x.local); }
+    try { st = fs.statSync(x.local); } catch (e) { throw new Error(`O ficheiro já não está no PC: ${x.local}`); }
     if (x.conflito === 'manter' && srv.index.get(destino)) destino = srv._nomeLivre(parentOf(destino), baseOf(destino));
     const b = srv._backendDe(destino);
     if (!b || ehProtegido(baseOf(destino), '')) throw new Error('Destino protegido ou fora de uma nuvem ativa.');

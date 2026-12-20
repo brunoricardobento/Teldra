@@ -31,7 +31,7 @@ function officeNoSistemaPorDefeito(it) {
 // ==================== PREDEFINIÇÃO DE ABERTURA (separada: Teldra/Telegram e Google Drive) ====================
 // auto = comportamento de origem; sistema | browser | interna = sempre essa ação.
 const PREF_ABRIR = { td: 'tdd_abrir_td', gd: 'tdd_abrir_gd' };
-const ABRIR_NOMES = { sistema: 'Abrir no programa do sistema', browser: 'Abrir no browser', interna: 'Abrir com janela interna' };
+const ABRIR_NOMES = { sistema: tx('Abrir no programa do sistema'), browser: tx('Abrir no browser'), interna: tx('Abrir com janela interna') };
 function origemAbrir(it) { return it && (it.inGoogleDrive || it.origem === 'gdrive') ? 'gd' : 'td'; }
 function prefAbrir(origem) {
   try { const v = localStorage.getItem(PREF_ABRIR[origem]); return ABRIR_NOMES[v] ? v : 'auto'; } catch { return 'auto'; }
@@ -54,22 +54,20 @@ async function escolherPrefAbrir(origem) {
   const atual = prefAbrir(origem);
   const marca = (v) => (atual === v ? '✓ ' : '');
   const { escolha } = await janelaEscolha({
-    titulo: 'Predefinição de abertura',
-    texto: 'O que faz o duplo clique nos ficheiros do <b>' + esc(nomeOrigem) + '</b>?<br><br>'
-      + '<b>Automático</b>: vídeos e músicas no leitor, imagens e texto na janela interna, '
-      + (origem === 'gd' ? 'o resto no Google Drive web.' : 'Word, Excel e PowerPoint no programa do sistema e o resto no browser.'),
+    titulo: tx('Predefinição de abertura'),
+    texto: `${txH('O que faz o duplo clique nos ficheiros do')} <b>${esc(nomeOrigem)}</b>?<br><br><b>${txH('Automático')}</b>${txH(': vídeos e músicas no leitor, imagens e texto na janela interna, {}', (origem === 'gd' ? tx('o resto no Google Drive web.') : tx('Word, Excel e PowerPoint no programa do sistema e o resto no browser.')))}`,
     botoes: [
-      { id: 'auto', texto: marca('auto') + 'Automático', principal: atual === 'auto' },
-      { id: 'sistema', texto: marca('sistema') + 'Programa do sistema', principal: atual === 'sistema' },
+      { id: 'auto', texto: marca('auto') + tx('Automático'), principal: atual === 'auto' },
+      { id: 'sistema', texto: marca('sistema') + tx('Programa do sistema'), principal: atual === 'sistema' },
       { id: 'browser', texto: marca('browser') + 'Browser', principal: atual === 'browser' },
-      { id: 'interna', texto: marca('interna') + 'Janela interna', principal: atual === 'interna' },
+      { id: 'interna', texto: marca('interna') + tx('Janela interna'), principal: atual === 'interna' },
     ],
   });
   if (!escolha) return;
   definirPrefAbrir(origem, escolha);
   const sel = document.getElementById(origem === 'gd' ? 'selAbrirGd' : 'selAbrirTd');
   if (sel) sel.value = escolha;
-  toast('Predefinição guardada para o ' + nomeOrigem + '.');
+  toast(tx('Predefinição guardada para o {}.', nomeOrigem));
 }
 
 function preferInternalAsDefault(it) {
@@ -96,9 +94,9 @@ const docEd = {
 function updateDocStatusBadge() {
   const st = document.getElementById('docEdStatus');
   if (!st) return;
-  if (docEd.saving) { st.textContent = 'A guardar...'; st.className = 'pill warn'; }
-  else if (docEd.dirty) { st.textContent = '● Alterações por guardar'; st.className = 'pill warn'; }
-  else { st.textContent = '✓ Guardado'; st.className = 'pill ok'; }
+  if (docEd.saving) { st.textContent = tx('A guardar...'); st.className = 'pill warn'; }
+  else if (docEd.dirty) { st.textContent = tx('● Alterações por guardar'); st.className = 'pill warn'; }
+  else { st.textContent = tx('✓ Guardado'); st.className = 'pill ok'; }
 }
 
 function markDocDirty() {
@@ -121,28 +119,28 @@ async function openDocEditor(it) {
   const dl = document.getElementById('docEdDownload');
   dl.href = encPath(it.path) + '?download=1';
   dl.setAttribute('download', it.name);
-  document.getElementById('docEdBody').innerHTML = '<div class="empty">A carregar documento...</div>';
+  document.getElementById('docEdBody').innerHTML = `<div class="empty">${txH('A carregar documento...')}</div>`;
   updateDocStatusBadge();
   document.getElementById('docEditorModal').classList.add('show');
   try {
     const r = await api('/_api/doc/read?path=' + encodeURIComponent(it.path));
     docEd.kind = r.kind;
     if (r.kind === 'xlsx') {
-      docEd.sheets = (r.sheets || [{ name: 'Folha1', rows: [['']] }]).map(sh => {
+      docEd.sheets = (r.sheets || [{ name: tx('Folha1'), rows: [['']] }]).map(sh => {
         const rows = (sh.rows || []).map(row => [...row]);
         while (rows.length < 15) rows.push([]);
         const cols = Math.max(8, ...rows.map(rw => rw.length));
         for (const rw of rows) while (rw.length < cols) rw.push('');
-        return { name: sh.name || 'Folha1', rows };
+        return { name: sh.name || tx('Folha1'), rows };
       });
       docEd.activeSheet = 0;
     } else if (r.kind === 'pptx') {
-      docEd.slides = (r.slides && r.slides.length) ? r.slides.map((s, i) => ({ index: i + 1, title: s.title || '', text: s.text || '' })) : [{ index: 1, title: 'Diapositivo 1', text: '' }];
+      docEd.slides = (r.slides && r.slides.length) ? r.slides.map((s, i) => ({ index: i + 1, title: s.title || '', text: s.text || '' })) : [{ index: 1, title: tx('Diapositivo 1'), text: '' }];
       docEd.activeSlide = 0;
     }
     renderDocEditor(r);
   } catch (e) {
-    document.getElementById('docEdBody').innerHTML = '<div class="empty"><h3>Erro ao abrir documento</h3><p>' + esc(e.message) + '</p></div>';
+    document.getElementById('docEdBody').innerHTML = `<div class="empty"><h3>${txH('Erro ao abrir documento')}</h3><p>${esc(e.message)}</p></div>`;
   }
 }
 
@@ -154,18 +152,7 @@ function renderDocEditor(data) {
     return;
   }
   if (docEd.kind === 'docx') {
-    body.innerHTML = ''
-      + '<div class="doc-toolbar">'
-      + '<button class="btn sm" type="button" onclick="docFmt(\'formatBlock\',\'H1\')"><b>H1</b></button>'
-      + '<button class="btn sm" type="button" onclick="docFmt(\'formatBlock\',\'H2\')"><b>H2</b></button>'
-      + '<button class="btn sm" type="button" onclick="docFmt(\'formatBlock\',\'P\')">Normal</button>'
-      + '<button class="btn sm" type="button" onclick="docFmt(\'bold\')"><b>B</b></button>'
-      + '<button class="btn sm" type="button" onclick="docFmt(\'italic\')"><i>I</i></button>'
-      + '<button class="btn sm" type="button" onclick="docFmt(\'underline\')"><u>U</u></button>'
-      + '<button class="btn sm" type="button" onclick="docFmt(\'insertUnorderedList\')">• Lista</button>'
-      + '<button class="btn sm" type="button" onclick="docInsertTable()">⊞ Tabela</button>'
-      + '</div>'
-      + '<div id="docRichPaper" class="doc-paper" contenteditable="true" oninput="markDocDirty()"></div>';
+    body.innerHTML = `<div class="doc-toolbar"><button class="btn sm" type="button" onclick="docFmt('formatBlock','H1')"><b>H1</b></button><button class="btn sm" type="button" onclick="docFmt('formatBlock','H2')"><b>H2</b></button><button class="btn sm" type="button" onclick="docFmt('formatBlock','P')">Normal</button><button class="btn sm" type="button" onclick="docFmt('bold')"><b>B</b></button><button class="btn sm" type="button" onclick="docFmt('italic')"><i>I</i></button><button class="btn sm" type="button" onclick="docFmt('underline')"><u>U</u></button><button class="btn sm" type="button" onclick="docFmt('insertUnorderedList')">${txH('• Lista')}</button><button class="btn sm" type="button" onclick="docInsertTable()">${txH('⊞ Tabela')}</button></div><div id="docRichPaper" class="doc-paper" contenteditable="true" oninput="markDocDirty()"></div>`;
     document.getElementById('docRichPaper').innerHTML = data?.html || '<p></p>';
     return;
   }
@@ -185,7 +172,7 @@ function docFmt(cmd, val) {
 }
 function docInsertTable() {
   document.getElementById('docRichPaper')?.focus();
-  const tbl = '<table><tr><th>Coluna 1</th><th>Coluna 2</th></tr><tr><td></td><td></td></tr></table><p></p>';
+  const tbl = `<table><tr><th>${txH('Coluna 1')}</th><th>${txH('Coluna 2')}</th></tr><tr><td></td><td></td></tr></table><p></p>`;
   try { document.execCommand('insertHTML', false, tbl); } catch {}
   markDocDirty();
 }
@@ -220,16 +207,10 @@ function renderSheetEditor() {
     tbl += '</tr>';
   });
   tbl += '</tbody></table>';
-  document.getElementById('docEdBody').innerHTML = ''
-    + '<div class="doc-toolbar"><div class="sheet-tabs">' + tabsHtml
-    + '<button class="btn sm" onclick="addSheetTab()">+ Folha</button>'
-    + '<button class="btn sm" onclick="addSheetRow()">+ Linha</button>'
-    + '<button class="btn sm" onclick="addSheetCol()">+ Coluna</button>'
-    + '</div></div>'
-    + '<div class="sheet-wrap">' + tbl + '</div>';
+  document.getElementById('docEdBody').innerHTML = `<div class="doc-toolbar"><div class="sheet-tabs">${tabsHtml}<button class="btn sm" onclick="addSheetTab()">${txH('+ Folha')}</button><button class="btn sm" onclick="addSheetRow()">${txH('+ Linha')}</button><button class="btn sm" onclick="addSheetCol()">${txH('+ Coluna')}</button></div></div><div class="sheet-wrap">${tbl}</div>`;
 }
 function addSheetTab() {
-  const nome = prompt('Nome da nova folha:', 'Folha' + (docEd.sheets.length + 1));
+  const nome = prompt(tx('Nome da nova folha:'), tx('Folha') + (docEd.sheets.length + 1));
   if (!nome || !nome.trim()) return;
   const rows = Array.from({ length: 12 }, () => Array(8).fill(''));
   docEd.sheets.push({ name: nome.trim().slice(0, 31), rows });
@@ -253,24 +234,13 @@ function addSheetCol() {
 
 function renderSlideEditor() {
   const cur = docEd.slides[docEd.activeSlide] || docEd.slides[0];
-  const thumbs = docEd.slides.map((s, i) => '<button class="slide-thumb ' + (i === docEd.activeSlide ? 'active' : '') + '" onclick="docEd.activeSlide=' + i + ';renderSlideEditor()"><b>' + (i + 1) + '.</b> ' + esc(s.title || 'Sem título') + '</button>').join('');
-  document.getElementById('docEdBody').innerHTML = ''
-    + '<div class="doc-toolbar">'
-    + '<button class="btn sm primary" onclick="addSlideItem()">+ Novo Diapositivo</button>'
-    + '<button class="btn sm danger" onclick="removeSlideItem()" ' + (docEd.slides.length <= 1 ? 'disabled' : '') + '>🗑 Apagar Diapositivo</button>'
-    + '<span style="margin-left:auto;font-size:12px;color:var(--muted)">Diapositivo ' + (docEd.activeSlide + 1) + ' de ' + docEd.slides.length + '</span>'
-    + '</div>'
-    + '<div class="slide-layout">'
-    + '<div class="slide-list">' + thumbs + '</div>'
-    + '<div class="slide-canvas">'
-    + '<input id="slideTitleInp" placeholder="Título do diapositivo..." oninput="docEd.slides[docEd.activeSlide].title=this.value;markDocDirty()">'
-    + '<textarea id="slideTextInp" placeholder="Conteúdo do diapositivo (um ponto por linha)..." oninput="docEd.slides[docEd.activeSlide].text=this.value;markDocDirty()"></textarea>'
-    + '</div></div>';
+  const thumbs = docEd.slides.map((s, i) => '<button class="slide-thumb ' + (i === docEd.activeSlide ? 'active' : '') + '" onclick="docEd.activeSlide=' + i + ';renderSlideEditor()"><b>' + (i + 1) + '.</b> ' + esc(s.title || tx('Sem título')) + '</button>').join('');
+  document.getElementById('docEdBody').innerHTML = `<div class="doc-toolbar"><button class="btn sm primary" onclick="addSlideItem()">${txH('+ Novo Diapositivo')}</button><button class="btn sm danger" onclick="removeSlideItem()" ${(docEd.slides.length <= 1 ? 'disabled' : '')}>${txH('🗑 Apagar Diapositivo')}</button><span style="margin-left:auto;font-size:12px;color:var(--muted)">${txH('Diapositivo {} de {}', (docEd.activeSlide + 1), docEd.slides.length)}</span></div><div class="slide-layout"><div class="slide-list">${thumbs}</div><div class="slide-canvas"><input id="slideTitleInp" placeholder="${txH('Título do diapositivo...')}" oninput="docEd.slides[docEd.activeSlide].title=this.value;markDocDirty()"><textarea id="slideTextInp" placeholder="${txH('Conteúdo do diapositivo (um ponto por linha)...')}" oninput="docEd.slides[docEd.activeSlide].text=this.value;markDocDirty()"></textarea></div></div>`;
   document.getElementById('slideTitleInp').value = cur.title || '';
   document.getElementById('slideTextInp').value = cur.text || '';
 }
 function addSlideItem() {
-  docEd.slides.push({ index: docEd.slides.length + 1, title: 'Diapositivo ' + (docEd.slides.length + 1), text: '' });
+  docEd.slides.push({ index: docEd.slides.length + 1, title: tx('Diapositivo {}', (docEd.slides.length + 1)), text: '' });
   docEd.activeSlide = docEd.slides.length - 1;
   markDocDirty();
   renderSlideEditor();
@@ -296,14 +266,14 @@ async function saveDocEditor(silent = false) {
     else if (docEd.kind === 'pptx') payload.slides = docEd.slides;
     await api('/_api/doc/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     docEd.dirty = false;
-    if (!silent) toast('Documento guardado na nuvem: ' + docEd.name);
+    if (!silent) toast(tx('Documento guardado na nuvem: {}', docEd.name));
     if (document.body.classList.contains('standalone-win')) {
       try { if (window.opener && !window.opener.closed) window.opener.loadList?.(); } catch {}
     } else {
       loadList();
     }
   } catch (e) {
-    toast('Erro ao guardar documento: ' + e.message, 5000);
+    toast(tx('Erro ao guardar documento: {}', tx(e.message)), 5000);
   } finally {
     docEd.saving = false;
     updateDocStatusBadge();
@@ -312,17 +282,17 @@ async function saveDocEditor(silent = false) {
 
 function popoutCurrentDoc() {
   if (!docEd.path) return;
-  if (docEd.dirty && !confirm('Guarde primeiro ou confirme: abrir em nova janela agora sem as alterações por guardar?')) return;
+  if (docEd.dirty && !confirm(tx('Guarde primeiro ou confirme: abrir em nova janela agora sem as alterações por guardar?'))) return;
   if (openStandaloneDocWindow({ path: docEd.path, name: docEd.name }, 'doc')) {
     docEd.dirty = false;
     closeDocEditor();
   } else {
-    toast('O navegador bloqueou a nova janela popup.');
+    toast(tx('O navegador bloqueou a nova janela popup.'));
   }
 }
 
 function closeDocEditor() {
-  if (docEd.dirty && !confirm('Tem alterações por guardar. Fechar mesmo assim?')) return;
+  if (docEd.dirty && !confirm(tx('Tem alterações por guardar. Fechar mesmo assim?'))) return;
   clearTimeout(docEd.autoTimer);
   docEd.open = false;
   docEd.dirty = false;
@@ -335,10 +305,10 @@ function closeDocEditor() {
 }
 
 async function createNewDoc(kind) {
-  if (!state.writable || !state.loggedIn) { toast('Ligue uma conta e abra uma pasta primeiro.'); return; }
+  if (!state.writable || !state.loggedIn) { toast(tx('Ligue uma conta e abra uma pasta primeiro.')); return; }
   const extMap = { docx: '.docx', xlsx: '.xlsx', pptx: '.pptx', text: '.txt' };
-  const defMap = { docx: 'Documento', xlsx: 'Folha', pptx: 'Apresentacao', text: 'Notas' };
-  const raw = prompt('Nome do novo ficheiro (' + extMap[kind] + '):', defMap[kind] + extMap[kind]);
+  const defMap = { docx: tx('Documento'), xlsx: tx('Folha'), pptx: tx('Apresentacao'), text: tx('Notas') };
+  const raw = prompt(tx('Nome do novo ficheiro ({}):', extMap[kind]), defMap[kind] + extMap[kind]);
   if (!raw || !raw.trim()) return;
   let fname = raw.trim().replace(/[\\/]/g, '_');
   if (!fname.includes('.')) fname += extMap[kind];
@@ -346,7 +316,7 @@ async function createNewDoc(kind) {
   const base = tgt ? (tgt.basePath === '/' ? '' : tgt.basePath) : (state.path === '/' ? '' : state.path);
   const fullPath = base + '/' + fname;
   try {
-    await emCurso('A criar ' + fname + '…', async function () {
+    await emCurso(tx('A criar {}…', fname), async function () {
       await api('/_api/doc/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -357,25 +327,25 @@ async function createNewDoc(kind) {
     if (!openStandaloneDocWindow({ path: fullPath, name: fname }, 'doc')) {
       await openDocEditor({ path: fullPath, name: fname });
     }
-  } catch (e) { toast('Erro ao criar documento: ' + e.message, 5000); }
+  } catch (e) { toast(tx('Erro ao criar documento: {}', tx(e.message)), 5000); }
 }
 
 // Clique direito → "Novo ficheiro de texto": cria logo o .txt na pasta de destino e abre o
 // Renomear com o nome selecionado, como no Explorador do Windows.
 async function novoFicheiroTexto() {
-  if (!state.writable || !state.loggedIn) { toast('Ligue uma conta e abra uma pasta primeiro.'); return; }
+  if (!state.writable || !state.loggedIn) { toast(tx('Ligue uma conta e abra uma pasta primeiro.')); return; }
   const tgt = resolveWriteTarget();
   const base = tgt ? (tgt.basePath === '/' ? '' : tgt.basePath) : (state.path === '/' ? '' : state.path);
   const usados = new Set(state.items.map(function (it) { return String(it.name).toLowerCase(); }));
-  let fname = 'Novo ficheiro de texto.txt';
-  for (let n = 2; usados.has(fname.toLowerCase()); n++) fname = 'Novo ficheiro de texto (' + n + ').txt';
+  let fname = tx('Novo ficheiro de texto.txt');
+  for (let n = 2; usados.has(fname.toLowerCase()); n++) fname = tx('Novo ficheiro de texto ({}).txt', n);
   const fullPath = base + '/' + fname;
   try {
     await api('/_api/doc/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: fullPath, kind: 'text', title: fname.replace(/\.txt$/, '') }) });
     await loadList();
     const idx = state.items.findIndex(function (it) { return it.name === fname; });
-    if (idx >= 0) openRename(idx); else toast('Criado: ' + fname);
-  } catch (e) { toast('Erro ao criar o ficheiro de texto: ' + e.message, 5000); }
+    if (idx >= 0) openRename(idx); else toast(tx('Criado: {}', fname));
+  } catch (e) { toast(tx('Erro ao criar o ficheiro de texto: {}', tx(e.message)), 5000); }
 }
 
 async function cancelTransfer(id) {
@@ -384,9 +354,9 @@ async function cancelTransfer(id) {
   if (t && state.pendingUpload && t.name === state.pendingUpload.nomeServidor) cancelPendingUpload();
   try {
     await api('/_api/transfer/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
-    toast('Transferência cancelada.');
+    toast(tx('Transferência cancelada.'));
     await loadStatus();
-  } catch (e) { toast('Erro ao cancelar: ' + e.message); }
+  } catch (e) { toast(tx('Erro ao cancelar: {}', tx(e.message))); }
 }
 function cancelPendingUpload() {
   if (state.pendingUploadXhr) { try { state.pendingUploadXhr.abort(); } catch {} }
@@ -407,7 +377,7 @@ window.addEventListener('dragenter', (e) => {
   if (state.writable && state.loggedIn) {
     const tgt = resolveWriteTarget();
     const ov = document.getElementById('dropOverlay');
-    ov.textContent = 'Largue aqui para enviar para ' + (tgt ? ((tgt.kind === 'gdrive' ? '☁️ ' : '✈️ ') + tgt.label) : 'esta pasta') + ' (' + state.path + ')';
+    ov.textContent = tx('Largue aqui para enviar para {} ({})', (tgt ? ((tgt.kind === 'gdrive' ? '☁️ ' : '✈️ ') + tgt.label) : tx('esta pasta')), state.path);
     ov.classList.add('show');
   }
 });
@@ -495,7 +465,7 @@ function closeAbout() {
 
 async function openStandalonePopup(mode, popPath) {
   document.body.classList.add('standalone-win');
-  const fname = String(popPath || '').split('/').pop() || 'Documento';
+  const fname = String(popPath || '').split('/').pop() || tx('Documento');
   document.title = fname + ' — {{APP_NOME}}';
   const popBtn = document.getElementById('btnDocPopout');
   if (popBtn) popBtn.style.display = 'none';
@@ -512,19 +482,8 @@ async function openStandalonePopup(mode, popPath) {
     ? htmlVisorImagem(popPath)
     : (isFrame
       ? '<iframe src="' + url + '"></iframe>'
-      : '<div class="empty"><div style="font-size:52px">📄</div><h3 translate="no">' + esc(fname) + '</h3>'
-        + '<p>Este tipo de ficheiro não tem pré-visualização embutida direta.</p>'
-        + '<div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">'
-        + '<a class="btn primary" href="' + url + '" target="_blank" rel="noopener">🌐 Abrir direto</a>'
-        + '<a class="btn ok" href="' + url + '?download=1" download="' + esc(fname) + '">↓ Descarregar</a>'
-        + '</div></div>');
-  sv.innerHTML = '<div class="sv-hd"><b translate="no" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📄 ' + esc(fname) + '</b>'
-    + '<div style="display:flex;gap:8px;align-items:center">'
-    + (isImg ? '<button class="btn sm" data-cast-btn onclick="abrirTransmitir(event)" title="Transmitir para a TV (Chromecast ou DLNA)">' + ICONE_CAST + ' <span>Transmitir</span></button>' : '')
-    + '<a class="btn primary sm" href="' + url + '?download=1" download="' + esc(fname) + '">↓ Descarregar</a>'
-    + '<button class="btn sm" onclick="window.close()">✕</button>'
-    + '</div></div>'
-    + '<div class="sv-bd">' + bodyHtml + '</div>';
+      : `<div class="empty"><div style="font-size:52px">📄</div><h3 translate="no">${esc(fname)}</h3><p>${txH('Este tipo de ficheiro não tem pré-visualização embutida direta.')}</p><div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap"><a class="btn primary" href="${url}" target="_blank" rel="noopener">${txH('🌐 Abrir direto')}</a><a class="btn ok" href="${url}?download=1" download="${esc(fname)}">${txH('↓ Descarregar')}</a></div></div>`);
+  sv.innerHTML = `<div class="sv-hd"><b translate="no" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📄 ${esc(fname)}</b><div style="display:flex;gap:8px;align-items:center">${(isImg ? `<button class="btn sm" data-cast-btn onclick="abrirTransmitir(event)" title="${txH('Transmitir para a TV (Chromecast ou DLNA)')}">${ICONE_CAST} <span>${txH('Transmitir')}</span></button>` : '')}<a class="btn primary sm" href="${url}?download=1" download="${esc(fname)}">${txH('↓ Descarregar')}</a><button class="btn sm" onclick="window.close()">✕</button></div></div><div class="sv-bd">${bodyHtml}</div>`;
   sv.classList.add('show');
   if (isImg) { cast.imgAtual = popPath; filaImagensDaJanela(popPath); }
 }

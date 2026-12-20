@@ -246,7 +246,7 @@ async function montarComRclone({
     `bearer_token=${token}`,
   ], { encoding: 'utf8', windowsHide: true });
   if (cp.status !== 0) {
-    throw new Error('rclone config create falhou: ' + (cp.stderr || cp.stdout || '').trim());
+    throw new Error(`rclone config create falhou: ${(cp.stderr || cp.stdout || '').trim()}`);
   }
 
   const args = [
@@ -321,7 +321,7 @@ async function montarComRclone({
         return m;
       }
     }
-    throw new Error('Timeout à espera da montagem do disco virtual. ' + err.trim());
+    throw new Error(`Timeout à espera da montagem do disco virtual. ${err.trim()}`);
   })();
 
   const res = await Promise.race([pronto, falhou]);

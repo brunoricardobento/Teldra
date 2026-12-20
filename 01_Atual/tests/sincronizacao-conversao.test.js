@@ -300,7 +300,8 @@ async function run() {
     assert.strictEqual(t.conversao.seFalhar, 'nao-enviar');
     assert.strictEqual(s.comparar(par10.id).enviar.length, 0, 'não volta a ser tentado');
     s.tentarComErro(par10.id, 'mau.avi');
-    assert.ok(!fs.readdirSync(path.join(raiz10, conversao.PASTA_COM_ERRO), { recursive: true }).some((f) => /mau\.mp4$/.test(f)), '«Tentar de novo» apaga o MP4 com erro');
+    const ce10 = path.join(raiz10, conversao.PASTA_COM_ERRO);
+    assert.ok(!fs.existsSync(ce10) || !fs.readdirSync(ce10, { recursive: true }).some((f) => /mau\.mp4$/.test(f)), '«Tentar de novo» apaga o MP4 com erro (e a pasta, se ficar vazia)');
     s.definirConversao(par10.id, { ativo: true, guardarAoLado: true, seFalhar: 'enviar' });
     s.iniciar(par10.id);
     t = await ateTerminar(s);
@@ -344,6 +345,55 @@ async function run() {
     t = await ateTerminar(s);
     assert.ok(reg.enviados.includes('/Telegram/O/a/lento.mp4'));
   } finally { conversao.converter = convOrig; soltarConv(); }
+
+  // ---- 13. O disco do original desaparece a meio (caso real 20/12, X: USB caiu 58 s): pausa, não marca erro, retoma ----
+  const pc13 = path.join(dir, 'pc13'), pc13fora = path.join(dir, 'pc13-fora');
+  fs.mkdirSync(pc13);
+  video(path.join(pc13, 'v1.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
+  const par13 = s.guardarPar({ nome: 'Disco cai', local: pc13, destino: '/Telegram/D', modo: 'atualizar', conversao: { ativo: true, guardarAoLado: true } });
+  const conv13 = conversao.converter;
+  let caiu = false;
+  conversao.converter = async (...a) => {
+    if (!caiu) { caiu = true; fs.renameSync(pc13, pc13fora); throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' }); }
+    return conv13(...a);
+  };
+  try {
+    s.iniciar(par13.id);
+    let st13 = null;
+    for (let i = 0; i < 500 && !(st13 && st13.pausada); i++) { await esperar(10); st13 = s.estadoTarefa(par13.id); }
+    assert.ok(st13.pausada && st13.motivoPausa && st13.motivoPausa.tipo === 'origem', 'pausa por o disco ter desaparecido');
+    assert.strictEqual(st13.conversao.falhados, 0, 'não conta como vídeo com erro');
+    fs.renameSync(pc13fora, pc13);
+    t = await ateTerminar(s);
+    assert.ok(reg.enviados.includes('/Telegram/D/v1.mp4'), 'retomou sozinha e o vídeo converteu e subiu');
+    assert.strictEqual(s.listarComErro(par13.id).itens.length, 0);
+  } finally { conversao.converter = conv13; }
+
+  // ---- 14. Pausar suspende o ffmpeg a meio e retomar continua no mesmo ponto (pedido do Bruno, 20/12) ----
+  if (process.platform === 'linux') {
+    const pc14 = path.join(dir, 'pc14');
+    fs.mkdirSync(pc14);
+    const r14 = spawnSync(encontrarFerramentaMedia('ffmpeg'), ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=d=120:s=640x480:r=25',
+      '-f', 'lavfi', '-i', 'sine=d=120', '-shortest', '-c:v', 'mpeg4', '-q:v', '2', '-c:a', 'libmp3lame', path.join(pc14, 'longo.avi')]);
+    assert.strictEqual(r14.status, 0);
+    const par14 = s.guardarPar({ nome: 'Pausa', local: pc14, destino: '/Telegram/P', modo: 'atualizar', conversao: { ativo: true, guardarAoLado: true } });
+    s.iniciar(par14.id);
+    const tt = s.tarefas.get(par14.id);
+    for (let i = 0; i < 1000 && !(tt.conv.proc.cp && tt.conv.atual && tt.conv.atual.pct > 0); i++) await esperar(10);
+    assert.ok(tt.conv.proc.cp, 'há um ffmpeg a correr');
+    const estado = () => { try { return fs.readFileSync('/proc/' + tt.conv.proc.cp.pid + '/stat', 'utf8').split(') ')[1][0]; } catch { return '?'; } };
+    s.pausar(true, par14.id);
+    await esperar(300);
+    assert.strictEqual(estado(), 'T', 'o ffmpeg ficou suspenso');
+    const pct = tt.conv.atual.pct;
+    await esperar(1500);
+    assert.strictEqual(tt.conv.atual.pct, pct, 'a conversão não avança em pausa');
+    s.pausar(false, par14.id);
+    await esperar(300);
+    assert.notStrictEqual(estado(), 'T', 'retomou');
+    t = await ateTerminar(s, 120000);
+    assert.ok(reg.enviados.includes('/Telegram/P/longo.mp4'), 'acabou de converter e subiu');
+  }
 
   // ---- 5. Conversão desligada: os vídeos vão como estão ----
   const pc4 = path.join(dir, 'pc4');

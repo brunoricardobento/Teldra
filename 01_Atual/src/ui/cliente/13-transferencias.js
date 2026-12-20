@@ -4,10 +4,12 @@
 // O painel pergunta ao servidor sempre (1,5 s com trabalho, 4 s sem), por isso a caixa
 // volta a aparecer sozinha quando há uma pausa entre ficheiros.
 
+// Separador decimal da língua do painel (3,83 GB em PT; 3.83 GB em inglês e chinês).
+const SEP_DECIMAL = (function () { try { return (1.5).toLocaleString(typeof LOCALE === 'string' ? LOCALE : undefined).charAt(1) || ','; } catch (e) { return ','; } })();
 function bytesLegiveis(b) {
   b = Number(b) || 0;
-  if (b >= 1073741824) return (b / 1073741824).toFixed(2).replace('.', ',') + ' GB';
-  if (b >= 1048576) return (b / 1048576).toFixed(1).replace('.', ',') + ' MB';
+  if (b >= 1073741824) return (b / 1073741824).toFixed(2).replace('.', SEP_DECIMAL) + ' GB';
+  if (b >= 1048576) return (b / 1048576).toFixed(1).replace('.', SEP_DECIMAL) + ' MB';
   if (b >= 1024) return Math.round(b / 1024) + ' KB';
   return b + ' B';
 }
@@ -64,7 +66,7 @@ async function comOperacao(rotulo, fn) {
   try {
     return await fn(op.id, op.ctrl.signal);
   } catch (e) {
-    if (e && e.name === 'AbortError') { toast('Pedido cancelado. O que já estava feito no Telegram fica feito.', 5000); try { loadList(); } catch (e2) {} return null; }
+    if (e && e.name === 'AbortError') { toast(tx('Pedido cancelado. O que já estava feito no Telegram fica feito.'), 5000); try { loadList(); } catch (e2) {} return null; }
     throw e;
   } finally {
     clearTimeout(tVer); clearInterval(relogio);
@@ -85,12 +87,18 @@ function linhaOperacao(op) {
   const seg = Math.round((Date.now() - op.inicio) / 1000);
   const temPct = op.total > 0;
   const pct = temPct ? Math.min(100, Math.round((op.feitos / op.total) * 100)) : 0;
-  const det = (op.aCancelar ? 'A cancelar… ' : '') + (temPct ? op.feitos + ' de ' + op.total + ' ficheiro' + (op.total === 1 ? '' : 's') + ' · ' : 'À espera do Telegram · ') + seg + ' s';
-  const b = '<button class="tray-cancel" data-op="' + esc(op.id) + '" onclick="event.stopPropagation();cancelarOperacao(this.dataset.op)" title="Cancelar pedido">✕</button>';
+  const det = (op.aCancelar ? tx('A cancelar… ') : '') + (temPct ? (op.total === 1 ? tx('{} de {} ficheiro · ', op.feitos, op.total) : tx('{} de {} ficheiros · ', op.feitos, op.total)) : tx('À espera do Telegram · ')) + seg + ' s';
+  const b = `<button class="tray-cancel" data-op="${esc(op.id)}" onclick="event.stopPropagation();cancelarOperacao(this.dataset.op)" title="${txH('Cancelar pedido')}">✕</button>`;
   return '<div class="tray-item"><div class="tray-row-hd"><span class="tray-nome" translate="no" title="' + esc(op.rotulo) + '">' + esc(op.rotulo) + '</span>'
     + '<span style="display:flex;align-items:center;gap:6px">' + (temPct ? '<span>' + pct + '%</span>' : '') + b + '</span></div>'
     + '<div class="tray-det">' + esc(det) + '</div>'
     + '<div class="bar' + (temPct ? '' : ' bar-indef') + '"><div style="width:' + (temPct ? pct : 35) + '%"></div></div></div>';
+}
+
+/** «à espera da tua escolha (vídeo H.264 nível 5.2)»: o motivo vem do servidor em português; traduz-se à parte (motivoVideo). */
+function rotuloTipoTransferencia(tipo) {
+  const m = /^(à espera da tua escolha \(vídeo )([\s\S]+)(\))$/.exec(String(tipo || ''));
+  return m ? m[1] + motivoVideo(m[2]) + m[3] : tipo;
 }
 
 /** Pergunta simples com botões. Devolve o valor do botão escolhido, ou null se fechar. */
@@ -111,8 +119,12 @@ function escolher(titulo, texto, botoes) {
   });
 }
 
-function linhaTransferencia(nome, pct, detalhe, botao) {
-  return '<div class="tray-item"><div class="tray-row-hd"><span class="tray-nome" translate="no" title="' + esc(nome) + '">' + esc(nome) + '</span>'
+// tipo (opcional): «a descarregar», «a transmitir»… fica fora do translate="no", para passar pelas traduções; o nome não.
+function linhaTransferencia(nome, pct, detalhe, botao, tipo) {
+  const cab = tipo
+    ? '<span class="tray-nome"><span>' + esc(rotuloTipoTransferencia(tipo)) + '</span>: <span translate="no" title="' + esc(nome) + '">' + esc(nome) + '</span></span>'
+    : '<span class="tray-nome" translate="no" title="' + esc(nome) + '">' + esc(nome) + '</span>';
+  return '<div class="tray-item"><div class="tray-row-hd">' + cab
     + '<span style="display:flex;align-items:center;gap:6px"><span>' + pct + '%</span>' + (botao || '') + '</span></div>'
     + (detalhe ? '<div class="tray-det">' + esc(detalhe) + '</div>' : '')
     + '<div class="bar"><div style="width:' + pct + '%"></div></div></div>';
@@ -126,21 +138,21 @@ function horaCurta(ms) { const d = new Date(ms), z = n => String(n).padStart(2, 
 function detalheFlood(u) {
   if (!u) return '';
   return u.recuperadoEm
-    ? 'O Telegram pediu ' + u.segundos + ' s às ' + horaCurta(u.em) + '. Envios em pausa ' + u.pausaSeg + ' s; ritmo normal reposto às ' + horaCurta(u.recuperadoEm) + '.'
-    : 'O Telegram pediu ' + u.segundos + ' s às ' + horaCurta(u.em) + '. Envios em pausa ' + u.pausaSeg + ' s; depois retomam com 1 worker e sobem até ' + (u.workersMax || 1) + '.';
+    ? tx('O Telegram pediu {} s às {}. Envios em pausa {} s; ritmo normal reposto às {}.', u.segundos, horaCurta(u.em), u.pausaSeg, horaCurta(u.recuperadoEm))
+    : tx('O Telegram pediu {} s às {}. Envios em pausa {} s; depois retomam com 1 worker e sobem até {}.', u.segundos, horaCurta(u.em), u.pausaSeg, (u.workersMax || 1));
 }
 // Limite de velocidade das contas sem Premium (FLOOD_PREMIUM_WAIT): não é abuso, só espera.
 function detalhePremium(lp) {
   if (!lp) return '';
-  return 'O Telegram limita a velocidade de envio das contas sem Premium depois de muitos GB enviados. O Teldra espera o que ele pede e continua. Pausas nos últimos minutos: ' + lp.vezes + '.';
+  return tx('O Telegram limita a velocidade de envio das contas sem Premium depois de muitos GB enviados. O Teldra espera o que ele pede e continua. Pausas nos últimos minutos: {}.', lp.vezes);
 }
 function linhaFlood(f, aberto) {
   if (!f) return '';
   let txt, cls = 'tray-flood';
-  if (f.pausaSeg > 0) { txt = '⏳ Pausa pedida pelo Telegram (FloodWait): retoma em ' + tempoLegivel(f.pausaSeg); cls += ' ativo'; }
-  else if (f.recuperando) txt = 'ⓘ Ritmo reduzido depois de um FloodWait: ' + f.recuperando.workers + ' de ' + f.recuperando.max + ' workers';
-  else if (f.ultimo) txt = 'ⓘ Houve um FloodWait às ' + horaCurta(f.ultimo.em);
-  else if (f.limitadoPremium) txt = 'ⓘ Velocidade limitada pelo Telegram (conta sem Premium)';
+  if (f.pausaSeg > 0) { txt = tx('⏳ Pausa pedida pelo Telegram (FloodWait): retoma em {}', tempoLegivel(f.pausaSeg)); cls += ' ativo'; }
+  else if (f.recuperando) txt = tx('ⓘ Ritmo reduzido depois de um FloodWait: {} de {} workers', f.recuperando.workers, f.recuperando.max);
+  else if (f.ultimo) txt = tx('ⓘ Houve um FloodWait às {}', horaCurta(f.ultimo.em));
+  else if (f.limitadoPremium) txt = tx('ⓘ Velocidade limitada pelo Telegram (conta sem Premium)');
   else return '';
   const det = f.ultimo ? detalheFlood(f.ultimo) : detalhePremium(f.limitadoPremium);
   return '<div class="' + cls + '" title="' + esc(det) + '">' + esc(txt) + '</div>'
@@ -168,59 +180,57 @@ function renderTray(active) {
       ? active.find(t => t.type === 'recebendo' && t.name === filaNomes[0]) : null;
     if (aLer) {
       const pctL = aLer.total ? Math.min(100, Math.round((aLer.done / aLer.total) * 100)) : 0;
-      const xL = aLer.cancelable ? '<button class="tray-cancel" data-tid="' + esc(aLer.id) + '" onclick="event.stopPropagation();cancelTransfer(this.dataset.tid)" title="Cancelar envio">✕</button>' : '';
+      const xL = aLer.cancelable ? `<button class="tray-cancel" data-tid="${esc(aLer.id)}" onclick="event.stopPropagation();cancelTransfer(this.dataset.tid)" title="${txH('Cancelar envio')}">✕</button>` : '';
       partes.push('<div class="tray-pano">'
-        + '<div class="tray-row-hd"><b>' + esc('↑ A enviar: ' + aLer.name) + '</b><span style="display:flex;align-items:center;gap:6px"><span>' + pctL + '%</span>' + xL + '</span></div>'
-        + '<div class="tray-det">' + esc('A ler do disco: ' + bytesLegiveis(aLer.done) + ' de ' + bytesLegiveis(aLer.total)) + '</div>'
+        + '<div class="tray-row-hd"><b>' + esc(tx('↑ A enviar: {}', aLer.name)) + '</b><span style="display:flex;align-items:center;gap:6px"><span>' + pctL + '%</span>' + xL + '</span></div>'
+        + '<div class="tray-det">' + esc(tx('A ler do disco: {} de {}', bytesLegiveis(aLer.done), bytesLegiveis(aLer.total))) + '</div>'
         + '<div class="bar bar-global"><div style="width:' + pctL + '%"></div></div></div>');
       if (state.flood) partes.push(linhaFlood(state.flood, aberto));
       return aLer.id;
     }
     let titulo, linha2;
     if (p.terminado) {
-      titulo = '✓ Envios concluídos: ' + p.ficheirosFeitos + ' ficheiro' + (p.ficheirosFeitos === 1 ? '' : 's');
-      linha2 = bytesLegiveis(p.bytesFeitos) + (p.falhados ? ' · ' + p.falhados + ' com erro' : '');
+      titulo = p.ficheirosFeitos === 1 ? tx('✓ Envios concluídos: {} ficheiro', p.ficheirosFeitos) : tx('✓ Envios concluídos: {} ficheiros', p.ficheirosFeitos);
+      linha2 = bytesLegiveis(p.bytesFeitos) + (p.falhados ? tx(' · {} com erro', p.falhados) : '');
     } else {
-      titulo = unico ? '↑ A enviar: ' + (emCurso[0].nome || '…')
-        : '↑ A enviar: ' + p.ficheirosFeitos + ' de ' + p.ficheirosTotal + ' ficheiro' + (p.ficheirosTotal === 1 ? '' : 's') + (faltam ? ' (faltam ' + faltam + ')' : '');
-      linha2 = bytesLegiveis(p.bytesFeitos) + ' de ' + bytesLegiveis(p.bytesTotal) + (p.filaSemTamanho ? '+' : '')
-        + (p.velocidade > 0 ? ' · ' + bytesLegiveis(p.velocidade) + '/s' : '')
-        + (p.segundosRestantes != null ? ' · faltam ~' + tempoLegivel(p.segundosRestantes) : (p.velocidade > 0 ? '' : ' · a calcular o tempo…'));
+      titulo = unico ? tx('↑ A enviar: {}', (emCurso[0].nome || '…'))
+        : (p.ficheirosTotal === 1 ? tx('↑ A enviar: {} de {} ficheiro', p.ficheirosFeitos, p.ficheirosTotal) : tx('↑ A enviar: {} de {} ficheiros', p.ficheirosFeitos, p.ficheirosTotal)) + (faltam ? tx(' (faltam {})', faltam) : '');
+      linha2 = tx('{} de {}', bytesLegiveis(p.bytesFeitos), bytesLegiveis(p.bytesTotal) + (p.filaSemTamanho ? '+' : '')) + (p.velocidade > 0 ? ' · ' + bytesLegiveis(p.velocidade) + '/s' : '') + (p.segundosRestantes != null ? tx(' · faltam ~{}', tempoLegivel(p.segundosRestantes)) : (p.velocidade > 0 ? '' : tx(' · a calcular o tempo…')));
     }
-    const xUnico = unico && emCurso[0].cancelavel ? '<button class="tray-cancel" data-tid="' + esc(emCurso[0].id) + '" onclick="event.stopPropagation();cancelarEnvio(this.dataset.tid)" title="Cancelar envio">✕</button>' : '';
-    partes.push('<div class="tray-pano" onclick="alternarTray()" title="' + (aberto ? 'Esconder a lista' : 'Ver a lista de envios') + '">'
+    const xUnico = unico && emCurso[0].cancelavel ? `<button class="tray-cancel" data-tid="${esc(emCurso[0].id)}" onclick="event.stopPropagation();cancelarEnvio(this.dataset.tid)" title="${txH('Cancelar envio')}">✕</button>` : '';
+    partes.push('<div class="tray-pano" onclick="alternarTray()" title="' + (aberto ? tx('Esconder a lista') : tx('Ver a lista de envios')) + '">'
       + '<div class="tray-row-hd"><b>' + esc(titulo) + '</b><span style="display:flex;align-items:center;gap:6px"><span>' + p.pct + '%</span>' + (unico ? xUnico : '<span class="tray-seta">' + (aberto ? '▾' : '▸') + '</span>') + '</span></div>'
       + '<div class="tray-det">' + esc(linha2) + '</div>'
       + '<div class="bar bar-global"><div style="width:' + p.pct + '%"></div></div></div>');
 
     const fl = state.flood;
     if (fl) partes.push(linhaFlood(fl, aberto));
-    else if (!p.terminado && !emCurso.length && (p.fila || []).length && !state.pendingUpload) partes.push('<div class="tray-det">Entre ficheiros: a preparar o próximo envio…</div>');
+    else if (!p.terminado && !emCurso.length && (p.fila || []).length && !state.pendingUpload) partes.push(`<div class="tray-det">${txH('Entre ficheiros: a preparar o próximo envio…')}</div>`);
     if (unico) { /* the header already says it all, with its ✕ */ }
     else if (!aberto) {
       const atual = emCurso[0] || (p.fila && p.fila[0]);
-      if (atual && !p.terminado) partes.push('<div class="tray-det">Agora: ' + esc(atual.nome || '…') + (emCurso.length > 1 ? ' e mais ' + (emCurso.length - 1) : '') + '</div>');
+      if (atual && !p.terminado) partes.push(`<div class="tray-det">${txH('Agora: {}{}', esc(atual.nome || '…'), (emCurso.length > 1 ? tx(' e mais {}', (emCurso.length - 1)) : ''))}</div>`);
     } else {
       const lista = [];
       for (const t of emCurso) {
         const pct = t.total ? Math.min(100, Math.round((t.feito / t.total) * 100)) : 0;
-        const b = t.cancelavel ? '<button class="tray-cancel" data-tid="' + esc(t.id) + '" onclick="event.stopPropagation();cancelTransfer(this.dataset.tid)" title="Cancelar">✕</button>' : '';
-        lista.push(linhaTransferencia(t.nome, pct, bytesLegiveis(t.feito) + ' de ' + bytesLegiveis(t.total) + ' · a enviar', b));
+        const b = t.cancelavel ? `<button class="tray-cancel" data-tid="${esc(t.id)}" onclick="event.stopPropagation();cancelTransfer(this.dataset.tid)" title="${txH('Cancelar')}">✕</button>` : '';
+        lista.push(linhaTransferencia(t.nome, pct, tx('{} de {} · a enviar', bytesLegiveis(t.feito), bytesLegiveis(t.total)), b));
       }
       const u = state.pendingUpload;
       if (u) {
         const pctLocal = u.total ? Math.min(100, Math.round((u.done / u.total) * 100)) : 0;
         if (!emCurso.some(t => t.nome === u.nomeServidor)) {
-          const b = '<button class="tray-cancel" data-tid="" onclick="event.stopPropagation();cancelarEnvio(\'\')" title="Cancelar envio">✕</button>';
-          lista.push(linhaTransferencia(u.name, pctLocal, pctLocal >= 100 ? 'A preparar o envio para ' + (u.destino || 'a nuvem') + '…' : 'A passar para o servidor local…', b));
+          const b = `<button class="tray-cancel" data-tid="" onclick="event.stopPropagation();cancelarEnvio('')" title="${txH('Cancelar envio')}">✕</button>`;
+          lista.push(linhaTransferencia(u.name, pctLocal, pctLocal >= 100 ? tx('A preparar o envio para {}…', (u.destino || tx('a nuvem'))) : tx('A passar para o servidor local…'), b));
         }
       }
       const espera = (p.fila || []).filter(f => !f.aPreparar);
       if (espera.length) {
-        lista.push('<div class="tray-fila-hd">Em fila (' + (espera.length + (p.filaMais || 0)) + ')</div>');
+        lista.push(`<div class="tray-fila-hd">${txH('Em fila ({})', (espera.length + (p.filaMais || 0)))}</div>`);
         espera.slice(0, 60).forEach(f => lista.push('<div class="tray-fila"><span class="tray-nome">' + esc(f.nome || 'ficheiro') + '</span><span>' + (f.tamanho ? bytesLegiveis(f.tamanho) : '') + '</span></div>'));
         const resto = espera.length - 60 + (p.filaMais || 0);
-        if (resto > 0) lista.push('<div class="tray-det">… e mais ' + resto + '</div>');
+        if (resto > 0) lista.push(`<div class="tray-det">${txH('… e mais {}', resto)}</div>`);
       }
       if (lista.length) partes.push('<div class="tray-lista">' + lista.join('') + '</div>');
     }
@@ -232,8 +242,8 @@ function renderTray(active) {
     if (t.type === 'recebendo' && state.pendingUpload && t.name === state.pendingUpload.nomeServidor) continue;
     if (jaMostrado && t.id === jaMostrado) continue;
     const pct = t.total ? Math.min(100, Math.round((t.done / t.total) * 100)) : 0;
-    const b = t.cancelable ? '<button class="tray-cancel" data-tid="' + esc(t.id) + '" onclick="cancelTransfer(this.dataset.tid)" title="Cancelar transferência">✕</button>' : '';
-    partes.push(linhaTransferencia(t.type + ': ' + t.name, pct, '', b));
+    const b = t.cancelable ? `<button class="tray-cancel" data-tid="${esc(t.id)}" onclick="cancelTransfer(this.dataset.tid)" title="${txH('Cancelar transferência')}">✕</button>` : '';
+    partes.push(linhaTransferencia(t.name, pct, '', b, t.type));
   }
 
   // Operações do painel à espera do Telegram (com Cancelar), no topo.
@@ -255,13 +265,9 @@ function renderTray(active) {
 // Discreet line in the box, with «Enviar agora» (mounts the disk) and «Descartar».
 function linhasPendentesRclone() {
   return (state.pendentesRclone || []).map(function (x) {
-    const txt = '⏸ ' + bytesLegiveis(x.bytes) + ' por enviar de uma sessão anterior («' + x.nome + '»)';
-    const det = 'O Teldra foi fechado ou reiniciado a meio de uma cópia para este disco. A cópia está guardada na cache e fica à espera da sua decisão.';
-    return '<div class="tray-flood ativo tray-pend" title="' + esc(det) + '"><span class="tray-nome">' + esc(txt) + '</span>'
-      + '<span class="tray-pend-bts">'
-      + (x.podeEnviar ? '<button class="tray-bt" data-sub="' + esc(x.sub) + '" onclick="event.stopPropagation();enviarPendentesRclone(this.dataset.sub)">Enviar agora</button>' : '')
-      + '<button class="tray-bt" data-sub="' + esc(x.sub) + '" onclick="event.stopPropagation();descartarPendentesRclone(this.dataset.sub)">Descartar</button>'
-      + '</span></div>';
+    const txt = tx('⏸ {} por enviar de uma sessão anterior («{}»)', bytesLegiveis(x.bytes), x.nome);
+    const det = tx('O Teldra foi fechado ou reiniciado a meio de uma cópia para este disco. A cópia está guardada na cache e fica à espera da sua decisão.');
+    return `<div class="tray-flood ativo tray-pend" title="${esc(det)}"><span class="tray-nome">${esc(txt)}</span><span class="tray-pend-bts">${(x.podeEnviar ? `<button class="tray-bt" data-sub="${esc(x.sub)}" onclick="event.stopPropagation();enviarPendentesRclone(this.dataset.sub)">${txH('Enviar agora')}</button>` : '')}<button class="tray-bt" data-sub="${esc(x.sub)}" onclick="event.stopPropagation();descartarPendentesRclone(this.dataset.sub)">${txH('Descartar')}</button></span></div>`;
   });
 }
 // The same question in plain sight: a window when the panel finds one, until it is answered or put off.
@@ -296,26 +302,26 @@ async function responderPendentes(escolha) {
 async function enviarPendentesRclone(sub) {
   const x = (state.pendentesRclone || []).find(function (k) { return k.sub === sub; });
   try {
-    await emCurso('A retomar o envio para «' + (x ? x.nome : sub) + '»…', function () {
+    await emCurso(tx('A retomar o envio para «{}»…', (x ? x.nome : sub)), function () {
       return api('/_api/pendentes/enviar', { method: 'POST', body: JSON.stringify({ sub: sub }) });
     }, 'pendentes-' + sub);
     state.pendentesRclone = (state.pendentesRclone || []).filter(function (k) { return k.sub !== sub; });
     renderTray((state.status && state.status.active) || []);
     try { await loadStatus(); } catch (e) {}
-  } catch (e) { toast('Não foi possível montar o disco: ' + e.message, 8000); }
+  } catch (e) { toast(tx('Não foi possível montar o disco: {}', tx(e.message)), 8000); }
 }
 async function descartarPendentesRclone(sub, jaPerguntado) {
   const x = (state.pendentesRclone || []).find(function (k) { return k.sub === sub; });
   if (!x) return;
-  if (!jaPerguntado && !confirm('Descartar ' + bytesLegiveis(x.bytes) + ' por enviar para «' + x.nome + '»?\nA cópia guardada na cache é apagada, e também a parte que já tinha subido para o disco. O original no PC não é tocado.')) return;
+  if (!jaPerguntado && !confirm(tx('Descartar {} por enviar para «{}»?\nA cópia guardada na cache é apagada, e também a parte que já tinha subido para o disco. O original no PC não é tocado.', bytesLegiveis(x.bytes), x.nome))) return;
   try {
-    await emCurso('A descartar o envio por acabar…', function () {
+    await emCurso(tx('A descartar o envio por acabar…'), function () {
       return api('/_api/pendentes/descartar', { method: 'POST', body: JSON.stringify({ sub: sub }) });
     }, 'pendentes-' + sub);
     state.pendentesRclone = (state.pendentesRclone || []).filter(function (k) { return k.sub !== sub; });
     renderTray((state.status && state.status.active) || []);
     try { await loadList(); } catch (e) {}
-  } catch (e) { toast('Não foi possível descartar: ' + e.message, 8000); }
+  } catch (e) { toast(tx('Não foi possível descartar: {}', tx(e.message)), 8000); }
 }
 
 // ---------- Vigiar as transferências sempre ----------
@@ -350,7 +356,7 @@ async function lerTransferencias() {
     const bSinc = document.getElementById('btnSincronizarAgora');
     if (bSinc && bSinc.disabled !== !!r.releitura) {
       bSinc.disabled = !!r.releitura;
-      bSinc.textContent = r.releitura ? '⟳ A verificar…' : '⟳ Sincronizar agora';
+      bSinc.textContent = r.releitura ? tx('⟳ A verificar…') : tx('⟳ Sincronizar agora');
     }
     // O índice do servidor mudou (apagado ou mudado noutro aparelho, releitura do canal): volta a listar,
     // exceto enquanto se escreve um nome (fica para a volta seguinte).
@@ -391,8 +397,7 @@ function perguntarConflitos(conflitos, total, destino) {
     conflitoUi.decisoes = {};
     conflitoUi.resolver = resolve;
     const iguais = conflitos.filter(c => c.igual).length;
-    document.getElementById('conflitoResumo').textContent = conflitos.length + (conflitos.length === 1 ? ' ficheiro já existe' : ' ficheiros já existem')
-      + ' em ' + (destino || 'esta pasta') + (total ? ' (de ' + total + ' a enviar)' : '') + '.';
+    document.getElementById('conflitoResumo').textContent = (conflitos.length === 1 ? tx('{} ficheiro já existe em {}{}.', conflitos.length, (destino || tx('esta pasta')), (total ? tx(' (de {} a enviar)', total) : '')) : tx('{} ficheiros já existem em {}{}.', conflitos.length, (destino || tx('esta pasta')), (total ? tx(' (de {} a enviar)', total) : '')));
     const boxIg = document.getElementById('conflitoIguaisBox');
     boxIg.style.display = iguais ? 'flex' : 'none';
     document.getElementById('conflitoIguaisN').textContent = iguais;
@@ -412,7 +417,7 @@ function mostrarConflitoAtual() {
   const c = resto[0];
   document.getElementById('conflitoNome').textContent = c.rel;
   document.getElementById('conflitoExistente').textContent = bytesLegiveis(c.existente.tamanho) + ' · ' + dataLegivel(c.existente.mtime)
-    + (c.existente.incompleto ? ' · ⚠ ' + i18n('incompleto') + ' (' + c.existente.partesVisiveis + '/' + c.existente.partCount + ' ' + i18n('partes') + ')' : '');
+    + (c.existente.incompleto ? ' · ⚠ ' + tx('incompleto') + ' (' + c.existente.partesVisiveis + '/' + c.existente.partCount + ' ' + tx('partes') + ')' : '');
   document.getElementById('conflitoNovo').textContent = bytesLegiveis(c.novo.tamanho) + ' · ' + dataLegivel(c.novo.mtime);
   document.getElementById('conflitoIgualAviso').style.display = c.igual ? 'block' : 'none';
   // Envio cortado a meio do mesmo tamanho: o botão principal continua o envio (o servidor confirma que é o
@@ -423,11 +428,11 @@ function mostrarConflitoAtual() {
   const avisoInc = document.getElementById('conflitoIncompletoAviso');
   avisoInc.style.display = ex.incompleto ? 'block' : 'none';
   avisoInc.textContent = !ex.incompleto ? '' : continuar
-    ? i18n('O envio anterior ficou a meio. «Continuar envio» sobe só as partes em falta, se o ficheiro for o mesmo; se não for, envia-o inteiro.')
-    : i18n('O envio anterior ficou a meio e o ficheiro novo é diferente: «Substituir» envia-o inteiro e apaga o incompleto.');
+    ? tx('O envio anterior ficou a meio. «Continuar envio» sobe só as partes em falta, se o ficheiro for o mesmo; se não for, envia-o inteiro.')
+    : tx('O envio anterior ficou a meio e o ficheiro novo é diferente: «Substituir» envia-o inteiro e apaga o incompleto.');
   const bSub = document.getElementById('conflitoSubstituir');
-  bSub.textContent = continuar ? i18n('Continuar envio (faltam ' + faltam + ' partes)') : i18n('Substituir');
-  bSub.title = continuar ? i18n('Sobe só as partes que faltam') : i18n('O novo troca o que está no disco');
+  bSub.textContent = continuar ? tx('Continuar envio (faltam {} partes)', faltam) : tx('Substituir');
+  bSub.title = continuar ? tx('Sobe só as partes que faltam') : tx('O novo troca o que está no disco');
   document.getElementById('conflitoTodosN').textContent = resto.length > 1 ? '(' + resto.length + ')' : '';
   document.getElementById('conflitoTodosBox').style.display = resto.length > 1 ? 'flex' : 'none';
 }
@@ -450,5 +455,5 @@ function cancelarConflitos() {
   closeModal('conflitoModal');
   const r = conflitoUi.resolver; conflitoUi.resolver = null;
   if (r) r(null);
-  toast('Envio cancelado.');
+  toast(tx('Envio cancelado.'));
 }

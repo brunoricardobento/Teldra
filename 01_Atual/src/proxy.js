@@ -147,7 +147,7 @@ function abrirTunelHttp(px, ip, porta, timeoutMs = 10000) {
       const i = buf.indexOf('\r\n\r\n');
       if (i < 0) { if (buf.length > 16384) fim(new Error('Resposta inválida do proxy HTTP.')); return; }
       const linha = buf.slice(0, buf.indexOf('\r\n')).toString('latin1');
-      if (!/^HTTP\/\d(\.\d)?\s+200\b/.test(linha)) return fim(new Error('O proxy HTTP recusou a ligação: ' + linha));
+      if (!/^HTTP\/\d(\.\d)?\s+200\b/.test(linha)) return fim(new Error(`O proxy HTTP recusou a ligação: ${linha}`));
       fim(null, { sock, sobra: buf.slice(i + 4) });
     };
     sock.on('data', aoDados);

@@ -140,11 +140,11 @@ function atualizarBotoesVista() {
   });
 }
 function tipoLegivel(it) {
-  if (it.type === 'dir') return i18n(it.merged ? 'Pasta fundida' : 'Pasta de ficheiros');
+  if (it.type === 'dir') return tx(it.merged ? 'Pasta fundida' : 'Pasta de ficheiros');
   const n = String(it.name || '');
   const i = n.lastIndexOf('.');
   const ext = i > 0 && i < n.length - 1 ? n.slice(i + 1).toUpperCase() : '';
-  const base = i18n({ video: 'Vídeo', audio: 'Áudio', image: 'Imagem', doc: 'Documento' }[it.category] || 'Ficheiro');
+  const base = tx({ video: tx('Vídeo'), audio: tx('Áudio'), image: tx('Imagem'), doc: tx('Documento') }[it.category] || 'Ficheiro');
   return ext ? base + ' ' + ext : base;
 }
 function fmtDataCompleta(ms) {
@@ -206,11 +206,11 @@ function atributoLargar(it) {
 }
 function colunasDetalhes(mostrarPasta) {
   return [
-    { id: 'nome', titulo: 'Nome', ord: 'name' },
-    mostrarPasta ? { id: 'pasta', titulo: 'Pasta' } : null,
-    { id: 'mtime', titulo: 'Data de modificação', ord: 'mtime' },
-    { id: 'tipo', titulo: 'Tipo', ord: 'type' },
-    { id: 'tamanho', titulo: 'Tamanho', ord: 'size', num: true },
+    { id: 'nome', titulo: tx('Nome'), ord: 'name' },
+    mostrarPasta ? { id: 'pasta', titulo: tx('Pasta') } : null,
+    { id: 'mtime', titulo: tx('Data de modificação'), ord: 'mtime' },
+    { id: 'tipo', titulo: tx('Tipo'), ord: 'type' },
+    { id: 'tamanho', titulo: tx('Tamanho'), ord: 'size', num: true },
   ].filter(Boolean);
 }
 // A tabela só ocupa a largura das colunas (até Tamanho). O que sobra à direita é o fundo da
@@ -238,27 +238,13 @@ function renderDetalhes(el, mostrarPasta) {
     + '<th><input type="checkbox" class="chk" ' + (todos ? 'checked' : '') + ' onclick="toggleSelectAllChk(this.checked)"></th>'
     + cols.map(function (c) {
       const ativa = c.ord && state.sort === c.ord;
-      return '<th class="' + (c.ord ? 'ordenavel' : '') + (c.num ? ' num' : '') + '"'
-        + (c.ord ? ' onclick="ordenarPorColuna(\'' + c.ord + '\')" title="Ordenar por ' + esc(c.titulo) + '"' : '') + '>'
-        + esc(c.titulo) + (ativa ? '<span class="seta-ord">' + (state.sortDir === 'asc' ? '▲' : '▼') + '</span>' : '')
-        + '<span class="col-ajuste" onclick="event.stopPropagation()" onmousedown="iniciarAjusteColuna(event,\'' + c.id + '\')" ondblclick="reporColuna(event,\'' + c.id + '\')" title="Arraste para mudar a largura · duplo clique repõe"></span></th>';
+      return `<th class="${(c.ord ? 'ordenavel' : '')}${(c.num ? ' num' : '')}"${(c.ord ? ' onclick="ordenarPorColuna(\'' + c.ord + '\')" title="Ordenar por ' + esc(c.titulo) + '"' : '')}>${esc(c.titulo)}${(ativa ? '<span class="seta-ord">' + (state.sortDir === 'asc' ? '▲' : '▼') + '</span>' : '')}<span class="col-ajuste" onclick="event.stopPropagation()" onmousedown="iniciarAjusteColuna(event,'${c.id}')" ondblclick="reporColuna(event,'${c.id}')" title="${txH('Arraste para mudar a largura · duplo clique repõe')}"></span></th>`;
     }).join('')
     + '</tr></thead><tbody>';
   h += state.items.map(function (it, idx) {
     const sel = state.selected.has(it.path);
     const locPath = it.vParentDir || it.parentDir || '/';
-    return '<tr class="' + (sel ? 'selected' : '') + '" data-idx="' + idx + '" data-path="' + esc(it.path) + '"' + atributoLargar(it)
-      + ' draggable="true" onclick="onItemClick(event,' + idx + ')" ondblclick="openItem(' + idx + ')" oncontextmenu="openCtx(event,' + idx + ')">'
-      + '<td onclick="event.stopPropagation()"><input type="checkbox" class="chk" ' + (sel ? 'checked' : '') + ' onclick="toggleSelect(' + idx + ',event)"></td>'
-      + '<td class="c-nome" title="' + esc(it.name) + '"><div class="row-name">'
-      + '<button class="star-btn ' + (it.fav ? 'on' : '') + '" onclick="event.stopPropagation();toggleStar(' + idx + ')" title="Estrela">' + (it.fav ? '★' : '☆') + '</button>'
-      + '<span>' + fileEmoji(it.category) + '</span><span class="nome-txt" translate="no">' + esc(it.name) + '</span>'
-      + cloudBadgeHtml(it) + partesBadgeHtml(it)
-      + '</div></td>'
-      + (mostrarPasta ? '<td onclick="event.stopPropagation()" title="' + esc(locPath) + '"><span class="crumb" data-path="' + esc(locPath) + '" onclick="go(this.dataset.path)">📁 ' + esc(locPath === '/' ? i18n('Meu Drive') : locPath) + '</span></td>' : '')
-      + '<td>' + fmtDataCompleta(it.mtime) + '</td>'
-      + '<td>' + esc(tipoLegivel(it)) + '</td>'
-      + '<td class="num">' + (it.type === 'dir' ? '' : fmtBytes(it.size)) + '</td></tr>';
+    return `<tr class="${(sel ? 'selected' : '')}" data-idx="${idx}" data-path="${esc(it.path)}"${atributoLargar(it)} draggable="true" onclick="onItemClick(event,${idx})" ondblclick="openItem(${idx})" oncontextmenu="openCtx(event,${idx})"><td onclick="event.stopPropagation()"><input type="checkbox" class="chk" ${(sel ? 'checked' : '')} onclick="toggleSelect(${idx},event)"></td><td class="c-nome" title="${esc(it.name)}"><div class="row-name"><button class="star-btn ${(it.fav ? 'on' : '')}" onclick="event.stopPropagation();toggleStar(${idx})" title="${txH('Estrela')}">${(it.fav ? '★' : '☆')}</button><span>${fileEmoji(it.category)}</span><span class="nome-txt" translate="no">${esc(it.name)}</span>${cloudBadgeHtml(it)}${partesBadgeHtml(it)}</div></td>${(mostrarPasta ? '<td onclick="event.stopPropagation()" title="' + esc(locPath) + '"><span class="crumb" data-path="' + esc(locPath) + '" onclick="go(this.dataset.path)">📁 ' + esc(locPath === '/' ? tx('Meu Drive') : locPath) + '</span></td>' : '')}<td>${fmtDataCompleta(it.mtime)}</td><td>${esc(tipoLegivel(it))}</td><td class="num">${(it.type === 'dir' ? '' : fmtBytes(it.size))}</td></tr>`;
   }).join('');
   el.innerHTML = h + '</tbody></table>';
 }

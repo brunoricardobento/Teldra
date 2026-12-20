@@ -53,11 +53,11 @@ function desenharAtualizacoes(e) {
   if (btnP) btnP.disabled = !!e.aVerificar;
   const txt = document.getElementById('sobreAtualTxt');
   if (txt) {
-    if (e.aVerificar) txt.textContent = 'A procurar…';
-    else if (nova) txt.textContent = 'Versão nova disponível: ' + e.ultima + ' (tens a ' + e.versaoAtual + ').';
-    else if (e.erro && e.verificadoEm) txt.textContent = 'Não consegui contactar o GitHub. Tenta mais tarde.';
-    else if (e.verificadoEm) txt.textContent = 'O Teldra está atualizado (versão ' + e.versaoAtual + ').';
-    else txt.textContent = 'Ainda não procurei versões novas.';
+    if (e.aVerificar) txt.textContent = tx('A procurar…');
+    else if (nova) txt.textContent = tx('Versão nova disponível: {} (tens a {}).', e.ultima, e.versaoAtual);
+    else if (e.erro && e.verificadoEm) txt.textContent = tx('Não consegui contactar o GitHub. Tenta mais tarde.');
+    else if (e.verificadoEm) txt.textContent = tx('O Teldra está atualizado (versão {}).', e.versaoAtual);
+    else txt.textContent = tx('Ainda não procurei versões novas.');
   }
   const m = document.getElementById('atualizarModal');
   if (m && m.classList.contains('show')) desenharPerguntaAtualizar(e);
@@ -71,16 +71,16 @@ function desenharPerguntaAtualizar(e) {
   const ocupado = fase === 'descarregar' || fase === 'instalar';
   const windows = e.plataforma === 'win32';
   // Como o aviso do TeleDrive: «Atualizar para X», instalada vs disponível, «Novidades» com as notas da release
-  document.getElementById('atualizarTitulo').textContent = 'Atualizar para ' + e.ultima;
-  document.getElementById('atualizarTxt').textContent = 'Instalada a ' + e.versaoAtual + ', disponível a ' + e.ultima;
+  document.getElementById('atualizarTitulo').textContent = tx('Atualizar para {}', e.ultima);
+  document.getElementById('atualizarTxt').textContent = tx('Instalada a {}, disponível a {}', e.versaoAtual, e.ultima);
   const notas = document.getElementById('atualizarNotas');
   notas.innerHTML = notasVersaoHtml(e.notas);
   notas.hidden = !e.notas || (!!fase && fase !== 'pronto');
   document.getElementById('atualizarNovidadesTit').hidden = notas.hidden;
   const como = document.getElementById('atualizarComo');
-  if (!e.podeInstalar) como.textContent = 'Vou abrir a página da versão nova no navegador, para descarregares o instalador.';
-  else if (windows) como.textContent = 'O Teldra descarrega o instalador e abre-o. O Windows pede autorização; durante a instalação o Teldra fecha-se e volta a abrir sozinho no fim.';
-  else como.textContent = 'O Teldra descarrega o pacote e instala-o. O sistema pede a palavra-passe de administrador; durante a instalação o Teldra fecha-se e volta a abrir sozinho no fim.';
+  if (!e.podeInstalar) como.textContent = tx('Vou abrir a página da versão nova no navegador, para descarregares o instalador.');
+  else if (windows) como.textContent = tx('O Teldra descarrega o instalador e abre-o. O Windows pede autorização; durante a instalação o Teldra fecha-se e volta a abrir sozinho no fim.');
+  else como.textContent = tx('O Teldra descarrega o pacote e instala-o. O sistema pede a palavra-passe de administrador; durante a instalação o Teldra fecha-se e volta a abrir sozinho no fim.');
   como.hidden = !!fase;
   const auto = document.getElementById('lblAtualizarAuto');
   auto.hidden = !e.podeInstalar || (!!fase && fase !== 'pronto');
@@ -93,31 +93,31 @@ function desenharPerguntaAtualizar(e) {
   if (fase === 'descarregar') {
     const pc = d.total ? Math.min(100, Math.round(d.recebidos * 100 / d.total)) : 0;
     barra.style.width = pc + '%';
-    ptxt.textContent = 'A descarregar: ' + mbAtual(d.recebidos) + ' de ' + mbAtual(d.total) + ' MB (' + pc + '%)';
+    ptxt.textContent = tx('A descarregar: {} de {} MB ({}%)', mbAtual(d.recebidos), mbAtual(d.total), pc);
   } else if (fase === 'instalar') {
     barra.style.width = '100%';
     ptxt.textContent = windows
-      ? 'Instalador aberto. Aceita o pedido do Windows; o Teldra fecha-se e volta a abrir no fim da instalação.'
-      : 'A instalar. Escreve a palavra-passe de administrador na janela do sistema; o Teldra fecha-se e volta a abrir no fim.';
+      ? tx('Instalador aberto. Aceita o pedido do Windows; o Teldra fecha-se e volta a abrir no fim da instalação.')
+      : tx('A instalar. Escreve a palavra-passe de administrador na janela do sistema; o Teldra fecha-se e volta a abrir no fim.');
   } else if (fase === 'pronto') {
     barra.style.width = '100%';
-    ptxt.textContent = 'Já descarregada e verificada. Instala agora, ou fica para quando saíres do Teldra.';
+    ptxt.textContent = tx('Já descarregada e verificada. Instala agora, ou fica para quando saíres do Teldra.');
   } else if (fase === 'aberto') {
     barra.style.width = '100%';
-    ptxt.textContent = 'O pacote abriu no instalador do sistema. Instala-o aí e depois volta a abrir o Teldra.';
+    ptxt.textContent = tx('O pacote abriu no instalador do sistema. Instala-o aí e depois volta a abrir o Teldra.');
   } else if (fase === 'erro') {
     barra.style.width = '0%';
-    ptxt.textContent = 'A atualização não foi feita: ' + (d.erro || 'erro desconhecido');
+    ptxt.textContent = tx('A atualização não foi feita: {}', (d.erro || tx('erro desconhecido')));
   }
   const sim = document.getElementById('btnAtualizarSim');
   // No Windows o instalador corre à parte: se for fechado sem instalar, pode abrir-se outra vez
   sim.hidden = fase === 'descarregar' || (fase === 'instalar' && !windows) || fase === 'aberto';
-  sim.textContent = fase === 'erro' || fase === 'instalar' ? 'Tentar outra vez' : (fase === 'pronto' ? 'Instalar agora' : 'Atualizar agora');
+  sim.textContent = fase === 'erro' || fase === 'instalar' ? tx('Tentar outra vez') : (fase === 'pronto' ? tx('Instalar agora') : tx('Atualizar agora'));
   document.getElementById('btnAtualizarIgnorar').hidden = !!fase && fase !== 'pronto';
   const depois = document.getElementById('btnAtualizarDepois');
   depois.hidden = fase === 'descarregar';
-  depois.textContent = fase === 'pronto' ? 'Instalar ao sair' : (fase ? 'Fechar' : 'Mais tarde');
-  depois.title = fase === 'pronto' ? 'Instala quando saíres do Teldra (com os discos já desmontados)' : 'Volta a perguntar no próximo arranque';
+  depois.textContent = fase === 'pronto' ? tx('Instalar ao sair') : (fase ? tx('Fechar') : tx('Mais tarde'));
+  depois.title = fase === 'pronto' ? tx('Instala quando saíres do Teldra (com os discos já desmontados)') : tx('Volta a perguntar no próximo arranque');
   document.getElementById('btnAtualizarCancelar').hidden = fase !== 'descarregar';
   vigiarAtualizacao(ocupado);
 }
@@ -156,15 +156,15 @@ async function responderAtualizar(acao) {
   try {
     const r = await api('/_api/atualizacoes/responder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ acao }) });
     desenharAtualizacoes(r);
-    if (acao === 'ignorar') toast('Não volto a perguntar pela versão ' + (r.ultima || e.ultima) + '.');
-    else if (acao === 'depois' && fase === 'pronto') toast('A versão ' + (r.ultima || e.ultima) + ' instala-se quando saíres do Teldra.', 5000);
+    if (acao === 'ignorar') toast(tx('Não volto a perguntar pela versão {}.', (r.ultima || e.ultima)));
+    else if (acao === 'depois' && fase === 'pronto') toast(tx('A versão {} instala-se quando saíres do Teldra.', (r.ultima || e.ultima)), 5000);
     if (acao === 'atualizar') vigiarAtualizacao(true);
-  } catch (err) { toast('Erro: ' + err.message, 5000); }
+  } catch (err) { toast(tx('Erro: {}', tx(err.message)), 5000); }
 }
 
 async function cancelarAtualizar() {
   try { desenharAtualizacoes(await api('/_api/atualizacoes/cancelar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })); }
-  catch (err) { toast('Erro: ' + err.message, 5000); }
+  catch (err) { toast(tx('Erro: {}', tx(err.message)), 5000); }
 }
 
 async function lerAtualizacoes() {
@@ -192,17 +192,17 @@ async function guardarDescarregarAuto(ligar) {
   for (const id of ['chkAtualizarAuto', 'chkAtualizacoesDescarregar']) { const c = document.getElementById(id); if (c) c.checked = !!ligar; }
   try {
     await api('/_api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ atualizacoesDescarregar: !!ligar }) });
-    toast(ligar ? 'As versões novas passam a descarregar-se sozinhas; instalar continua a ser contigo.' : 'As versões novas deixam de se descarregar sozinhas.', 5000);
+    toast(ligar ? tx('As versões novas passam a descarregar-se sozinhas; instalar continua a ser contigo.') : tx('As versões novas deixam de se descarregar sozinhas.'), 5000);
     lerAtualizacoes();
-  } catch (e) { toast('Erro: ' + e.message, 5000); }
+  } catch (e) { toast(tx('Erro: {}', tx(e.message)), 5000); }
 }
 
 async function guardarAtualizacoesAuto(ligar) {
   try {
     await api('/_api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ atualizacoesAuto: !!ligar }) });
-    toast(ligar ? 'Avisos de versões novas ligados.' : 'Avisos de versões novas desligados.');
+    toast(ligar ? tx('Avisos de versões novas ligados.') : tx('Avisos de versões novas desligados.'));
     if (ligar) setTimeout(lerAtualizacoes, 5000);
-  } catch (e) { toast('Erro: ' + e.message, 5000); }
+  } catch (e) { toast(tx('Erro: {}', tx(e.message)), 5000); }
 }
 
 // Só no arranque: o servidor pergunta ao GitHub uns segundos depois de abrir; o painel espera pelo resultado

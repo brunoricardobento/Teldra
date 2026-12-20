@@ -278,7 +278,7 @@ function filtroComPastas(excluido, pastas) {
 function listarSubpastas(raiz, rel = '', orcamentoMs = 2500) {
   const base = path.join(raiz, ...String(rel || '').split('/').filter(Boolean));
   let ents;
-  try { ents = fs.readdirSync(base, { withFileTypes: true }); } catch (e) { throw Object.assign(new Error('Não consegui ler a pasta: ' + base), { code: 'ENOENT' }); }
+  try { ents = fs.readdirSync(base, { withFileTypes: true }); } catch (e) { throw Object.assign(new Error(`Não consegui ler a pasta: ${base}`), { code: 'ENOENT' }); }
   const out = [];
   const pastas = ents.filter((x) => x.isDirectory() && !conversao.ehPastaDoTeldra(x.name) && !ehDoSistema(x.name)).sort((a, b) => a.name.localeCompare(b.name));
   // Cada subpasta tem a sua parte do tempo (uma pasta enorme não deixa as outras sem contagem).
@@ -599,7 +599,7 @@ class Sincronizacao {
     const par = this._par(id);
     let st;
     try { st = fs.statSync(par.local); } catch { st = null; }
-    if (!st || !st.isDirectory()) throw Object.assign(new Error('A pasta do PC não existe ou não está acessível: ' + par.local), { code: 'ENOENT' });
+    if (!st || !st.isDirectory()) throw Object.assign(new Error(`A pasta do PC não existe ou não está acessível: ${par.local}`), { code: 'ENOENT' });
     const { srv, caminho, b, discoNome } = this._resolver(par);
     const excluido = filtroComPastas(criarFiltro(par.exclusoes), par.pastasExcluidas);
     const { itens: lidos, erros, contagem } = lerPastaLocal(par.local, excluido);
@@ -745,10 +745,10 @@ class Sincronizacao {
   iniciar(id, { confirmarApagar = false, automatico = false } = {}) {
     const par = this._par(id);
     const jaCorre = this.tarefas.get(par.id);
-    if (jaCorre && jaCorre.ativa) throw Object.assign(new Error('Já há uma sincronização a correr: «' + jaCorre.nome + '».'), { code: 'EBUSY' });
+    if (jaCorre && jaCorre.ativa) throw Object.assign(new Error(`Já há uma sincronização a correr: «${jaCorre.nome}».`), { code: 'EBUSY' });
     // Duas sincronizações para a mesma pasta do disco ao mesmo tempo baralhavam-se: só uma de cada vez.
     const mesmoDestino = [...this.tarefas.values()].find((x) => x.ativa && x.destinoChave && x.destinoChave === ((par.discoId || '') + '|' + chave(par.destino)));
-    if (mesmoDestino) throw Object.assign(new Error('Já há uma sincronização a correr para a mesma pasta do disco: «' + mesmoDestino.nome + '».'), { code: 'EBUSY' });
+    if (mesmoDestino) throw Object.assign(new Error(`Já há uma sincronização a correr para a mesma pasta do disco: «${mesmoDestino.nome}».`), { code: 'EBUSY' });
     const plano = this.comparar(id);
     const opIni = normConversao(par.conversao);
     if (opIni.soConverter && conversao.disponivel()) {
@@ -757,7 +757,7 @@ class Sincronizacao {
       plano.apagar = []; plano.pastas = []; plano.destinoExiste = true;
       plano.resumo = { ...plano.resumo, bytesEnviar: 0, requerConfirmacao: false };
     } else if (!plano.lidoNoPc.ficheiros && plano.resumo.ficheirosRemotos) {
-      throw Object.assign(new Error('Não encontrei ficheiros na pasta do PC (' + par.local + '). Por segurança, não sincronizo: confirma o caminho.'), { code: 'EINVAL' });
+      throw Object.assign(new Error(`Não encontrei ficheiros na pasta do PC (${par.local}). Por segurança, não sincronizo: confirma o caminho.`), { code: 'EINVAL' });
     }
     const t = {
       parId: par.id, nome: par.nome, modo: par.modo, automatico, ativa: true, fase: 'a enviar',
@@ -780,7 +780,7 @@ class Sincronizacao {
       const videos = t.fila.filter((x) => ehVideo(x) && !semConv.has(chave(x.origem || x.rel)));
       if (videos.length) {
         for (const v of videos) v.conv = { estado: 'pendente' };
-        t.conv = { opcoes: op, videos, total: videos.length, feitos: 0, convertidos: 0, falhados: 0, falhadosRels: [], atual: null, ctl: null, avisos: [], pastas: new Set(), semEspaco: null };
+        t.conv = { opcoes: op, videos, total: videos.length, feitos: 0, convertidos: 0, falhados: 0, falhadosRels: [], atual: null, ctl: null, proc: { pausado: false, cp: null }, avisos: [], pastas: new Set(), semEspaco: null };
       }
       if (op.soConverter) {
         t.soConverter = true; t.fase = 'a converter'; t.fila = [];
@@ -801,12 +801,15 @@ class Sincronizacao {
     return this.estadoTarefa(par.id);
   }
 
+  _retomarOrigem(t, par) {
+    this.log(`[Sincronizar] «${t.nome}»: a pasta ${par.local} voltou a estar acessível; a sincronização retoma.`);
+    this.pausar(false, par.id);
+  }
   async _esperarSePausada(t, par) {
     while (t.pausada && !t.cancelada) {
       // Pausa por a pasta do PC ter desaparecido (disco desligado): retoma sozinha quando ela voltar.
       if (t.motivoPausa && t.motivoPausa.tipo === 'origem' && par && Sincronizacao.origemAcessivel(par.local)) {
-        this.log(`[Sincronizar] «${t.nome}»: a pasta ${par.local} voltou a estar acessível; a sincronização retoma.`);
-        this.pausar(false);
+        this._retomarOrigem(t, par);
         break;
       }
       await esperar(this.esperaOrigemMs || 300);
@@ -821,6 +824,7 @@ class Sincronizacao {
   /** Põe a tarefa em pausa com um motivo que o painel mostra (o ficheiro em curso fica à cabeça da fila). */
   _pausarPor(t, motivo) {
     if (!t.pausada) t._pausaDesde = Date.now();
+    this._pausarConversao(t, true);
     t.pausada = true;
     t.motivoPausa = motivo;
     this.log(`[Sincronizar] «${t.nome}» em pausa: ${motivo.texto}`);
@@ -870,6 +874,8 @@ class Sincronizacao {
       // continua); em «Só converter» não há envio a esperar, por isso acaba já.
       while (!t.cancelada && !t.terminou && (t.pausada || t.cancelarNoFim || (!op.guardarAoLado && c.videos.filter((x) => x.conv.estado === 'pronto').length >= CONVERSAO_A_FRENTE))) {
         if (t.cancelarNoFim && t.soConverter) break;
+        // Em «Só converter» não há ciclo de envio a vigiar o disco: a conversão retoma ela própria quando ele volta.
+        if (t.pausada && t.motivoPausa && t.motivoPausa.tipo === 'origem' && Sincronizacao.origemAcessivel(par.local)) { this._retomarOrigem(t, par); continue; }
         await esperar(this.esperaOrigemMs || 300);
       }
       if (t.cancelada || t.terminou || t.cancelarNoFim) break;
@@ -886,12 +892,13 @@ class Sincronizacao {
         if (!info || info.acao === 'nada') { item.conv = { estado: 'nada' }; c.feitos++; continue; }
         const prev = (info.estimativa && info.estimativa.bytes) || st0.size * 1.5;
         const tmp = conversao.pastaTemporariaPara(local, prev, alternativa);
+        // Toda a pasta temporária usada fica registada: no arranque seguinte apaga-se o que tiver ficado a meio
+        // (Teldra fechado, disco desligado), e o vídeo volta à fila porque o original nunca sai antes do MP4 verificado.
+        if (!this.dados.pastasConversao.includes(tmp.pasta)) { this.dados.pastasConversao.push(tmp.pasta); this._guardar(); }
+        c.pastas.add(tmp.pasta);
         if (!tmp.noDiscoDoOriginal) {
           const aviso = `A conversão usa a pasta temporária do Teldra: ${tmp.motivo}.`;
           if (!c.avisos.includes(aviso)) { c.avisos.push(aviso); this.log(`[Sincronizar] ${aviso}`); }
-        } else if (!c.pastas.has(tmp.pasta)) {
-          c.pastas.add(tmp.pasta);
-          if (!this.dados.pastasConversao.includes(tmp.pasta)) { this.dados.pastasConversao.push(tmp.pasta); this._guardar(); }
         }
         // Uma conversão de cada vez no PC, mesmo com várias sincronizações a correr (o processador é um só).
         const vez = this._filaConversao;
@@ -903,13 +910,13 @@ class Sincronizacao {
         c.atual = { rel: relOrig, pct: 0, acao: info.acao, formato: info.formato || '' };
         c.ctl = new AbortController();
         try { tmpMp4 = await conversao.converter(local, info, {
-          remux: info.acao === 'remux', pastaTmp: tmp.pasta, sinal: c.ctl.signal,
+          remux: info.acao === 'remux', pastaTmp: tmp.pasta, sinal: c.ctl.signal, controlo: c.proc,
           onProgresso: (f) => { if (c.atual) c.atual.pct = Math.round(f * 100); },
           onCodificador: (cod) => { if (c.atual) c.atual.codificador = cod; },
         }); } finally { libertar(); }
         const ver = await conversao.verificarMp4(tmpMp4, info.duracao);
         if (!ver.ok && ver.detalhe) this.log(`[Sincronizar] Verificação do MP4 de ${relOrig}: ${ver.detalhe}`);
-        if (!ver.ok) throw Object.assign(new Error('o MP4 não passou na verificação: ' + ver.motivo), { mp4Falhado: true, durMp4: ver.duracao || 0, durOrig: ver.original || info.duracao || 0 });
+        if (!ver.ok) throw Object.assign(new Error(`o MP4 não passou na verificação: ${ver.motivo}`), { mp4Falhado: true, durMp4: ver.duracao || 0, durOrig: ver.original || info.duracao || 0 });
         const relMp4 = item.origem ? item.rel : nomeMp4Livre(relOrig, (r) => reservados.has(r.toLowerCase()) || fs.existsSync(path.join(par.local, ...r.split('/'))));
         reservados.add(relMp4.toLowerCase());
         let ficheiro = tmpMp4;
@@ -947,6 +954,13 @@ class Sincronizacao {
         }
         if (tmpMp4) try { fs.rmSync(tmpMp4, { force: true }); } catch {}
         if (e.code === 'ECANCELED' || t.cancelada) { item.conv = { estado: 'pendente' }; break; }
+        // O disco do original desapareceu (caso real 20/12: o X: USB caiu 58 s numa mudança de energia e 294 vídeos
+        // ficaram «com erro»): não é erro do vídeo. Pausa e volta a este vídeo quando o disco voltar.
+        if (!Sincronizacao.origemAcessivel(par.local)) {
+          item.conv = { estado: 'pendente' };
+          if (!t.pausada) this._origemPerdida(t, par);
+          continue;
+        }
         const enviar = op.seFalhar === 'enviar' && !op.soConverter;
         item.conv = { estado: enviar ? 'falhou' : 'excluido' };
         c.falhados++; c.falhadosRels.push(chave(relOrig));
@@ -1235,7 +1249,7 @@ class Sincronizacao {
       if (typeof b.b.criarPastas === 'function') {
         // Telegram: todas de uma vez (uma só publicação do teledrive.folders.json).
         try { await b.b.criarPastas(pastasACriar, srv.index, (n) => { t.pastasFeitas = n; }); }
-        catch (e) { t.erros.push({ rel: '', erro: 'Criar pastas: ' + e.message }); }
+        catch (e) { t.erros.push({ rel: '', erro: `Criar pastas: ${e.message}` }); }
       } else {
         for (const p of pastasACriar) {
           if (t.cancelada) break;
@@ -1382,7 +1396,9 @@ class Sincronizacao {
         if (sondador) await sondador;
         t.esperaFimConversao = false;
         for (const v of t.conv.videos) if (v.conv && v.conv.estado === 'pronto' && v.conv.temporario) try { fs.rmSync(v.conv.ficheiro, { force: true }); } catch {}
-        for (const p of t.conv.pastas) conversao.limparPastaConversao(p);
+        // Com várias sincronizações, a pasta temporária pode ser partilhada: só se apaga se nenhuma outra a usa.
+        const emUso = (p) => [...this.tarefas.values()].some((x) => x !== t && x.ativa && x.conv && x.conv.pastas.has(p));
+        for (const p of t.conv.pastas) if (!emUso(p)) conversao.limparPastaConversao(p);
         const ficam = this.dados.pastasConversao.filter((p) => fs.existsSync(p));
         this.dados.pastasConversao = ficam;
         t.esperaConversao = false;
@@ -1461,12 +1477,22 @@ class Sincronizacao {
     }
   }
 
+  /** Pausa = envio E conversão parados: o ffmpeg em curso fica suspenso a meio e continua no mesmo ponto ao retomar. */
+  _pausarConversao(t, pausado) {
+    const p = t && t.conv && t.conv.proc;
+    if (!p || p.pausado === !!pausado) return;
+    p.pausado = !!pausado;
+    if (p.cp) (pausado ? conversao.suspenderFfmpeg(p.cp) : conversao.retomarFfmpeg(p.cp)).then((ok) => {
+      if (!ok && pausado) this.log(`[Sincronizar] «${t.nome}»: não consegui suspender a conversão em curso (continua até ao fim do vídeo).`);
+    });
+  }
   pausar(pausada, id) {
     const t = this._tarefaDe(id);
     if (!t || !t.ativa) return this.estadoTarefa(id);
     if (pausada && !t.pausada) t._pausaDesde = Date.now();
     if (!pausada && t.pausada && t._pausaDesde) { t._tempoPausa += Date.now() - t._pausaDesde; t._pausaDesde = 0; }
     t.pausada = !!pausada;
+    this._pausarConversao(t, !!pausada);
     if (!pausada) { t.interromper = false; t.motivoPausa = null; }
     return this.estadoTarefa(t.parId);
   }
@@ -1479,6 +1505,7 @@ class Sincronizacao {
     if (!t || !t.ativa) return this.estadoTarefa(id);
     if (t.pausada && t._pausaDesde) { t._tempoPausa += Date.now() - t._pausaDesde; t._pausaDesde = 0; }
     t.pausada = false;
+    this._pausarConversao(t, false); // o cancelamento suave espera pelo fim da conversão: não pode ficar suspensa
     // Cancelar: não começa nada novo (nem envio nem conversão) e espera que o envio e a conversão em curso acabem.
     // Sem nada em curso (ou «Cancelar já», ou FloodWait), cancela logo.
     const convEmCurso = !!(t.conv && t.conv.ctl);

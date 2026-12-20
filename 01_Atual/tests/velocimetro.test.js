@@ -83,4 +83,9 @@ assert.ok(ps2.includes('Linha-Ficheiro $fs.envio') && ps2.includes('Linha-Fichei
 assert.ok(ps2.includes("GetField('text'") && ps2.includes('$texto.Length -gt 127'), 'Windows: dica até 127 caracteres');
 assert.ok(py.includes("linha_ficheiro(fs.get('envio'))") && py.includes("linha_ficheiro(fs.get('rececao'))"), 'Linux: nome na dica');
 
+// 20/12: discos juntos ao painel (sem porta própria) também contam: a sincronização para eles mostrava só a velocidade.
+const srvJs = ler('server.js');
+assert.ok(/painel\.set\(d\.id, \{[^}]*srv \}\);[\s\S]{0,400}envios\.registarServidor\(srv\)/.test(srvJs), 'disco do painel regista-se nos envios');
+assert.ok(/function tirarDoPainel[\s\S]{0,120}envios\.retirarServidor\(q\.srv\)/.test(srvJs) && !/painel\.delete\(String/.test(srvJs), 'e sai ao deixar o painel');
+
 console.log('velocimetro: OK');

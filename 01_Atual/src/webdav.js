@@ -923,7 +923,7 @@ class DriveServer {
     const bTo = this._backendDe(to);
     if (!bTo) throw Object.assign(new Error('Destino fora de uma nuvem ativa.'), { code: 'EPERM' });
     if (!node.size || node.placeholder) { this._criarVazio(to, bTo); return { ok: true, to, copiados: 1 }; }
-    const tDown = this._track('baixando', baseOf(from), node.size || 0);
+    const tDown = this._track('a descarregar', baseOf(from), node.size || 0);
     let tmp;
     try { tmp = await this._baixarNoParaTemp(node); } finally { this._untrack(tDown); }
     try {
@@ -1316,6 +1316,10 @@ class DriveServer {
         '/_api/cifra/disco/mudar-frase': 'cifraMudarFrasePropria',
         '/_api/cifra/disco/trocar': 'cifraTrocarPropria',
         '/_api/cifra/disco/apagar': 'cifraApagarPropria',
+        '/_api/cifra/recuperacao/criar': 'cifraRecuperacaoCriar',
+        '/_api/cifra/passar/criar': 'cifraPassarCriar',
+        '/_api/cifra/passar/cancelar': 'cifraPassarCancelar',
+        '/_api/cifra/codigo/usar': 'cifraCodigoUsar',
         '/_api/cifra/tarefa/pausar': 'cifraTarefaPausar',
         '/_api/cifra/tarefa/retomar': 'cifraTarefaRetomar',
         '/_api/cifra/tarefa/cancelar': 'cifraTarefaCancelar',
@@ -1669,7 +1673,7 @@ class DriveServer {
         );
       } else {
         const node = this.index.get(currentPath);
-        if (!node || node.type !== 'dir') return this._json(res, 404, { error: 'Pasta não encontrada: ' + currentPath });
+        if (!node || node.type !== 'dir') return this._json(res, 404, { error: `Pasta não encontrada: ${currentPath}` });
         currentPath = node.path;
         if (q) {
           const prefix = currentPath === '/' ? '/' : currentPath.toLowerCase() + '/';
@@ -2651,7 +2655,7 @@ class DriveServer {
     // Leituras do próprio servidor (miniaturas) não enchem a lista de transferências do painel
     const interno = req.headers['x-teldra-interno'] === '1';
     const rotuloTv = req.headers['x-teldra-rotulo'] === 'tv'; // leituras da transmissão para a TV (src/transmitir.js)
-    const t = interno ? { done: 0, interno: true } : this._track(rotuloTv ? 'a transmitir' : 'baixando', baseOf(node.path), isGdoc ? 0 : (end - start + 1), () => {
+    const t = interno ? { done: 0, interno: true } : this._track(rotuloTv ? 'a transmitir' : 'a descarregar', baseOf(node.path), isGdoc ? 0 : (end - start + 1), () => {
       aborted = true;
       try { res.destroy(); } catch {}
     });

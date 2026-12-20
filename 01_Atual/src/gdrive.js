@@ -253,7 +253,7 @@ class PonteGoogleDrive {
         });
         const data = await resp.json();
         if (!resp.ok || !data.access_token) {
-          throw new Error('Falha ao renovar token Google: ' + (data.error_description || data.error || resp.status));
+          throw new Error(`Falha ao renovar token Google: ${data.error_description || data.error || resp.status}`);
         }
         this.auth.accessToken = data.access_token;
         this.auth.expiryDate = Date.now() + Math.max(60, Number(data.expires_in || 3600) - 60) * 1000;

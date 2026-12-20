@@ -18,11 +18,11 @@ function podeVersaoLeve() { return !!(state.status && state.status.ffmpegAvailab
 async function criarVersaoLeve(caminho) {
   if (!caminho) return;
   const nome = caminho.split('/').pop();
-  if (!confirm('Criar uma versão leve de «' + nome + '»?\n\nO Teldra baixa o vídeo, converte-o neste PC para cerca de 5 Mbps (no máximo 1080p) e envia «' + nome.replace(/\.[^.]+$/, '') + ' (leve).mp4» para a mesma pasta. O original fica como está.\n\nA versão leve passa bem numa ligação lenta. A conversão pode demorar e usa muito o processador.')) return;
+  if (!confirm(tx('Criar uma versão leve de «{}»?\n\nO Teldra baixa o vídeo, converte-o neste PC para cerca de 5 Mbps (no máximo 1080p) e envia «{} (leve).mp4» para a mesma pasta. O original fica como está.\n\nA versão leve passa bem numa ligação lenta. A conversão pode demorar e usa muito o processador.', nome, nome.replace(/\.[^.]+$/, '')))) return;
   try {
     await api('/_api/conversao/converter', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths: [caminho], leve: true }) });
-    toast('A criar a versão leve… (acompanha na caixa das transferências)', 6000);
-  } catch (e) { toast('Erro: ' + e.message, 5000); }
+    toast(tx('A criar a versão leve… (acompanha na caixa das transferências)'), 6000);
+  } catch (e) { toast(tx('Erro: {}', tx(e.message)), 5000); }
 }
 
 /** Faixa de aviso por cima do leitor (ou na capa da TV). tipo: 'carga' | 'pesado' | 'leve'. */
@@ -41,18 +41,18 @@ function mostrarFaixaCarga(alvo, tipo, html) {
   if (f.dataset.html !== html) { f.innerHTML = html; f.dataset.html = html; }
 }
 function htmlAvisoPesado(pede, tem, caminho) {
-  return '<span>⚠️ ' + esc(i18n('Este vídeo pede cerca de {a} MB/s e o Telegram tem dado {b} MB/s: pode parar para carregar.').replace('{a}', fmtMBs(pede)).replace('{b}', fmtMBs(tem))) + '</span>'
-    + (podeVersaoLeve() && caminho ? '<button class="btn sm" data-cp="' + esc(caminho) + '" onclick="criarVersaoLeve(this.dataset.cp)">' + esc(i18n('Criar versão leve')) + '</button>' : '')
-    + '<button class="btn sm" onclick="this.parentNode.remove()" title="' + esc(i18n('Fechar')) + '">✕</button>';
+  return '<span>⚠️ ' + esc(tx('Este vídeo pede cerca de {} MB/s e o Telegram tem dado {} MB/s: pode parar para carregar.', fmtMBs(pede), fmtMBs(tem))) + '</span>'
+    + (podeVersaoLeve() && caminho ? '<button class="btn sm" data-cp="' + esc(caminho) + '" onclick="criarVersaoLeve(this.dataset.cp)">' + esc(tx('Criar versão leve')) + '</button>' : '')
+    + '<button class="btn sm" onclick="this.parentNode.remove()" title="' + esc(tx('Fechar')) + '">✕</button>';
 }
 function htmlSugestaoLeve(caminho) {
-  return '<span>🐢 ' + esc(i18n('Este vídeo é pesado para a tua ligação. Criar uma versão leve?')) + '</span>'
-    + '<button class="btn sm" data-cp="' + esc(caminho) + '" onclick="criarVersaoLeve(this.dataset.cp);this.parentNode.remove()">' + esc(i18n('Criar versão leve')) + '</button>'
-    + '<button class="btn sm" onclick="this.parentNode.remove()" title="' + esc(i18n('Fechar')) + '">✕</button>';
+  return '<span>🐢 ' + esc(tx('Este vídeo é pesado para a tua ligação. Criar uma versão leve?')) + '</span>'
+    + '<button class="btn sm" data-cp="' + esc(caminho) + '" onclick="criarVersaoLeve(this.dataset.cp);this.parentNode.remove()">' + esc(tx('Criar versão leve')) + '</button>'
+    + '<button class="btn sm" onclick="this.parentNode.remove()" title="' + esc(tx('Fechar')) + '">✕</button>';
 }
 function htmlCarga(pct, aoContinuar) {
-  return '<span>⏳ ' + esc(i18n('A carregar… {p}%').replace('{p}', String(Math.max(0, Math.min(99, pct || 0))))) + '</span>'
-    + '<button class="btn sm primary" onclick="' + aoContinuar + '">' + esc(i18n('Continuar já')) + '</button>';
+  return '<span>⏳ ' + esc(tx('A carregar… {}%', String(Math.max(0, Math.min(99, pct || 0))))) + '</span>'
+    + '<button class="btn sm primary" onclick="' + aoContinuar + '">' + esc(tx('Continuar já')) + '</button>';
 }
 function fmtMBs(x) { return (Math.round(Number(x) * 10) / 10).toLocaleString(undefined, { maximumFractionDigits: 1 }); }
 

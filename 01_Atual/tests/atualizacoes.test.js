@@ -237,7 +237,7 @@ const ANEXOS = [
   assert.ok(/if \(e\.perguntar\) abrirPerguntaAtualizar\(\)/.test(cli), 'Pergunta no arranque');
   assert.ok(/window\.open\(atualizacoesEstado\.url/.test(cli), 'Portátil: abre a página da release');
   // Como o aviso do TeleDrive: «Atualizar para X», instalada vs disponível, notas em HTML seguro
-  assert.ok(cli.includes("'Atualizar para ' + e.ultima") && cli.includes("'Instalada a ' + e.versaoAtual + ', disponível a ' + e.ultima"));
+  assert.ok(cli.includes("tx('Atualizar para {}', e.ultima)") && cli.includes("tx('Instalada a {}, disponível a {}', e.versaoAtual, e.ultima)"));
   const vm = require('vm');
   const ctx = {};
   vm.runInNewContext(cli.slice(cli.indexOf('function notasVersaoHtml'), cli.indexOf('function mbAtual')), ctx);

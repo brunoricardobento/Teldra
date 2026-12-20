@@ -9,7 +9,8 @@
  * tradução aparece em inglês (nunca em português). Em pt-BR, o dicionário só tem o que muda de PT-PT.
  * Chaves com {} são moldes (ex.: "A unidade {} já está em uso."); na tradução, {} segue a ordem
  * e {1}, {2}… escolhem o valor (para trocar a ordem ou repetir/omitir um).
- * O que tiver translate="no" (nomes de ficheiros e pastas) nunca é traduzido. */
+ * O que tiver translate="no" (nomes de ficheiros e pastas) nunca é traduzido.
+ * No HTML fixo (pagina.html), uma frase com partes realçadas leva data-tx: traduz-se inteira (ver misto()). */
 
 const I18N = (function () {
   const EN = typeof I18N_EN === 'object' && I18N_EN ? I18N_EN : null;
@@ -32,7 +33,7 @@ const I18N = (function () {
       feitos.add(v);
       if (k.indexOf('{}') >= 0) {
         const partes = k.split('{}').map(escRe);
-        moldes.push({ re: new RegExp('^' + partes.join('([\\s\\S]+?)') + '$'), v, peso: k.length });
+        moldes.push({ re: new RegExp('^' + partes.join('([\\s\\S]+?)') + '$'), v, peso: k.length, forte: (k.replace(/\{\}/g, '').match(/\p{L}/gu) || []).length >= 10 });
       } else if (k.length >= 2) {
         soltos.push(k);
       }
@@ -106,6 +107,38 @@ const I18N = (function () {
       if (r !== el.value) el.value = r;
     }
   }
+  // Frase com partes realçadas (<b>, <a>, <code>…) num elemento com data-tx: a chave é a frase inteira,
+  // com {} no lugar de cada elemento ("Carrega em {} e espera."). A tradução volta a arrumar os mesmos
+  // elementos (com id, ligações…) na ordem dela; o texto de cada um traduz-se como chave própria.
+  function misto(el) {
+    if (el.__tx) return;
+    el.__tx = true;
+    const els = [];
+    let chave = '';
+    for (const k of el.childNodes) {
+      if (k.nodeType === 3) chave += k.nodeValue;
+      else if (k.nodeType === 1) { chave += '{}'; els.push(k); }
+    }
+    const v = frase(chave);
+    if (v === norm(chave)) return;
+    const frag = document.createDocumentFragment();
+    const usados = new Set();
+    let i = 0;
+    for (const p of v.split(/(\{\d?\})/)) {
+      const m = /^\{(\d?)\}$/.exec(p);
+      if (m) {
+        const e = m[1] ? els[Number(m[1]) - 1] : els[i++];
+        if (e && !usados.has(e)) { usados.add(e); frag.appendChild(e); }
+      } else if (p) {
+        feitos.add(p);
+        frag.appendChild(document.createTextNode(p));
+      }
+    }
+    // Um elemento que a tradução não use fica no fim (escondido), para o código que o procura por id
+    for (const e of els) if (!usados.has(e)) { e.style.display = 'none'; frag.appendChild(e); }
+    el.textContent = '';
+    el.appendChild(frag);
+  }
   function percorrer(raiz) {
     if (!raiz) return;
     if (raiz.nodeType === 3) return noTexto(raiz);
@@ -113,13 +146,14 @@ const I18N = (function () {
     if (raiz.nodeType === 1) {
       if (raiz.closest('[translate="no"]')) return;
       atributos(raiz);
+      if (raiz.hasAttribute('data-tx')) misto(raiz);
     }
     const w = document.createTreeWalker(raiz, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
       acceptNode: n => (n.nodeType === 1 && (n.getAttribute('translate') === 'no' || /^(SCRIPT|STYLE|TEXTAREA|CODE|PRE)$/.test(n.tagName))) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
     });
     let n;
     while ((n = w.nextNode())) {
-      if (n.nodeType === 3) noTexto(n); else atributos(n);
+      if (n.nodeType === 3) noTexto(n); else { atributos(n); if (n.hasAttribute('data-tx')) misto(n); }
     }
   }
   function iniciar() {
@@ -137,8 +171,64 @@ const I18N = (function () {
     window.confirm = msg => _confirm(traduzir(msg));
     window.prompt = (msg, def) => _prompt(traduzir(msg), def == null ? def : traduzir(def, false));
   }
-  return { ativo: !!ativo, traduzir, iniciar };
+  // Texto de uma chave (frase em português) na língua do painel: a tradução, senão o inglês, senão a chave.
+  function frase(chave) {
+    // Texto em várias linhas (confirm/alert): cada linha é uma chave
+    if (String(chave).trim().indexOf('\n') >= 0 && !(ativo && exatos.has(norm(chave)))) return String(chave).trim().split('\n').map(l => l.trim() ? frase(l) : l).join('\n');
+    const k = norm(chave);
+    if (!ativo) return k;
+    const v = exatos.get(k);
+    if (v !== undefined) return v;
+    // pt-BR só tem o que muda de PT-PT: o resto troca por pedaços (ficheiro → arquivo…)
+    if (IDIOMA === 'pt-BR') return traduzir(k);
+    return EN && EN[k] !== undefined ? EN[k] : k;
+  }
+  function preencher(modelo, vals, fmt) {
+    let i = 0;
+    return modelo.replace(/\{(\d?)\}/g, (_, n) => { const v = n ? vals[Number(n) - 1] : vals[i++]; return v == null ? '' : fmt(v); });
+  }
+  // Mensagem do servidor (erro, aviso): frase inteira ou molde; senão, frase a frase
+  // (o servidor junta frases com ' ', ex.: «A frase não abre… Confirma maiúsculas…»).
+  function mensagem(s) {
+    if (feitos.has(s)) return s;
+    const r = traduzir(s, false);
+    if (r !== s) return r;
+    const frases = String(s).split(/(?<=[.!?…])\s+(?=[\p{Lu}«"(])/u);
+    return frases.length > 1 ? frases.map(f => traduzir(f, false)).join(IDIOMA === 'zh' ? '' : ' ') : r;
+  }
+  // Um valor (nome de ficheiro, erro…) só se traduz por um molde com texto próprio que chegue
+  // (nunca por «{} de {}»: «Fotos de casa.jpg» é um nome).
+  const moldeForte = s => moldes.some(m => m.forte && m.re.test(norm(s)));
+  // Valores que são mensagens conhecidas (ex.: erros do servidor) também se traduzem
+  const valor = v => {
+    if (typeof v !== 'string' || !ativo) return String(v);
+    if (exatos.has(norm(v))) return exatos.get(norm(v));
+    if (IDIOMA === 'pt-BR') return v;
+    const frases = norm(v).split(/(?<=[.!?…])\s+(?=[\p{Lu}«"(])/u);
+    return frases.every(f => exatos.has(f) || moldeForte(f)) ? mensagem(v) : v;
+  };
+  function t(chave, vals) {
+    // Sem valores e sem chave exata: mensagem de fora (ex.: erro do servidor), traduzida por molde
+    if (!vals.length && ativo && IDIOMA !== 'pt-BR' && !exatos.has(norm(chave)) && String(chave).indexOf('\n') < 0) return feito(mensagem(chave));
+    const m = /^(\s*)[\s\S]*?(\s*)$/.exec(String(chave));
+    return feito(m[1] + preencher(frase(chave), vals, valor) + m[2]);
+  }
+  const escH = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  function tH(chave, vals) {
+    // Em HTML: o texto da tradução é escapado; os valores já vêm escapados pelo código que os passa
+    const m = /^(\s*)[\s\S]*?(\s*)$/.exec(String(chave));
+    const modelo = escH(frase(chave));
+    let i = 0;
+    return m[1] + modelo.replace(/\{(\d?)\}/g, (_, n) => { const v = n ? vals[Number(n) - 1] : vals[i++]; return v == null ? '' : String(v); }) + m[2];
+  }
+  function feito(s) { if (ativo && feitos.size < 50000) feitos.add(s); return s; }
+  return { ativo: !!ativo, traduzir, iniciar, t, tH };
 })();
+/** Texto visível do painel: tx('Frase em português com {} no lugar dos valores', valor1, valor2…).
+ *  A frase é a chave de src/ui/idiomas/<língua>.json; tests/textos-visiveis.test.js garante que
+ *  todas existem nas 8 línguas e que não há texto visível fora de tx(). Para HTML, txH() (escapa a tradução). */
+function tx(chave, ...vals) { return I18N.t(chave, vals); }
+function txH(chave, ...vals) { return I18N.tH(chave, vals); }
 function i18n(s) { return I18N.traduzir(s); }
 async function mudarIdioma(v) {
   try { localStorage.setItem('tdd_idioma', v); } catch {}

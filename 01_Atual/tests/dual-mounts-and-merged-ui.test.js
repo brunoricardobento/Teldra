@@ -341,7 +341,7 @@ async function run() {
       // Janelas de diálogo só fecham por ✕, Fechar ou Esc (clicar fora não fecha)
       assert.ok(!/class="modal-bg"[^>]*onclick="if\(event\.target===this\)/.test(html), 'Diálogos não fecham ao clicar fora');
       // Clique direito: Novo ficheiro de texto; envio numa só linha da bandeja de transferências
-      assert.ok(m[1].includes("texto: 'Novo ficheiro de texto'") && m[1].includes('function novoFicheiroTexto') && m[1].includes('function cancelarEnvio'));
+      assert.ok(m[1].includes("texto: tx('Novo ficheiro de texto')") && m[1].includes('function novoFicheiroTexto') && m[1].includes('function cancelarEnvio'));
       assert.ok(m[1].includes('fecharPainel()') && m[1].includes("'/_api/janela/vivo'") && html.includes('id="cardAoFechar"'));
       // Janela própria: perfil dados/janela, que o Parar-Teldra também fecha
       const { argumentosJanela } = require('../src/janela');

@@ -94,17 +94,17 @@ function renderCloudToggles() {
   const pill = document.getElementById('cloudModePill');
   const hint = document.getElementById('cloudModeHint');
   if (tdOn && gdOn) {
-    pill.textContent = 'Fundido';
-    hint.textContent = '🔀 Telegram + Google Drive fundidos';
+    pill.textContent = tx('Fundido');
+    hint.textContent = tx('🔀 Telegram + Google Drive fundidos');
   } else if (tdOn) {
     pill.textContent = 'Telegram';
-    hint.textContent = '✈️ A mostrar só Telegram';
+    hint.textContent = tx('✈️ A mostrar só Telegram');
   } else if (gdOn) {
     pill.textContent = 'Google Drive';
-    hint.textContent = '☁️ A mostrar só Google Drive';
+    hint.textContent = tx('☁️ A mostrar só Google Drive');
   } else {
     pill.textContent = '—';
-    hint.textContent = 'Ligue uma conta nas Definições';
+    hint.textContent = tx('Ligue uma conta nas Definições');
   }
   renderDestPickers();
 }
@@ -145,11 +145,11 @@ function resolveWriteTarget() {
 async function toggleUiSource(which) {
   const s = state.status || {};
   if (which === 'telegram' && !s.telegramLoggedIn) {
-    toast('Ligue primeiro a sua conta Telegram.');
+    toast(tx('Ligue primeiro a sua conta Telegram.'));
     return openSettings('account');
   }
   if (which === 'gdrive' && !s.gdriveLoggedIn) {
-    toast('Ligue primeiro a sua conta Google Drive.');
+    toast(tx('Ligue primeiro a sua conta Google Drive.'));
     return openSettings('gdrive');
   }
   const other = which === 'telegram' ? 'gdrive' : 'telegram';
@@ -161,7 +161,7 @@ async function toggleUiSource(which) {
         state.uiSources[which] = false;
         state.uiSources[other] = true;
       } else {
-        toast('Pelo menos uma nuvem tem de permanecer ligada na UI.');
+        toast(tx('Pelo menos uma nuvem tem de permanecer ligada na UI.'));
         return;
       }
     } else {
@@ -220,7 +220,7 @@ let _sessaoTerminou = false;
 function sessaoTerminou() {
   if (_sessaoTerminou) return;
   _sessaoTerminou = true;
-  mostrarAvisoServidor('🔒', 'A sessão deste painel terminou', 'O Teldra foi aberto de novo e esta janela ficou com a sessão antiga. Feche-a e abra o painel pelo ícone do Teldra na bandeja (ou pelo atalho Iniciar-Teldra).');
+  mostrarAvisoServidor('🔒', tx('A sessão deste painel terminou'), tx('O Teldra foi aberto de novo e esta janela ficou com a sessão antiga. Feche-a e abra o painel pelo ícone do Teldra na bandeja (ou pelo atalho Iniciar-Teldra).'));
 }
 function toast(msg, ms = 3400) {
   if (_sessaoTerminou) return;
@@ -241,7 +241,7 @@ function desenharTarefas() {
   const el = document.getElementById('toastTarefas');
   if (!el) return;
   const linhas = [...tarefasUi.values()];
-  el.innerHTML = linhas.map(t => '<div class="tarefa-linha"><span class="tarefa-roda" aria-hidden="true"></span><span>' + esc(t.msg) + '</span> <b>Aguarde…</b></div>').join('');
+  el.innerHTML = linhas.map(t => `<div class="tarefa-linha"><span class="tarefa-roda" aria-hidden="true"></span><span>${esc(t.msg)}</span> <b>${txH('Aguarde…')}</b></div>`).join('');
   el.classList.toggle('show', linhas.length > 0);
 }
 /** Mostra uma tarefa em curso. Devolve { texto(nova), fim() }; fim() pode ser chamado várias vezes. */
@@ -283,7 +283,7 @@ function rotaDisco(url, opts) {
     corpo[k] = Array.isArray(v) ? v.map(ver) : ver(v);
   });
   if (alvo === null) return url;
-  if (misto || fora) throw new Error('Não dá para mover ou copiar entre discos Telegram diferentes. Descarrega e volta a carregar no outro disco.');
+  if (misto || fora) throw new Error(tx('Não dá para mover ou copiar entre discos Telegram diferentes. Descarrega e volta a carregar no outro disco.'));
   opts.body = JSON.stringify(corpo);
   return prefixoDisco(alvo) + url;
 }
