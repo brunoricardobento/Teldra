@@ -19,7 +19,7 @@ Teldra fills that gap: **a desktop program with a window and a `.deb` installer,
 And it is not just Drive. Teldra brings together in one program things that used to take several apps:
 
 - **Google Drive** as a drive, in real time, with Google documents as shortcuts.
-- **Telegram** as a drive, with unlimited space, subfolders and files over 2 GB.
+- **Telegram** as a drive, with unlimited space, subfolders and files over 2 GB (read the [limitations](#limitations-what-to-expect) first).
 - **Encryption** compatible with the TeleDrive app (Android and Windows).
 - **Video and music player** with subtitles, covers and thumbnails, straight from the cloud.
 - **Document editor** and **folder sync** between your PC and the cloud.
@@ -83,6 +83,31 @@ The result can be a whole day comparing versions and recovering files by hand, i
 - **Folder sync** between your PC and a Teldra drive (Mirror or Update), with a preview before uploading.
 
 The full user guide is in [01_Atual/GUIA-DE-USO.md](01_Atual/GUIA-DE-USO.md).
+
+## Limitations: what to expect
+
+Teldra makes Telegram look like a drive, but behind the drive letter there is no disk. Each file is stored as one or more messages in a private channel of your Telegram account, and the folder tree is an index kept in that same channel. Please read this before you trust it with your data.
+
+**It is not a backup on its own.**
+- **Delete the channel and the drive is gone.** Everything on a Telegram drive lives in its channel. If the channel, its messages or your Telegram account are deleted, the files are lost at once and cannot be recovered. The channel's name and description warn about this, but nothing can technically stop it.
+- **Your account is the key.** Losing access to your Telegram account (phone number, ban, or the automatic deletion of inactive accounts set under *Privacy and Security → If away for*) means losing the drive. The same goes for an encryption key or passphrase you lose.
+- **Keep your originals elsewhere.** Use Teldra as extra space or as a second copy, never as the only copy of anything you can't afford to lose. Teldra is an unofficial client: Telegram can limit or review accounts that use one.
+
+**It is a network drive, not an SSD.**
+- **Speed is set by Telegram, not only by your connection.** Uploads and downloads go through Telegram's servers, which slow transfers down after heavy use, and more so on accounts without Premium. Expect a few MB/s, not the speed of a local disk.
+- **Saving a file uploads it again.** Changing a single byte of a file re-sends the whole file to Telegram. Many small edits, or many small files, mean many uploads and can hit Telegram's rate limits (FloodWait).
+- **Changes from other devices take a few seconds** to show up on the drive.
+
+**What works well**
+- Archiving, browsing and finding files with your usual file manager.
+- Streaming video and music, viewing photos, opening documents.
+- Large files: over 2 GB they are split into 512 MB parts and joined back when read.
+- Opening a single large file that a program reads mostly in order, such as a game disc image (ISO) in an emulator.
+
+**What does not work well**
+- Installing or running programs and games from the drive (thousands of small files and constant random reads).
+- Databases, virtual machine disks, Git repositories, or project folders you edit all day.
+- **AI models.** You can store model files (GGUF, safetensors and so on) on the drive as an archive, but copy them to a local disk before you run them. Loading a model straight from the drive downloads the whole file (often several GB) through Telegram every time, and tools that keep their models in their own folder, such as Ollama or LM Studio, should not have that folder on the drive.
 
 ## Screenshots
 
