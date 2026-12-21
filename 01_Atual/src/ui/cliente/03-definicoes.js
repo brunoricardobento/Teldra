@@ -987,6 +987,7 @@ function desenharCartoesCache(c) {
   const lim = c.limits || {};
   const limVfs = { '256M': 256 * 1048576, '512M': 512 * 1048576, '1G': 1073741824, '2G': 2147483648, '4G': 4294967296, '8G': 8589934592, '16G': 17179869184 }[lim.vfsMaxSize || '1G'] || 1073741824;
   document.getElementById('cacheLeituraLbl').textContent = tx('📥 Cache de leitura: {}', fmtBytes(c.leituraBytes || 0));
+  atualizarEspacoOffline();
   document.getElementById('cacheLeituraDet').textContent = tx('Disco virtual: {} de {} · Prévias: {} de {}', fmtBytes(c.leituraVfsBytes || 0), fmtBytes(limVfs), fmtBytes(c.previasBytes || 0), fmtBytes((lim.previasMaxMb || 512) * 1048576));
   document.getElementById('cacheEnviosLbl').textContent = tx('📤 Envios em curso: {}', fmtBytes(c.enviosBytes || 0));
   document.getElementById('cacheEnviosDet').textContent = tx('Pelo disco virtual: {} · Pelo painel: {}', fmtBytes(c.vfsPorEnviarBytes || 0), fmtBytes(c.tempBytes || 0));

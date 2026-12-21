@@ -809,6 +809,18 @@ class TelegramStorage {
     return [...achadas.values()].sort((a, b) => b.id - a.id);
   }
 
+  /** Plain text message to a disk's channel (key request / reply). Returns { msgId }. */
+  async enviarTexto(ref, texto) {
+    const msg = await this.client.sendMessage(this._peerDe(ref), { message: String(texto), silent: true });
+    return { msgId: msg.id };
+  }
+
+  /** The newest `n` messages of the channel that are text starting with `marca` (one request), newest first. */
+  async textosRecentes(ref, marca, n = 20) {
+    const msgs = await this.client.getMessages(this._peerDe(ref), { limit: n });
+    return (msgs || []).filter((m) => m && !m.media && String(m.message || '').startsWith(marca)).sort((a, b) => b.id - a.id);
+  }
+
   /** Bytes de uma cópia da chave: de um documento (teledrive.keybackup) ou de uma mensagem de texto. */
   async lerCopiaChave(m) {
     if (m && m.media && m.media.document) return this.downloadMessage(m);

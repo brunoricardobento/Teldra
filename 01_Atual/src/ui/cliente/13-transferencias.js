@@ -342,6 +342,7 @@ async function lerTransferencias() {
     }
     renderTray(r.active || []);
     if (typeof mostrarPerguntasConversao === 'function') mostrarPerguntasConversao(r.perguntasConversao || []);
+    if (typeof window.mostrarPedidosChave === 'function') window.mostrarPedidosChave(r.pedidosChave || []);
     if (typeof avisarErrosEnvioDoPc === 'function') avisarErrosEnvioDoPc(r.envioDoPc);
     if (typeof r.montagens === 'string') {
       // Primeira resposta (painel acabado de abrir) ou servidor de volta depois de Reiniciar:

@@ -25,6 +25,8 @@ const { linguaDe } = require('./idiomas');
 const { decifrarIntervalo, idChave } = require('./cifra');
 const areaTransferencia = require('./area-transferencia');
 const envios = require('./envios');
+const historico = require('./historico');
+const offline = require('./offline');
 const conversao = require('./conversao-video');
 const transmitir = require('./transmitir');
 const { LeitorFluxo } = require('./leitor-fluxo');
@@ -178,7 +180,63 @@ class DriveServer {
     this.onActivity();
     return t;
   }
-  _untrack(t) { if (this.active.delete(t.id)) envios.envioTerminado(t); this.onActivity(); }
+  _untrack(t) {
+    if (this.active.delete(t.id)) {
+      envios.envioTerminado(t);
+      try { historico.registarTransferencia(t); } catch {}
+    }
+    this.onActivity();
+  }
+
+  /** Telegram disk id for «Available offline» (null without Telegram); registers this server as its keeper. */
+  _discoOffline() {
+    if (!this._temTelegram() || typeof this.ponte.idDisco !== 'function') return null;
+    const id = this.ponte.idDisco();
+    if (!id) return null;
+    if (this._offlineDisco !== id) {
+      if (this._offlineSair) this._offlineSair();
+      this._offlineDisco = id;
+      this._offlineSair = offline.registarDisco(id, this);
+    }
+    return id;
+  }
+  get tagParte() { return tagParte; }
+  _estadoOffline(n) {
+    const o = n.origem || (this._backendDe(n.path)?.kind || '');
+    if (o !== 'teledrive') return null;
+    const d = this._discoOffline();
+    return d ? offline.estadoDe(d, n, tagParte) : null;
+  }
+
+  /** What the user marked «available offline» on this disk (files and folders), for the /_offline view. */
+  _nosOffline() {
+    const d = this._discoOffline();
+    if (!d) return [];
+    return offline.marcas(d).map((p) => this.index.get(p)).filter((n) => n && !n.placeholder && !ehProtegido(baseOf(n.path), ''));
+  }
+
+  /** Full copy of a disk file for «Available offline»; shows in the transfers box and in the history. */
+  async descarregarPara(node, destino) {
+    const t = this._track('a descarregar (off-line)', baseOf(node.path), node.size || 0);
+    t.historico = 'descarga';
+    const w = fs.createWriteStream(destino, { highWaterMark: 4 * 1024 * 1024 });
+    try {
+      for (const part of node.parts || []) {
+        if (!part.size) continue;
+        for await (const buf of this._readPartRange(part, 0, part.size - 1)) {
+          t.done += buf.length;
+          if (!w.write(buf)) await new Promise((r) => w.once('drain', r));
+        }
+      }
+      await new Promise((r, rej) => { w.on('error', rej); w.end(r); });
+    } catch (e) {
+      t.erro = e && e.message ? e.message : String(e);
+      w.destroy();
+      throw e;
+    } finally {
+      this._untrack(t);
+    }
+  }
   _activeList() {
     return [...this.active.values()].map(({ _cancel, ...rest }) => ({ ...rest, cancelable: typeof _cancel === 'function' }));
   }
@@ -767,7 +825,10 @@ class DriveServer {
     }
 
     if (bFrom.kind === bTo.kind) {
-      return await bFrom.b.mover(from, to, { index: this.index });
+      const r = await bFrom.b.mover(from, to, { index: this.index });
+      // The offline marks and copies follow the file (same Telegram messages: no new download).
+      if (bFrom.kind === 'teledrive') { const d = this._discoOffline(); if (d) offline.renomear(d, from, to); }
+      return r;
     }
 
     // Transferência entre nuvens (Telegram ↔ Google Drive)!
@@ -1054,6 +1115,7 @@ class DriveServer {
       isGoogleDoc: !!n.isGoogleDoc,
       webViewLink: n.webViewLink || linkDriveDe(n, origem),
       fav: !!n.fav,
+      offline: this._estadoOffline(n) || undefined,
       partCount: n.partCount || (n.parts ? n.parts.length : 0),
       incompleto: !!n.incompleto,
       partesVisiveis: n.incompleto ? (n.partesVisiveis || (n.parts ? n.parts.length : 0)) : undefined,
@@ -1249,8 +1311,10 @@ class DriveServer {
       let cancelled = 0;
       if (body.all) {
         for (const t of [...this.active.values()]) {
+          t.cancelado = true;
           try { if (typeof t._cancel === 'function') t._cancel(); } catch {}
           this.active.delete(t.id);
+          try { historico.registarTransferencia(t); } catch {}
           cancelled++;
         }
       } else if (body.id) {
@@ -1258,8 +1322,10 @@ class DriveServer {
         const dono = this.active.has(body.id) ? this : envios.servidorDaTransferencia(body.id);
         if (dono) {
           const t = dono.active.get(body.id);
+          t.cancelado = true;
           try { if (typeof t._cancel === 'function') t._cancel(); } catch {}
           dono.active.delete(body.id);
+          try { historico.registarTransferencia(t); } catch {}
           dono.onActivity();
           cancelled = 1;
         }
@@ -1320,6 +1386,10 @@ class DriveServer {
         '/_api/cifra/passar/criar': 'cifraPassarCriar',
         '/_api/cifra/passar/cancelar': 'cifraPassarCancelar',
         '/_api/cifra/codigo/usar': 'cifraCodigoUsar',
+        '/_api/cifra/pedido/criar': 'cifraPedidoCriar',
+        '/_api/cifra/pedido/estado': 'cifraPedidoEstado',
+        '/_api/cifra/pedido/cancelar': 'cifraPedidoCancelar',
+        '/_api/cifra/pedido/responder': 'cifraPedidoResponder',
         '/_api/cifra/tarefa/pausar': 'cifraTarefaPausar',
         '/_api/cifra/tarefa/retomar': 'cifraTarefaRetomar',
         '/_api/cifra/tarefa/cancelar': 'cifraTarefaCancelar',
@@ -1527,6 +1597,10 @@ class DriveServer {
             .sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
             .slice(0, 120)
             .map((n) => this._serializarItem(n));
+        } else if (rawPath === '/_offline') {
+          isSpecial = true;
+          currentPath = '/_offline';
+          items = this._nosOffline().filter((n) => pertence(n)).map((n) => this._serializarItem(n));
         } else if (rawPath === '/_starred') {
           isSpecial = true;
           currentPath = '/_starred';
@@ -1659,6 +1733,10 @@ class DriveServer {
           .filter((n) => n.type === 'file' && !n.placeholder && !ehProtegido(baseOf(n.path), ''))
           .sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
           .slice(0, 120);
+      } else if (rawPath === '/_offline') {
+        isSpecial = true;
+        currentPath = '/_offline';
+        lista = this._nosOffline();
       } else if (rawPath === '/_starred') {
         isSpecial = true;
         currentPath = '/_starred';
@@ -2046,7 +2124,7 @@ class DriveServer {
       const errors = [];
       let done = 0, saltados = 0, cancelado = false;
       const ficheiros = action === 'copy' ? paths.reduce((n, sp) => n + this._itensDoIndice(sp).length, 0) : paths.length;
-      const rotulo = ({ copy: 'A copiar', move: 'A mover', delete: body.trash ? 'A mover para a Reciclagem' : 'A apagar', star: 'A marcar' })[action] || 'A trabalhar';
+      const rotulo = ({ copy: 'A copiar', move: 'A mover', delete: body.trash ? 'A mover para a Reciclagem' : 'A apagar', star: 'A marcar', offline: 'A marcar' })[action] || 'A trabalhar';
       await this._comOperacao(body.opId, rotulo + ' ' + (paths.length === 1 ? '«' + baseOf(paths[0]) + '»' : paths.length + ' itens'), ficheiros, async () => {
       for (const itemPath of paths) {
         try {
@@ -2064,6 +2142,11 @@ class DriveServer {
           } else if (action === 'star') {
             const b = this._backendDe(itemPath);
             if (b) await b.b.alternarFavorito(norm(itemPath), !!body.starred, this.index);
+          } else if (action === 'offline') {
+            const b = this._backendDe(itemPath);
+            const disco = this._discoOffline();
+            if (!b || b.kind !== 'teledrive' || !disco || this._ehRaizDeNuvem(itemPath)) throw new Error('Só os discos Telegram ficam disponíveis off-line.');
+            offline.marcar(disco, norm(itemPath), !!body.offline);
           }
           if (action !== 'copy') contarFeito();
           done++;
@@ -2132,6 +2215,30 @@ class DriveServer {
       return this._json(res, 200, { ok: false, tipo: 'nada', done: 0, errors: [] });
     }
 
+    // Transfer history (same as the Android app): finished uploads and downloads of every disk.
+    if (p === '/_api/historico' && req.method === 'GET') {
+      return this._json(res, 200, { itens: historico.lista() });
+    }
+    if (p === '/_api/historico/limpar' && req.method === 'POST') {
+      let body = {};
+      try { body = JSON.parse((await this._readBody(req)) || '{}'); } catch {}
+      const estados = Array.isArray(body.estados) ? body.estados.map(String) : null;
+      return this._json(res, 200, { ok: true, apagados: historico.limpar(estados) });
+    }
+    // Available offline: summary for the /_offline view and Settings › Cache.
+    if (p === '/_api/offline' && req.method === 'GET') {
+      const d = this._discoOffline();
+      return this._json(res, 200, { disco: d, resumo: d ? offline.resumo(d, this.index, tagParte) : null, espaco: offline.espaco() });
+    }
+    if (p === '/_api/offline/verificar' && req.method === 'POST') {
+      const d = this._discoOffline();
+      if (d) offline.verificar(d).catch(() => {});
+      return this._json(res, 200, { ok: true });
+    }
+    if (p === '/_api/offline/apagar-tudo' && req.method === 'POST') {
+      return this._json(res, 200, { ok: true, ...offline.apagarTudo() });
+    }
+
     // Leve, para o painel perguntar a cada segundo e meio: transferências e panorama dos envios.
     if (p === '/_api/transferencias' && req.method === 'GET') {
       // «montagens»: assinatura curta dos discos montados; o painel relê o estado quando muda
@@ -2150,6 +2257,8 @@ class DriveServer {
         perguntasConversao: conversao.listaPerguntas(),
         envioDoPc: this._envioDoPc ? this._envioDoPc.estado() : null,
         pendentesRclone: this.ctrl && this.ctrl.pendentesResumo ? (() => { try { return this.ctrl.pendentesResumo(); } catch { return []; } })() : [],
+        // Another device asking for a key this PC has (Accept / Decline window).
+        pedidosChave: this.ctrl && this.ctrl.pedidosChave ? this.ctrl.pedidosChave() : [],
       });
     }
 
@@ -2651,6 +2760,17 @@ class DriveServer {
     res.writeHead(status, headers);
     if (req.method === 'HEAD' || (!isGdoc && size === 0) || node.placeholder) return res.end();
 
+    // «Available offline»: the copy on the PC is served while it still matches the file on the disk
+    // (works without internet, for the panel and the mounted disk).
+    const copiaOffline = !isGdoc && node.origem !== 'gdrive' && this._discoOffline() ? offline.copiaValida(this._discoOffline(), node, tagParte) : null;
+    if (copiaOffline) {
+      const rs = fs.createReadStream(copiaOffline, { start, end, highWaterMark: 1024 * 1024 });
+      res.on('close', () => rs.destroy());
+      rs.on('error', (e) => { this.log('Falha ao ler a cópia off-line', node.path, e.message); res.destroy(e); });
+      rs.pipe(res);
+      return;
+    }
+
     let aborted = false;
     // Leituras do próprio servidor (miniaturas) não enchem a lista de transferências do painel
     const interno = req.headers['x-teldra-interno'] === '1';
@@ -2659,6 +2779,8 @@ class DriveServer {
       aborted = true;
       try { res.destroy(); } catch {}
     });
+    // «Download» in the panel (whole file) goes to the transfer history; reads of the mounted disk do not.
+    if (!interno && u.searchParams.get('download') === '1' && start === 0) t.historico = 'descarga';
     res.on('close', () => { aborted = true; });
     try {
       let partStart = 0;

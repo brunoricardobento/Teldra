@@ -82,12 +82,17 @@ function ok(label) { passed++; console.log(`  [PASS] ${label}`); }
 
   // Panel: buttons, forms and routes.
   const ui = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'cliente', '10-encriptacao.js'), 'utf8');
-  for (const x of ['data-cifra="recuperacao"', 'data-cifra="passar"', 'data-cifra="usar-codigo"', "b('d-recuperacao'", "b('d-passar'",
+  for (const x of ['data-cifra="recuperacao"', 'data-cifra="passar"', 'data-cifra="recuperar"', "b('d-recuperar'", "b('d-recuperacao'", "b('d-passar'", "b('d-passar-tudo'", 'id="fs-esqueci"', 'id="cifraEsqueci"',
+    '/_api/cifra/pedido/criar', '/_api/cifra/pedido/estado', '/_api/cifra/pedido/responder', 'mostrarPedidosChave', 'ficaramFechados(id)',
     '/_api/cifra/recuperacao/criar', '/_api/cifra/passar/criar', '/_api/cifra/passar/cancelar', '/_api/cifra/codigo/usar',
     'Frase atual (se a esqueceste, deixa vazio)', 'guardarCodigoDe(r)']) assert.ok(ui.includes(x), 'falta no painel: ' + x);
   const webdav = fs.readFileSync(path.join(__dirname, '..', 'src', 'webdav.js'), 'utf8');
   const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-  for (const [rota, metodo] of [['recuperacao/criar', 'cifraRecuperacaoCriar'], ['passar/criar', 'cifraPassarCriar'], ['passar/cancelar', 'cifraPassarCancelar'], ['codigo/usar', 'cifraCodigoUsar']]) {
+  // «Passar tudo para a Chave Teldra» and «Passar para outro aparelho» are two different actions (20/12).
+  assert.ok(!/b\('d-passar', tx\('Passar tudo/.test(ui), 'Passar tudo tem a sua própria ação');
+  assert.ok(ui.includes("if (tipo === 'd-passar-tudo') return formSimples("));
+  for (const [rota, metodo] of [['recuperacao/criar', 'cifraRecuperacaoCriar'], ['passar/criar', 'cifraPassarCriar'], ['passar/cancelar', 'cifraPassarCancelar'], ['codigo/usar', 'cifraCodigoUsar'],
+    ['pedido/criar', 'cifraPedidoCriar'], ['pedido/estado', 'cifraPedidoEstado'], ['pedido/cancelar', 'cifraPedidoCancelar'], ['pedido/responder', 'cifraPedidoResponder']]) {
     assert.ok(webdav.includes(`'/_api/cifra/${rota}': '${metodo}'`), rota);
     assert.ok(server.includes(`async ${metodo}(`), metodo);
   }
@@ -95,9 +100,41 @@ function ok(label) { passed++; console.log(`  [PASS] ${label}`); }
   assert.strictEqual((server.match(/codigoAoCriarChave\(/g) || []).length >= 5, true, 'código ao ligar, separar e trocar');
   assert.ok(server.includes('podeApagarCopiasSemFrase(a.disco)') && server.includes('podeApagarCopiasSemFrase(d)'));
   const en = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'idiomas', 'en.json'), 'utf8'));
-  for (const k of ['Código de recuperação', 'Passar para outro aparelho', 'Usar código', 'Frase atual (se a esqueceste, deixa vazio)',
+  for (const k of ['Código de recuperação', 'Passar para outro aparelho', 'Recuperar sem a frase', 'Esqueci a frase', 'Pedir a outro aparelho', 'Frase atual (se a esqueceste, deixa vazio)',
     'Este código não abre nenhuma chave dos teus discos. Confirma-o e tenta outra vez.']) assert.ok(en[k], 'tradução: ' + k);
+  assert.ok(webdav.includes('pedidosChave: this.ctrl && this.ctrl.pedidosChave'), 'o painel vê os pedidos a cada 1,5 s');
+  assert.ok(fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'pagina.html'), 'utf8').includes('id="pedidoChaveModal"'));
   ok('painel: botões, formulários, rotas e traduções');
+
+  // «Pedir a outro aparelho»: request with a fresh public key, answer sealed for it (ECDH P-256 + AES-GCM).
+  const pedido = cifra.novoPedido();
+  const expP = Date.now() + cifra.VALIDADE_PEDIDO;
+  const textoP = cifra.textoPedido('android', expP, pedido.pub);
+  assert.ok(textoP.startsWith(`#teldra-keyrequest android ${Math.floor(expP)}\n`));
+  const lidoP = cifra.lerPedido(textoP);
+  assert.deepStrictEqual([lidoP.aparelho, lidoP.expira], ['android', Math.floor(expP)]);
+  assert.ok(lidoP.pub.equals(pedido.pub));
+  assert.ok(/^\d{4}$/.test(cifra.codigoDoPedido(pedido.pub)));
+  assert.strictEqual(cifra.lerPedido('#teldra-keyrequest pc 1\nAAAA'), null, 'chave pública estragada');
+  const k1 = crypto.randomBytes(32), k2 = crypto.randomBytes(32);
+  const selada = cifra.selarResposta(lidoP.pub, [{ ambito: 'teldra', chave: k1 }, { ambito: 'teledrive', chave: k2 }]);
+  const resp = cifra.lerResposta(cifra.textoResposta(77, selada));
+  assert.deepStrictEqual([resp.pedidoId, resp.aceite], [77, true]);
+  const abertas = cifra.abrirResposta(pedido.ecdh, resp.blob);
+  assert.deepStrictEqual(abertas.map((x) => x.ambito), ['teldra', 'teledrive']);
+  assert.ok(abertas[0].chave.equals(k1) && abertas[1].chave.equals(k2));
+  assert.throws(() => cifra.abrirResposta(cifra.novoPedido().ecdh, resp.blob), 'outro aparelho não abre a resposta');
+  assert.deepStrictEqual(cifra.lerResposta('#teldra-keyreply 77 no'), { pedidoId: 77, aceite: false, blob: null });
+  assert.ok(!textoP.startsWith('#teldra-keybackup') && !textoP.startsWith(cifra.MARCA_RECUPERACAO) && !textoP.startsWith(cifra.MARCA_TRANSFERENCIA), 'nunca se confunde com cópias da chave');
+  // Same vector as the Android app (KeyRequestPcTest): this reply was sealed by the PC for a fixed key pair.
+  const vetor = {"priv": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f", "pub": "BGv4XV/oRZixDKYZnsCczX013NcZX90dx3N6DGcAbvJRuVLyXuwd7tH8oZGDiZBGY1fTFK37fpdguNmvyPOala0=", "codigo": "7087", "reply": "#teldra-keyreply 123 ok\nBIHu/mP/8KkGRfsJFnT/QU3xNKlWgYU08QHv7DldHCxqJowDYiJW0tqj8GveIB01JBTdDm1HACaLeNCkZEFeRfFl/moK/0oSe/BkkiGCwYimDUgTi+1HucUztVkcesm0YsXk4JVRyZltRRQDGrbzn89mdrFMTK8ie8XeP6kBvPtdSUBacob1pod55miArweYy/Z1WNtza63V8CZ0Y73/0tBaU7CAhcgsksEC6rOL7RSvKjgGBF7omBL1fdxQV2CUCH7HL13eQgWIgSaL7216PpFnbvZtOgkUzLrf3jjO4HAX+Ig+nnp2VuniFAzVURkI9A=="};
+  const fixo = crypto.createECDH('prime256v1'); fixo.setPrivateKey(Buffer.from(vetor.priv, 'hex'));
+  assert.strictEqual(fixo.getPublicKey(null, 'uncompressed').toString('base64'), vetor.pub);
+  assert.strictEqual(cifra.codigoDoPedido(Buffer.from(vetor.pub, 'base64')), vetor.codigo);
+  const doVetor = cifra.abrirResposta(fixo, cifra.lerResposta(vetor.reply).blob);
+  assert.ok(doVetor[0].chave.equals(Buffer.alloc(32, 7)) && doVetor[1].chave.equals(Buffer.alloc(32, 9)));
+  ok('pedir a chave a outro aparelho: só quem pediu abre a resposta; o mesmo formato no Android');
+
 
   console.log(`\n${passed} verificações passaram.`);
 })().catch((e) => { console.error('FALHOU:', e); process.exit(1); });

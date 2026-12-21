@@ -475,8 +475,8 @@ class Sincronizacao {
     const local = String(entrada.local || '').trim();
     let destino = norm(String(entrada.destino || '').trim() || '/');
     if (!local || !path.isAbsolute(local)) throw Object.assign(new Error('Indica a pasta do PC com o caminho completo (ex.: C:\\Fotos ou /home/bruno/Fotos).'), { code: 'EINVAL' });
-    // A raiz do disco (Meu Drive ou /_disco/<id>) também serve; as vistas especiais (Recentes, Com estrela…) não.
-    if (destino.startsWith('/_') && !destino.startsWith('/_disco/')) throw Object.assign(new Error('Escolhe uma pasta de um disco do Teldra (Recentes, Com estrela e Reciclagem não servem).'), { code: 'EINVAL' });
+    // A raiz do disco (Meu Drive ou /_disco/<id>) também serve; as vistas especiais (Recentes, Favoritos…) não.
+    if (destino.startsWith('/_') && !destino.startsWith('/_disco/')) throw Object.assign(new Error('Escolhe uma pasta de um disco do Teldra (Recentes, Favoritos, Ficheiros off-line e Reciclagem não servem).'), { code: 'EINVAL' });
     const modo = entrada.modo === 'atualizar' ? 'atualizar' : 'espelho';
     const intervaloMin = Math.max(0, Math.min(1440, Math.round(Number(entrada.intervaloMin) || 0)));
     const pastasExcluidas = entrada.pastasExcluidas !== undefined ? normPastasExcluidas(entrada.pastasExcluidas)
@@ -1348,6 +1348,9 @@ class Sincronizacao {
           break;
         }
       }
+      // Paused or the PC drive went away: it starts again later, so it is not a failure in the history.
+      if (interrompido) tr.semHistorico = true;
+      else if (t.cancelada && !ok) tr.cancelado = true;
       srv._untrack(tr);
       t.atual = null;
       if (t.cancelada && !ok) { t.bytesFeitos = base; break; }

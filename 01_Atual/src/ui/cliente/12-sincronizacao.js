@@ -524,7 +524,7 @@
   window.syncUsarPastaAberta = function () {
     // Aceita a pasta aberta no painel, chegue-se lá pelo Meu Drive, pelas Subpastas ou pelo caminho de cima (a raiz incluída)
     var p = (typeof state !== 'undefined' && state.path) || '/';
-    if (p.indexOf('/_') === 0 && p.indexOf('/_disco/') !== 0) { toast(tx('Abre no painel uma pasta do disco: Recentes, Com estrela e Reciclagem não servem de destino.'), 5000); return; }
+    if (p.indexOf('/_') === 0 && p.indexOf('/_disco/') !== 0) { toast(tx('Abre no painel uma pasta do disco: Recentes, Favoritos, Ficheiros off-line e Reciclagem não servem de destino.'), 5000); return; }
     document.getElementById('syncDestino').value = p;
     var m = /^\/_disco\/(-?[0-9]+)/.exec(p), sd = document.getElementById('syncDisco');
     if (sd && m) sd.value = m[1];

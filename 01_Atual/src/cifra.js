@@ -451,6 +451,81 @@ function lerCopiaEspecial(texto) {
   return { marca: cab[0], ambito, expira, blob };
 }
 
+// ---------- Asking another device for the key (20/12, asked by Bruno) ----------
+// The device WITHOUT the key posts a request in the disk's channel with a fresh P-256 public key; the device
+// WITH the key shows «Accept / Decline» (with a 4-digit code that both screens show) and answers with the keys
+// sealed for that public key (ECDH + AES-256-GCM). Only the requester can open the answer; nothing typed.
+//   «#teldra-keyrequest <pc|android> <expiry ms>\n<Base64 of the 65-byte uncompressed public key>»
+//   «#teldra-keyreply <request msg id> ok\n<Base64 of responder public key (65) | iv (12) | ciphertext | tag (16)>»
+//   «#teldra-keyreply <request msg id> no»
+// Same format in the Android app (KeyRequest.kt). The answer holds JSON {"v":1,"k":[{"a":"teldra"|"teledrive","k":"<Base64>"}]}.
+const MARCA_PEDIDO = '#teldra-keyrequest';
+const MARCA_RESPOSTA = '#teldra-keyreply';
+const VALIDADE_PEDIDO = 10 * 60 * 1000;
+const ROTULO_RESPOSTA = Buffer.from('teldra-keyreply-v1', 'ascii');
+
+function novoPedido() {
+  const ecdh = crypto.createECDH('prime256v1');
+  ecdh.generateKeys();
+  return { ecdh, pub: ecdh.getPublicKey(null, 'uncompressed') };
+}
+/** 4 digits both devices show, so the user accepts the request they made (SHA-256 of the public key). */
+function codigoDoPedido(pub) {
+  const h = crypto.createHash('sha256').update(Buffer.from(pub)).digest();
+  return String(h.readUInt32BE(0) % 10000).padStart(4, '0');
+}
+function textoPedido(aparelho, expira, pub) {
+  return `${MARCA_PEDIDO} ${aparelho === 'android' ? 'android' : 'pc'} ${Math.floor(expira)}\n${Buffer.from(pub).toString('base64')}`;
+}
+/** { aparelho, expira, pub } or null. */
+function lerPedido(texto) {
+  const linhas = String(texto || '').split(/\r?\n/);
+  const cab = linhas[0].trim().split(/\s+/);
+  if (cab[0] !== MARCA_PEDIDO || !/^\d+$/.test(cab[2] || '')) return null;
+  const pub = Buffer.from(linhas.slice(1).join('').replace(/\s+/g, ''), 'base64');
+  if (pub.length !== 65 || pub[0] !== 4) return null;
+  return { aparelho: cab[1] === 'android' ? 'android' : 'pc', expira: Number(cab[2]), pub };
+}
+function chaveDaResposta(segredo) {
+  return crypto.createHash('sha256').update(ROTULO_RESPOSTA).update(segredo).digest();
+}
+/** Seals `chaves` ([{ ambito, chave: Buffer(32) }]) for the requester's public key. */
+function selarResposta(pubPedido, chaves) {
+  const eu = crypto.createECDH('prime256v1');
+  eu.generateKeys();
+  const k = chaveDaResposta(eu.computeSecret(Buffer.from(pubPedido)));
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', k, iv);
+  c.setAAD(ROTULO_RESPOSTA);
+  const claro = Buffer.from(JSON.stringify({ v: 1, k: chaves.map((x) => ({ a: x.ambito === 'teldra' ? 'teldra' : 'teledrive', k: Buffer.from(x.chave).toString('base64') })) }), 'utf8');
+  return Buffer.concat([eu.getPublicKey(null, 'uncompressed'), iv, c.update(claro), c.final(), c.getAuthTag()]);
+}
+/** Opens an answer with the request's ECDH object: [{ ambito, chave }] (throws if it is not for us). */
+function abrirResposta(ecdh, blob) {
+  const b = Buffer.from(blob);
+  if (b.length < 65 + 12 + 16 + 2) throw new Error('Resposta curta');
+  const k = chaveDaResposta(ecdh.computeSecret(b.subarray(0, 65)));
+  const d = crypto.createDecipheriv('aes-256-gcm', k, b.subarray(65, 77));
+  d.setAAD(ROTULO_RESPOSTA);
+  d.setAuthTag(b.subarray(b.length - 16));
+  const j = JSON.parse(Buffer.concat([d.update(b.subarray(77, b.length - 16)), d.final()]).toString('utf8'));
+  return (j.k || []).map((x) => ({ ambito: x.a === 'teldra' ? 'teldra' : 'teledrive', chave: Buffer.from(String(x.k), 'base64') }))
+    .filter((x) => x.chave.length === 32);
+}
+function textoResposta(pedidoId, blob) {
+  return blob ? `${MARCA_RESPOSTA} ${pedidoId} ok\n${Buffer.from(blob).toString('base64')}` : `${MARCA_RESPOSTA} ${pedidoId} no`;
+}
+/** { pedidoId, aceite, blob } or null. */
+function lerResposta(texto) {
+  const linhas = String(texto || '').split(/\r?\n/);
+  const cab = linhas[0].trim().split(/\s+/);
+  if (cab[0] !== MARCA_RESPOSTA || !/^\d+$/.test(cab[1] || '')) return null;
+  const aceite = cab[2] === 'ok';
+  const blob = aceite ? Buffer.from(linhas.slice(1).join('').replace(/\s+/g, ''), 'base64') : null;
+  if (aceite && !blob.length) return null;
+  return { pedidoId: Number(cab[1]), aceite, blob };
+}
+
 // ---------- Chaveiro local (dados/cifra.json) ----------
 class Chaveiro {
   constructor(dadosDir) {
@@ -684,4 +759,6 @@ module.exports = {
   Chaveiro, obterChaveiro, idChave, decifrarLegendaComChaves,
   MARCA_RECUPERACAO, MARCA_TRANSFERENCIA, TAM_CODIGO_RECUPERACAO, TAM_CODIGO_TRANSFERENCIA, VALIDADE_TRANSFERENCIA,
   gerarCodigo, normalizarCodigo, mostrarCodigo, tipoDeCodigo, textoCopiaEspecial, lerCopiaEspecial,
+  MARCA_PEDIDO, MARCA_RESPOSTA, VALIDADE_PEDIDO, novoPedido, codigoDoPedido, textoPedido, lerPedido,
+  selarResposta, abrirResposta, textoResposta, lerResposta,
 };

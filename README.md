@@ -81,6 +81,7 @@ The result can be a whole day comparing versions and recovering files by hand, i
 - **8 languages:** English, European and Brazilian Portuguese, Spanish, Italian, Indonesian, Russian and Simplified Chinese; switch the interface language in Settings.
 - **Cast to your TV:** videos, music and photos to Chromecast, Nest or DLNA, with subtitle and audio track choice. Videos the TV cannot play can be converted to MP4 before uploading.
 - **Folder sync** between your PC and a Teldra drive (Mirror or Update), with a preview before uploading.
+- **Offline files and transfer history:** keep a local copy of any Telegram file or folder (it opens without internet and refreshes itself when the file changes), and see finished and failed transfers. Favourites are shared with the Android app.
 
 The full user guide is in [01_Atual/GUIA-DE-USO.md](01_Atual/GUIA-DE-USO.md).
 

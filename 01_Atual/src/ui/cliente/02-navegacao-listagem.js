@@ -341,6 +341,7 @@ function updateChrome() {
   document.getElementById('navRoot').classList.toggle('active', !state.isTrash && !state.isSpecial);
   document.getElementById('navRecent').classList.toggle('active', state.path === '/_recent');
   document.getElementById('navStarred').classList.toggle('active', state.path === '/_starred');
+  document.getElementById('navOffline').classList.toggle('active', state.path === '/_offline');
   document.getElementById('navTrash').classList.toggle('active', state.isTrash);
   document.getElementById('btnNewMenu').disabled = !state.writable || !state.loggedIn;
   atualizarBotoesVista();
@@ -366,7 +367,9 @@ function updateChrome() {
     badge.textContent = tx('🕐 Ficheiros recentes · {}', modeLabel);
   } else if (state.path === '/_starred') {
     badge.className = 'banner-mode rw';
-    badge.textContent = tx('⭐ Com estrela · {}', modeLabel);
+    badge.textContent = tx('⭐ Favoritos · {}', modeLabel);
+  } else if (state.path === '/_offline') {
+    bannerOffline(badge, modeLabel);
   } else {
     badge.className = 'banner-mode rw';
     badge.textContent = modeLabel;
@@ -380,7 +383,9 @@ function updateChrome() {
   } else if (state.path === '/_recent') {
     crumbsEl.innerHTML = `<span class="crumb current">${txH('🕐 Recentes')}</span>`;
   } else if (state.path === '/_starred') {
-    crumbsEl.innerHTML = `<span class="crumb current">${txH('⭐ Com estrela')}</span>`;
+    crumbsEl.innerHTML = `<span class="crumb current">${txH('⭐ Favoritos')}</span>`;
+  } else if (state.path === '/_offline') {
+    crumbsEl.innerHTML = `<span class="crumb current">${txH('⤓ Ficheiros off-line')}</span>`;
   } else if (state.globalFilter) {
     crumbsEl.innerHTML = '<span class="crumb" data-path="/" onclick="go(this.dataset.path)">' + esc(nomeRaizDrive()) + '</span><span class="sep">/</span><span class="crumb current">' + esc(fltNames[state.typeFilter] || state.typeFilter) + '</span>';
   } else {
@@ -411,7 +416,13 @@ function updateBulkBar() {
   if (bStar && n > 0) {
     const selItems = state.items.filter(x => state.selected.has(x.path));
     const allStarred = selItems.length > 0 && selItems.every(x => !!x.fav);
-    bStar.textContent = allStarred ? tx('☆ Remover estrela') : tx('⭐ Estrela');
+    bStar.textContent = allStarred ? tx('☆ Remover dos favoritos') : tx('⭐ Adicionar aos favoritos');
+  }
+  const bOff = document.getElementById('btnBulkOffline');
+  if (bOff && n > 0) {
+    const selItems = state.items.filter(x => state.selected.has(x.path));
+    const todosOff = selItems.length > 0 && selItems.every(x => !!x.offline);
+    bOff.textContent = todosOff ? tx('✕ Remover do off-line') : tx('⤓ Disponibilizar off-line');
   }
   const tn = state.trashSelected.size;
   if (tBar) {
@@ -515,7 +526,7 @@ function renderItems() {
         ? (it.merged ? (' data-drop-vpath="' + esc(it.vpath || it.path) + '"') : (' data-drop-path="' + esc(it.path) + '"'))
         : '';
       const locPath = it.vParentDir || it.parentDir || '/';
-      return `<div class="card ${(sel ? 'selected' : '')}" data-idx="${idx}" data-path="${esc(it.path)}"${dropAttr} draggable="true" onclick="onItemClick(event,${idx})" ondblclick="openItem(${idx})" oncontextmenu="openCtx(event,${idx})"><div class="card-top"><div style="display:flex;align-items:center;gap:8px"><input type="checkbox" class="chk" ${(sel ? 'checked' : '')} onclick="event.stopPropagation();toggleSelect(${idx},event)"><div class="ico ${it.category}">${fileEmoji(it.category)}</div></div><div class="card-selos">${cBadge}${badge}<button class="star-btn ${(it.fav ? 'on' : '')}" onclick="event.stopPropagation();toggleStar(${idx})" title="${txH('Estrela')}">${(it.fav ? '★' : '☆')}</button></div></div>${htmlPreviaCartao(it)}<div class="card-name" translate="no" title="${esc(it.path)}">${esc(it.name)}</div>${(showFolderLoc ? `<div class="card-sub" data-path="${esc(locPath)}" onclick="event.stopPropagation();go(this.dataset.path)" title="${txH('Abrir pasta')}">📁 ${esc(locPath === '/' ? tx('Meu Drive') : locPath)}</div>` : '')}<div class="card-meta"><span>${(it.type === 'dir' ? (it.merged ? tx('Pasta fundida') : tx('Pasta')) : fmtBytes(it.size))}</span><span>${(it.mtime ? new Date(it.mtime).toLocaleDateString(LOCALE) : '')}</span></div><div class="card-acts" onclick="event.stopPropagation()">${(it.type === 'file' ? `<button class="btn sm" onclick="openItem(${idx})">${txH('▶ Abrir')}</button><a class="btn sm" href="${encPath(it.path)}?download=1" download>↓</a>` : `<button class="btn sm" onclick="openItem(${idx})">${txH('Abrir')}</button>`)}${(!it.merged ? `<button class="btn sm" onclick="openMoveModal([state.items[${idx}].path])" title="${txH('Mover para...')}">📦</button>` : '')}${(!it.merged ? `<button class="btn sm" onclick="openRename(${idx})" title="${txH('Renomear (F2)')}">✎</button>` : '')}<button class="btn sm danger" onclick="openDelete([${idx}])" title="${txH('Apagar')}">🗑</button></div></div>`;
+      return `<div class="card ${(sel ? 'selected' : '')}" data-idx="${idx}" data-path="${esc(it.path)}"${dropAttr} draggable="true" onclick="onItemClick(event,${idx})" ondblclick="openItem(${idx})" oncontextmenu="openCtx(event,${idx})"><div class="card-top"><div style="display:flex;align-items:center;gap:8px"><input type="checkbox" class="chk" ${(sel ? 'checked' : '')} onclick="event.stopPropagation();toggleSelect(${idx},event)"><div class="ico ${it.category}">${fileEmoji(it.category)}</div></div><div class="card-selos">${cBadge}${badge}<button class="star-btn ${(it.fav ? 'on' : '')}" onclick="event.stopPropagation();toggleStar(${idx})" title="${(it.fav ? txH('Remover dos favoritos') : txH('Adicionar aos favoritos'))}">${(it.fav ? '★' : '☆')}</button>${iconeOffline(it)}</div></div>${htmlPreviaCartao(it)}<div class="card-name" translate="no" title="${esc(it.path)}">${esc(it.name)}</div>${(showFolderLoc ? `<div class="card-sub" data-path="${esc(locPath)}" onclick="event.stopPropagation();go(this.dataset.path)" title="${txH('Abrir pasta')}">📁 ${esc(locPath === '/' ? tx('Meu Drive') : locPath)}</div>` : '')}<div class="card-meta"><span>${(it.type === 'dir' ? (it.merged ? tx('Pasta fundida') : tx('Pasta')) : fmtBytes(it.size))}</span><span>${(it.mtime ? new Date(it.mtime).toLocaleDateString(LOCALE) : '')}</span></div><div class="card-acts" onclick="event.stopPropagation()">${(it.type === 'file' ? `<button class="btn sm" onclick="openItem(${idx})">${txH('▶ Abrir')}</button><a class="btn sm" href="${encPath(it.path)}?download=1" download>↓</a>` : `<button class="btn sm" onclick="openItem(${idx})">${txH('Abrir')}</button>`)}${(!it.merged ? `<button class="btn sm" onclick="openMoveModal([state.items[${idx}].path])" title="${txH('Mover para...')}">📦</button>` : '')}${(!it.merged ? `<button class="btn sm" onclick="openRename(${idx})" title="${txH('Renomear (F2)')}">✎</button>` : '')}<button class="btn sm danger" onclick="openDelete([${idx}])" title="${txH('Apagar')}">🗑</button></div></div>`;
     }).join('') + '</div>';
   } else if (state.view === 'icones') {
     renderIcones(el);

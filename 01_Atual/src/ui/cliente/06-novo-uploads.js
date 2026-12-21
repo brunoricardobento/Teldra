@@ -359,14 +359,14 @@ async function toggleStar(idx) {
   const targets = it.merged && Array.isArray(it.paths) ? it.paths : [it.path];
   try {
     await api('/_api/batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'star', paths: targets, starred: !it.fav }) });
-    toast(!it.fav ? tx('Adicionado às estrelas ⭐') : tx('Removido das estrelas'));
+    toast(!it.fav ? tx('Adicionado aos favoritos ⭐') : tx('Removido dos favoritos'));
     await loadList();
   } catch (e) { toast(tx('Erro: {}', tx(e.message))); }
 }
 async function bulkStar(starred) {
   const paths = [...state.selected]; if (!paths.length) return;
   await api('/_api/batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'star', paths, starred }) });
-  toast(starred ? (tx('Adicionado às estrelas em {} item(ns) ⭐', paths.length)) : (tx('Estrela removida em {} item(ns).', paths.length)));
+  toast(starred ? (tx('{} item(ns) adicionado(s) aos favoritos ⭐', paths.length)) : (tx('{} item(ns) removido(s) dos favoritos.', paths.length)));
   await loadList();
 }
 async function bulkToggleStar() {

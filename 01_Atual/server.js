@@ -121,6 +121,8 @@ const { Sincronizacao } = require('./src/sincronizacao');
 const { FilaReleitura, lerAoAbrir } = require('./src/releitura');
 const velocimetro = require('./src/velocimetro');
 const envios = require('./src/envios');
+const historico = require('./src/historico');
+const offline = require('./src/offline');
 const cifra = require('./src/cifra');
 const { MotorCifra } = require('./src/motor-cifra');
 const { lerChaveEmbutida, chaveDoAmbiente } = require('./src/chave-api');
@@ -226,6 +228,9 @@ async function fazerLoginCli(cfg, usarQr) {
 
 // ==================== SERVIDOR MULTI-NUVEM ====================
 async function iniciarServidor(cfg, opts) {
+  // Transfer history and «Available offline» copies (same as the Android app), in dados/.
+  historico.iniciar(DIR);
+  offline.iniciar(DIR);
   // Fotogramas dos vídeos nas Miniaturas: só com ffmpeg; guardados para sempre em dados/miniaturas
   transmitir.configurar({ log });
   conversaoVideo.configurar({ preferencia: cfg.conversaoVideo || 'perguntar', aoMudar: (p) => { cfg.conversaoVideo = p; gravarConfig(cfg); } });
@@ -529,6 +534,8 @@ async function iniciarServidor(cfg, opts) {
     tg = storagePronto || novoStorage(cfg, (m) => log(m));
     if (!storagePronto) await tg.connect();
     ligarVigiaTelegram(tg);
+    // Key requests made by another device while this PC was off (they last 10 minutes).
+    setTimeout(() => { procurarPedidosAbertos().catch(() => {}); }, 30000).unref();
     const valida = await tg.sessaoValida();
     if (valida === false) {
       log('Sessão Telegram expirada ou revogada.');
@@ -733,6 +740,7 @@ async function iniciarServidor(cfg, opts) {
     novidadesPendentes.set(p, reg);
   }
   function aoEventoTelegram(ev) {
+    if (ev.tipo === 'nova' && !ev.info && ev.legenda) { try { aoTextoNovoNoCanal(ev.canalId, ev.id, ev.legenda); } catch {} }
     for (const { p, reaplicar } of alvosDoCanal(ev.canalId)) {
       let r;
       try { r = p.aplicarEventoRemoto(ev); } catch (e) { log('[Telegram] Aviso em tempo real ignorado:', e.message); continue; }
@@ -2031,6 +2039,146 @@ async function iniciarServidor(cfg, opts) {
     log(`[Cifra] Key opened with a ${tipo === 'recuperacao' ? 'recovery code' : 'code from another device'} (${achado.ambito}, disk "${alvo.title}", ${lidos} file(s) now open).`);
     return { tipo, ambito: achado.ambito, disco: alvo.nome || alvo.title, lidos };
   }
+  // ---------- «Pedir a outro aparelho» (20/12, asked by Bruno) ----------
+  // This PC asks (no key here) or answers (it has the key and the user accepts). Format in src/cifra.js.
+  const pedidosRecebidos = new Map(); // `${diskId}:${msgId}` -> { disco, msgId, aparelho, expira, pub, codigo }
+  const pedidosTratados = new Set(); // answered or declined here: never shown again
+  const meusPedidos = new Map(); // diskId -> { disco, ecdh, msgId, expira, codigo, estado, lidos, erro, lidoEm }
+  const respostasVistas = new Map(); // `${diskId}:${requestId}` -> { texto, msgId } (realtime)
+  function discoDoCanalId(canalId) { return (listaCanais.discos || []).find((x) => String(x.id) === String(canalId)) || null; }
+  /** The keys this PC can give for disk `d`: its Teldra key and the TeleDrive key. */
+  function chavesParaPedido(d) {
+    const out = [];
+    const propria = chaveiro.chavePropria(d.id);
+    if (propria) out.push({ ambito: 'teldra', chave: propria });
+    const partilhada = chaveiro.chave();
+    if (partilhada) out.push({ ambito: 'teledrive', chave: partilhada });
+    return out;
+  }
+  function registarPedido(d, msgId, texto) {
+    const p = cifra.lerPedido(texto);
+    if (!p || p.expira < Date.now()) return false;
+    const k = `${d.id}:${msgId}`;
+    const meu = meusPedidos.get(String(d.id));
+    if ((meu && meu.msgId === msgId) || pedidosTratados.has(k) || pedidosRecebidos.has(k)) return false;
+    if (!chavesParaPedido(d).length) return false; // nothing to give from here
+    pedidosRecebidos.set(k, { disco: d, msgId, aparelho: p.aparelho, expira: p.expira, pub: p.pub, codigo: cifra.codigoDoPedido(p.pub) });
+    log(`[Cifra] ${p.aparelho === 'android' ? 'The phone' : 'Another PC'} asks for the key of "${d.title}" (code ${cifra.codigoDoPedido(p.pub)}).`);
+    // The question must be seen: open (or bring forward) the panel.
+    try { ctrlJanela.janelaAbrir().catch(() => {}); } catch {}
+    return true;
+  }
+  function aoTextoNovoNoCanal(canalId, msgId, texto) {
+    const t = String(texto || '');
+    if (!t.startsWith(cifra.MARCA_PEDIDO) && !t.startsWith(cifra.MARCA_RESPOSTA)) return;
+    const d = discoDoCanalId(canalId);
+    if (!d) return;
+    if (t.startsWith(cifra.MARCA_PEDIDO)) { registarPedido(d, msgId, t); return; }
+    const r = cifra.lerResposta(t);
+    if (r) respostasVistas.set(`${d.id}:${r.pedidoId}`, { texto: t, msgId });
+  }
+  /** Requests still open in the disks this PC holds a key for (one read of the newest messages per disk). */
+  async function procurarPedidosAbertos() {
+    if (!tg) return;
+    for (const d of listaCanais.discos || []) {
+      if (!chavesParaPedido(d).length) continue;
+      try { for (const m of await tg.textosRecentes(refDoDisco(d), cifra.MARCA_PEDIDO, 30)) registarPedido(d, m.id, m.message); } catch {}
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+  function pedidosPorResponder() {
+    const out = [];
+    for (const [k, p] of pedidosRecebidos) {
+      if (p.expira < Date.now()) { pedidosRecebidos.delete(k); continue; }
+      out.push({ id: p.disco.id, msgId: p.msgId, disco: p.disco.nome || p.disco.title, aparelho: p.aparelho, codigo: p.codigo, expira: p.expira });
+    }
+    return out;
+  }
+  async function responderPedido(id, msgId, aceitar) {
+    const k = `${id}:${Number(msgId)}`;
+    const p = pedidosRecebidos.get(k);
+    pedidosRecebidos.delete(k);
+    pedidosTratados.add(k);
+    if (!p) throw erroCanal('Este pedido já não existe (expirou ou foi cancelado no outro aparelho).', 'ENOENT');
+    if (p.expira < Date.now()) throw erroCanal('O pedido expirou (dura 10 minutos). Pede outra vez no outro aparelho.', 'ETIMEDOUT');
+    const ref = refDoDisco(p.disco);
+    const blob = aceitar ? cifra.selarResposta(p.pub, chavesParaPedido(p.disco)) : null;
+    let r;
+    try { r = await tg.enviarTexto(ref, cifra.textoResposta(p.msgId, blob)); }
+    catch (e) { throw erroCanal(`O Telegram não confirmou a resposta: ${e.message}`, 'EIO'); }
+    // The requester deletes both as soon as it reads the answer; if it never does, they leave here.
+    setTimeout(() => { if (tg) tg.deleteMessages([r.msgId, p.msgId], ref).catch(() => {}); }, Math.max(0, p.expira - Date.now()) + 60000).unref();
+    log(`[Cifra] Key request for "${p.disco.title}" ${aceitar ? 'accepted: key sent' : 'declined'}.`);
+    return { ok: true };
+  }
+  async function criarPedido(d) {
+    await cancelarPedido(d).catch(() => {});
+    const { ecdh, pub } = cifra.novoPedido();
+    const expira = Date.now() + cifra.VALIDADE_PEDIDO;
+    let r;
+    try { r = await tg.enviarTexto(refDoDisco(d), cifra.textoPedido('pc', expira, pub)); }
+    catch (e) { throw erroCanal(`O Telegram não confirmou o pedido: ${e.message}`, 'EIO'); }
+    const m = { disco: d, ecdh, msgId: r.msgId, expira, codigo: cifra.codigoDoPedido(pub), estado: 'espera', lidos: 0, erro: '', lidoEm: 0 };
+    meusPedidos.set(String(d.id), m);
+    log(`[Cifra] Key of "${d.title}" asked from another device (code ${m.codigo}).`);
+    return { codigo: m.codigo, expira, msgId: r.msgId };
+  }
+  async function cancelarPedido(d) {
+    const m = meusPedidos.get(String(d.id));
+    meusPedidos.delete(String(d.id));
+    if (m && m.estado === 'espera' && tg) await tg.deleteMessages([m.msgId], refDoDisco(d)).catch(() => {});
+  }
+  /** Keys received from another device: the disk's own key and/or the TeleDrive key (the old ones stay as retired). */
+  function guardarChavesRecebidas(d, chaves) {
+    for (const x of chaves) {
+      if (x.ambito === 'teldra') {
+        const atual = chaveiro.chavePropria(d.id);
+        if (!atual || !atual.equals(x.chave)) chaveiro.definirPropria(d.id, x.chave);
+      } else {
+        const atual = chaveiro.chave();
+        if (!atual || !atual.equals(x.chave)) chaveiro.definir(x.chave);
+      }
+    }
+    if (!chaveiro.decidiuCifra(d.id)) chaveiro.definirCifrarEnvios(d.id, true);
+  }
+  async function estadoPedido(d) {
+    const m = meusPedidos.get(String(d.id));
+    if (!m) return { estado: 'nenhum' };
+    const ref = refDoDisco(d);
+    if (m.estado === 'espera' && tg) {
+      let achada = respostasVistas.get(`${d.id}:${m.msgId}`) || null;
+      if (!achada && Date.now() - m.lidoEm > 6000) {
+        m.lidoEm = Date.now();
+        try {
+          for (const x of await tg.textosRecentes(ref, cifra.MARCA_RESPOSTA, 20)) {
+            const r = cifra.lerResposta(x.message);
+            if (r && r.pedidoId === m.msgId) { achada = { texto: x.message, msgId: x.id }; break; }
+          }
+        } catch {}
+      }
+      if (achada) {
+        const r = cifra.lerResposta(achada.texto);
+        respostasVistas.delete(`${d.id}:${m.msgId}`);
+        tg.deleteMessages([m.msgId, achada.msgId], ref).catch(() => {});
+        if (!r.aceite) { m.estado = 'recusado'; log(`[Cifra] The other device declined the key request for "${d.title}".`); }
+        else {
+          try {
+            const chaves = cifra.abrirResposta(m.ecdh, r.blob);
+            if (!chaves.length) throw new Error('vazia');
+            guardarChavesRecebidas(d, chaves);
+            m.lidos = await relerCifrados();
+            m.estado = 'aceite';
+            log(`[Cifra] Key of "${d.title}" received from another device (${chaves.map((x) => x.ambito).join(' + ')}, ${m.lidos} file(s) now open).`);
+          } catch (e) { m.estado = 'erro'; m.erro = 'A resposta do outro aparelho não abriu. Pede outra vez.'; log('[Cifra] Key reply did not open:', e.message); }
+        }
+      } else if (m.expira < Date.now()) {
+        m.estado = 'expirou';
+        tg.deleteMessages([m.msgId], ref).catch(() => {});
+      }
+    }
+    const p = (() => { const a = pontesAbertas().find((o) => o.id === String(d.id)); return a ? a.ponte : ponteGuardada(d); })();
+    return { estado: m.estado, codigo: m.codigo, expira: m.expira, lidos: m.lidos, erro: m.erro, pendentes: p ? p.contarCifradosPendentes() : null };
+  }
   /**
    * «Mudar frase» without the current one: the old copies can only be checked with their passphrase. They
    * leave the channel only if this PC opens every encrypted file of the disk (so none of them can be the
@@ -2501,6 +2649,29 @@ async function iniciarServidor(cfg, opts) {
       const r = await usarCodigo(d, body.codigo, !!body.substituir);
       return { ok: true, ...r, ...(await ctrlCifra.cifraEstado()) };
     },
+    /** «Pedir a outro aparelho»: request posted in the disk's channel; the panel then asks for its state. */
+    async cifraPedidoCriar(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      const d = acharDisco(body.id);
+      return { ok: true, ...(await criarPedido(d)), disco: d.nome || d.title };
+    },
+    async cifraPedidoEstado(body = {}) {
+      const d = acharDisco(body.id);
+      const r = await estadoPedido(d);
+      if (r.estado === 'aceite') return { ok: true, ...r, ...(await ctrlCifra.cifraEstado()) };
+      return { ok: true, ...r };
+    },
+    async cifraPedidoCancelar(body = {}) {
+      const d = acharDisco(body.id);
+      await cancelarPedido(d);
+      return { ok: true };
+    },
+    /** Answer to a request from another device (Accept / Decline). */
+    async cifraPedidoResponder(body = {}) {
+      if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
+      return await responderPedido(String(body.id || ''), body.msgId, body.aceitar === true);
+    },
+    pedidosChave() { try { return pedidosPorResponder(); } catch { return []; } },
     async cifraTarefaPausar() { return { ok: true, tarefa: motorCifra.pausar() }; },
     async cifraTarefaRetomar() {
       if (!tg) throw erroCanal('Liga primeiro a conta Telegram.');
@@ -3322,6 +3493,7 @@ async function iniciarServidor(cfg, opts) {
     if (quickAuth.proc) { try { quickAuth.proc.kill(); } catch {} }
     for (const id of [...extras.keys()]) await desmontarCanalExtra(id, { esquecer: false });
     await desmontarDisco();
+    try { historico.gravarJa(); offline.gravarJa(); } catch {}
     try { await server.close(); } catch {}
     try { fs.rmSync(ARQ_SERVIDOR, { force: true }); } catch {}
     try { if (tg) await tg.disconnect(); } catch {}

@@ -43,7 +43,7 @@
     if (c.tipo === 'recuperacao') {
       h += `<b>${txH('🗝️ Código de recuperação')}</b><div class="cifra-sub">${txH('Abre a chave se esqueceres a frase. Guarda-o fora do PC (em papel ou no gestor de palavras-passe). O Teldra não o guarda e não o volta a mostrar; podes criar um novo quando quiseres, e o anterior deixa de servir.')}</div>`;
     } else {
-      h += `<b>${txH('📲 Passar a chave para outro aparelho')}</b><div class="cifra-sub">${txH('No outro aparelho (telemóvel ou PC com o Teldra e a mesma conta Telegram), escolhe «Usar código» e escreve este código. Serve uma só vez, até às')} <b>${esc(horaCurta(c.expira))}</b>.</div>`;
+      h += `<b>${txH('📲 Passar a chave para outro aparelho')}</b><div class="cifra-sub">${txH('No outro aparelho (telemóvel ou PC com o Teldra e a mesma conta Telegram), escolhe «Recuperar sem a frase» e escreve este código. Serve uma só vez, até às')} <b>${esc(horaCurta(c.expira))}</b>.</div>`;
     }
     h += `<div translate="no" style="font:600 20px/1.4 ui-monospace,Consolas,monospace;letter-spacing:1px;margin:8px 0;user-select:all">${esc(c.codigo)}</div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm" data-codigo="copiar">${txH('Copiar')}</button>${(c.tipo === 'recuperacao' ? `<button class="btn sm primary" data-codigo="fechar">${txH('Já o guardei')}</button>`
         : `<button class="btn sm" data-codigo="cancelar">${txH('Cancelar código')}</button><button class="btn sm primary" data-codigo="fechar">${txH('Fechar')}</button>`)}${(c.erro ? '<div class="cifra-aviso">' + esc(c.erro) + '</div>' : '')}</div></div>`;
@@ -137,7 +137,7 @@
       + (temDiscos && s.temChave ? `<button class="btn sm" data-cifra="mudar-frase" data-alvo="chave" title="${txH('A mesma chave, protegida por outra frase. Também serve se esqueceste a frase atual')}">${txH('Mudar frase')}</button>` : '')
       + (temDiscos && s.temChave && partilham.length ? `<button class="btn sm" data-cifra="recuperacao" data-alvo="chave" title="${txH('Código para abrir a chave se esqueceres a frase')}">${txH('Código de recuperação')}</button>` : '')
       + (temDiscos && s.temChave && partilham.length ? `<button class="btn sm" data-cifra="passar" data-alvo="chave" title="${txH('Código de 10 minutos para o telemóvel ou outro PC receber esta chave sem a frase')}">${txH('Passar para outro aparelho')}</button>` : '')
-      + (temDiscos ? `<button class="btn sm" data-cifra="usar-codigo" data-alvo="chave" title="${txH('Código de recuperação, ou código mostrado noutro aparelho que já tem a chave')}">${txH('Usar código')}</button>` : '')
+      + (temDiscos ? `<button class="btn sm" data-cifra="recuperar" data-alvo="chave" title="${txH('Esqueceste a frase? Abre a chave com o código de recuperação ou pede-a a outro aparelho que já a tem')}">${txH('Recuperar sem a frase')}</button>` : '')
       + (temDiscos && s.temChave && partilham.length ? `<button class="btn sm" data-cifra="trocar" data-alvo="chave" title="${txH('Chave TeleDrive nova, com frase nova, e os ficheiros dela cifrados de novo')}">${txH('Trocar chave {}', esc(deDiscos(partilham)))}</button>` : '')
       + (temDiscos && totalAntigos(s) ? `<button class="btn sm primary" data-cifra="atualizar" data-alvo="chave" title="${txH('Volta a cifrar com a chave de cada disco os ficheiros que estão numa chave retirada')}">${txH('Atualizar cifra retirada ({})', totalAntigos(s))}</button>` : '')
       + (s.temChave ? `<button class="btn sm cifra-perigo" data-cifra="apagar-chave" data-alvo="chave">${txH('Apagar chave deste PC')}</button>` : '')
@@ -181,11 +181,12 @@
     var nome = esc(d.nome || d.title);
     var h = '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">'
       + b('d-restaurar', tx('Restaurar'), tx('Restaurar a Chave Teldra deste disco a partir da cópia no canal'))
+      + b('d-recuperar', tx('Recuperar sem a frase'), tx('Esqueceste a frase? Abre a chave com o código de recuperação ou pede-a a outro aparelho que já a tem'))
       + b('d-mudar-frase', tx('Mudar frase'), tx('A mesma Chave Teldra, protegida por outra frase. Também serve se esqueceste a frase atual'))
       + b('d-recuperacao', tx('Código de recuperação'), tx('Código para abrir a Chave Teldra deste disco se esqueceres a frase'))
       + b('d-passar', tx('Passar para outro aparelho'), tx('Código de 10 minutos para o telemóvel ou outro PC receber esta Chave Teldra sem a frase'))
       + b('d-trocar', tx('Trocar chave do {}', nome), tx('Chave Teldra nova, com frase nova, e os ficheiros dela cifrados de novo'))
-      + (d.porChave && d.porChave.teledrive ? b('d-passar', tx('Passar tudo para a Chave Teldra ({})', d.porChave.teledrive), tx('Os ficheiros que ainda estão na Chave TeleDrive passam para a Chave Teldra (deixam de abrir na app TeleDrive original)')) : '')
+      + (d.porChave && d.porChave.teledrive ? b('d-passar-tudo', tx('Passar tudo para a Chave Teldra ({})', d.porChave.teledrive), tx('Os ficheiros que ainda estão na Chave TeleDrive passam para a Chave Teldra (deixam de abrir na app TeleDrive original)')) : '')
       + b('voltar', tx('Voltar à Chave TeleDrive…'), tx('Os ficheiros voltam a abrir também na app TeleDrive original'))
       + b('d-apagar', tx('Apagar deste PC'), tx('Esquece a Chave Teldra neste PC (a cópia no canal fica)'), true)
       + '</div>';
@@ -201,9 +202,10 @@
     });
     if (o.mostrarDica) h += '<div class="cifra-sub" id="fs-mostrar-dica"></div>';
     if (o.percebo) h += '<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px"><input type="checkbox" id="fs-percebo"> <span>' + esc(o.percebo) + '</span></label>';
-    h += `<div style="display:flex;gap:6px"><button class="btn sm ${(o.perigo ? 'cifra-perigo' : 'primary')}" id="fs-ok">${esc(o.botao)}</button><button class="btn sm" id="fs-cancelar">${txH('Cancelar')}</button></div><div id="fs-erro" class="cifra-aviso"></div></div>`;
+    h += `<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm ${(o.perigo ? 'cifra-perigo' : 'primary')}" id="fs-ok">${esc(o.botao)}</button>${(o.esqueci ? `<button class="btn sm" id="fs-esqueci">${txH('Esqueci a frase')}</button>` : '')}<button class="btn sm" id="fs-cancelar">${txH('Cancelar')}</button></div><div id="fs-erro" class="cifra-aviso"></div></div>`;
     box.innerHTML = h;
     document.getElementById('fs-cancelar').onclick = function () { box.innerHTML = ''; };
+    if (o.esqueci) document.getElementById('fs-esqueci').onclick = function () { o.esqueci(''); };
     if (o.dica) preencherDica(document.getElementById('fs-dica') && o.dica.preencher !== false ? 'fs-dica' : null, o.dica.id, o.dica.teldra, o.mostrarDica ? 'fs-mostrar-dica' : null);
     document.getElementById('fs-ok').onclick = async function () {
       var erro = document.getElementById('fs-erro');
@@ -218,7 +220,12 @@
         guardarCodigoDe(r);
         await carregar(o.msg(r));
         if (typeof window.refresh === 'function') try { window.refresh(); } catch (e) {}
-      } catch (e) { this.disabled = false; erro.textContent = e.message; }
+        if (o.depois) o.depois(r);
+      } catch (e) {
+        this.disabled = false; erro.textContent = e.message;
+        // Wrong passphrase or no copy: the ways to recover the key, right there.
+        if (o.esqueci && (e.code === 'EACCES' || e.code === 'ENOENT')) o.esqueci(e.message);
+      }
     };
   }
   var MAXD = function () { return (cifraEstado && cifraEstado.maxDica) || 128; };
@@ -247,9 +254,11 @@
     if (tipo === 'd-restaurar') return formSimples(box, {
       titulo: tx('Restaurar a Chave Teldra do disco «{}»', nome),
       textos: [{ html: tx('Escreve a frase que usaste ao separar a chave deste disco.') },
-        { html: tx('Esqueceste a frase? Usa «Usar código» com o código de recuperação, ou com um código de outro aparelho que já tem a chave.') }],
+      ],
       campos: [{ id: 'f1', ph: tx('Frase da Chave Teldra') }], dica: { id: id, teldra: true }, mostrarDica: true,
       botao: tx('Restaurar'), validar: function (v) { return v.f1 ? '' : tx('Escreve a frase.'); },
+      esqueci: function (motivo) { formRecuperar(id, box, motivo); },
+      depois: function () { ficaramFechados(id); },
       url: '/_api/cifra/disco/restaurar', corpo: function (v) { return { id: id, frase: v.f1, substituir: true }; },
       msg: function (r) { return tx('Chave Teldra restaurada.{}', (r.lidos ? tx(' {} ficheiro(s) passaram a aparecer.', r.lidos) : '')); } });
     if (tipo === 'd-mudar-frase') return formSimples(box, {
@@ -269,7 +278,7 @@
       botao: tx('Começar'), validar: function (v) { return !v.f1 ? tx('Escreve a frase atual.') : (frase8(v.n1, v.n2) || (v.n1 === v.f1 ? tx('A frase nova tem de ser diferente da atual.') : '') || (v.conf.trim() !== 'APAGAR' ? tx('Escreve APAGAR para confirmar.') : '')); },
       url: '/_api/cifra/disco/trocar', corpo: function (v) { return { id: id, frase: v.f1, fraseNova: v.n1, fraseNova2: v.n2, dica: v.dica, confirmacao: v.conf }; },
       msg: function (r) { return r.ficheiros ? tx('Chave Teldra nova. A cifrar {} ficheiro(s) em segundo plano.', r.ficheiros) : tx('Chave Teldra nova criada.'); } });
-    if (tipo === 'd-passar') return formSimples(box, {
+    if (tipo === 'd-passar-tudo') return formSimples(box, {
       titulo: tx('Passar tudo para a Chave Teldra em «{}»', nome),
       textos: [{ aviso: true, html: tx('Os ficheiros deste disco que ainda estão na Chave TeleDrive passam para a Chave Teldra e deixam de abrir na app TeleDrive original.') },
         { html: tx('Corre em segundo plano; cada original só sai depois de a cópia nova estar no canal.') }],
@@ -432,7 +441,8 @@
     if (tipo === 'apagar-chave') { formApagarChave(host); return; }
     if (tipo === 'recuperacao') { comDiscoPartilhado(host, tx('Chave TeleDrive do disco:'), formRecuperacao); return; }
     if (tipo === 'passar') { comDiscoPartilhado(host, tx('Chave TeleDrive do disco:'), formPassar); return; }
-    if (tipo === 'usar-codigo') { comDisco(host, tx('Procurar primeiro no disco:'), formUsarCodigo); return; }
+    if (tipo === 'recuperar') { comDisco(host, tx('Disco com os ficheiros por abrir:'), function (d, box) { formRecuperar(d, box, ''); }); return; }
+    if (tipo === 'd-recuperar') { formRecuperar(id, host, ''); return; }
     if (tipo === 'd-recuperacao') { formRecuperacao(id, host); return; }
     if (tipo === 'd-passar') { formPassar(id, host); return; }
     if (tipo === 'mudar-frase') { comDisco(host, tx('Disco onde está a cópia da chave:'), formMudarFrase); return; }
@@ -480,7 +490,7 @@
     var teldra = (cifraEstado.discosTeldra || []).indexOf(id) >= 0;
     formSimples(box, {
       titulo: teldra ? tx('Passar a Chave Teldra de «{}» para outro aparelho', nomeDisco(id)) : tx('Passar a Chave TeleDrive para outro aparelho'),
-      textos: [{ html: tx('Para o telemóvel ou outro PC que ainda não tem a chave, sem precisares da frase. O Teldra mostra um código de 8 letras e números que serve uma só vez, durante 10 minutos. No outro aparelho, com a mesma conta Telegram, escolhe «Usar código» e escreve-o.') }],
+      textos: [{ html: tx('Para o telemóvel ou outro PC que ainda não tem a chave, sem precisares da frase. O Teldra mostra um código de 8 letras e números que serve uma só vez, durante 10 minutos. No outro aparelho, com a mesma conta Telegram, escolhe «Recuperar sem a frase» e escreve-o.') }],
       botao: tx('Mostrar código'), aEspera: tx('A preparar… (demora uns segundos)'),
       url: '/_api/cifra/passar/criar', corpo: function () { return { id: id }; },
       msg: function (r) {
@@ -489,20 +499,146 @@
         return '';
       } });
   }
-  function formUsarCodigo(id, box) {
-    formSimples(box, {
-      titulo: tx('Abrir a chave com um código'),
-      textos: [{ html: tx('Escreve o código de recuperação (24 letras e números) ou o código de outro aparelho que já tem a chave (8 letras e números, em «Passar para outro aparelho»). Os traços e os espaços não contam.') },
-        { html: tx('Depois, se esqueceste a frase, escolhe «Mudar frase» e deixa a frase atual vazia.') }],
-      campos: [{ id: 'cod', tipo: 'text', ph: tx('Código') }],
-      botao: tx('Abrir chave'), aEspera: tx('A procurar a chave nos discos… (demora uns segundos)'),
-      validar: function (v) { return v.cod.replace(/[^0-9a-z]/gi, '').length ? '' : tx('Escreve o código.'); },
-      url: '/_api/cifra/codigo/usar', corpo: function (v) { return { id: id, codigo: v.cod, substituir: true }; },
-      msg: function (r) {
+  /**
+   * «Recuperar a chave» (20/12, asked by Bruno): what to do when the passphrase does not open the key,
+   * the same in the Android app. 1) recovery code (or the 8-character code of another device);
+   * 2) ask another device that has the key (it shows Accept / Decline); 3) nothing of this: the files stay closed.
+   */
+  var pedidoAtual = null; // { disco, codigo, expira, temporizador }
+  function formRecuperar(id, box, motivo) {
+    var nome = nomeDisco(id);
+    var h = '<div class="cifra-form"><b>' + esc(tx('Recuperar a chave de «{}»', nome)) + '</b>';
+    if (motivo) h += '<div class="cifra-aviso">' + esc(motivo) + '</div>';
+    h += `<div class="cifra-sub">${txH('Escolhe uma destas formas:')}</div>`
+      + `<div class="cifra-sub"><b>${txH('1. Tenho o código de recuperação')}</b><br>${txH('O código de 24 letras e números que o Teldra mostrou quando criou a chave (também serve o código de 8 de «Passar para outro aparelho»). Os traços e os espaços não contam.')}</div>`
+      + `<div style="display:flex;gap:6px;flex-wrap:wrap"><input type="text" id="rcCodigo" autocomplete="off" placeholder="${txH('Código')}" style="flex:1;min-width:180px"><button class="btn sm primary" id="rcUsar">${txH('Abrir chave')}</button></div>`
+      + `<div class="cifra-sub" style="margin-top:8px"><b>${txH('2. Pedir a outro aparelho')}</b><br>${txH('O telemóvel ou outro PC com o Teldra, a mesma conta Telegram e esta chave. Lá aparece o pedido: aceita-o e a chave chega aqui sozinha, sem escrever nada.')}</div>`
+      + `<div id="rcPedido"><button class="btn sm" id="rcPedir">${txH('Pedir a outro aparelho')}</button></div>`
+      + `<div class="cifra-sub" style="margin-top:8px"><b>${txH('3. Não tenho nada disto')}</b><br>${txH('Sem a frase, sem o código de recuperação e sem outro aparelho com a chave, os ficheiros cifrados com ela não abrem: nem o Telegram nem o Teldra têm outra cópia.')}</div>`
+      + `<div style="display:flex;gap:6px"><button class="btn sm" id="rcFechar">${txH('Fechar')}</button></div><div id="rcErro" class="cifra-aviso"></div></div>`;
+    box.innerHTML = h;
+    var erro = document.getElementById('rcErro');
+    document.getElementById('rcFechar').onclick = function () { pararPedido(true); box.innerHTML = ''; };
+    document.getElementById('rcUsar').onclick = async function () {
+      var cod = document.getElementById('rcCodigo').value;
+      if (!cod.replace(/[^0-9a-z]/gi, '').length) { erro.textContent = tx('Escreve o código.'); return; }
+      this.disabled = true; erro.textContent = tx('A procurar a chave nos discos… (demora uns segundos)');
+      try {
+        var r = await pedir('/_api/cifra/codigo/usar', { id: id, codigo: cod, substituir: true });
         var m = r.ambito === 'teldra' ? tx('Chave Teldra do disco «{}» aberta.', r.disco) : tx('Chave TeleDrive aberta.');
-        return tx('{} Se esqueceste a frase, escolhe agora «Mudar frase» e deixa a frase atual vazia.', (m + (r.lidos ? tx(' {} ficheiro(s) passaram a aparecer.', r.lidos) : '')));
-      } });
+        await carregar(tx('{} Se esqueceste a frase, escolhe agora «Mudar frase» e deixa a frase atual vazia.', (m + (r.lidos ? tx(' {} ficheiro(s) passaram a aparecer.', r.lidos) : ''))));
+        if (typeof window.refresh === 'function') try { window.refresh(); } catch (e) {}
+        ficaramFechados(id);
+      } catch (e) { this.disabled = false; erro.textContent = e.message; }
+    };
+    document.getElementById('rcPedir').onclick = function () { pedirAOutro(id); };
+    if (pedidoAtual && pedidoAtual.disco === id) mostrarPedido();
   }
+  async function pedirAOutro(id) {
+    var erro = document.getElementById('rcErro'), bt = document.getElementById('rcPedir');
+    if (bt) bt.disabled = true;
+    if (erro) erro.textContent = tx('A enviar o pedido… (demora uns segundos)');
+    try {
+      var r = await pedir('/_api/cifra/pedido/criar', { id: id });
+      pararPedido(false);
+      pedidoAtual = { disco: id, codigo: r.codigo, expira: r.expira, temporizador: null };
+      if (erro) erro.textContent = '';
+      mostrarPedido();
+      vigiarPedido();
+    } catch (e) { if (bt) bt.disabled = false; if (erro) erro.textContent = e.message; }
+  }
+  function mostrarPedido(texto) {
+    var el = document.getElementById('rcPedido');
+    if (!el || !pedidoAtual) return;
+    el.innerHTML = `<div class="cifra-form" style="margin:4px 0"><div>${txH('Pedido enviado. Abre o Teldra no outro aparelho e aceita o pedido com o código')} <b translate="no" style="font:600 18px ui-monospace,Consolas,monospace;letter-spacing:2px">${esc(pedidoAtual.codigo)}</b>.</div><div class="cifra-sub">${txH('O pedido dura até às')} <b>${esc(horaCurta(pedidoAtual.expira))}</b>. ${txH('À espera da resposta…')}</div>${(texto ? '<div class="cifra-aviso">' + esc(texto) + '</div>' : '')}<div><button class="btn sm" id="rcCancelarPedido">${txH('Cancelar pedido')}</button></div></div>`;
+    document.getElementById('rcCancelarPedido').onclick = function () { pararPedido(true); var e = document.getElementById('rcPedido'); if (e) e.innerHTML = `<button class="btn sm" id="rcPedir">${txH('Pedir a outro aparelho')}</button>`; var b = document.getElementById('rcPedir'); if (b) b.onclick = function () { pedirAOutro(pedidoAtual ? pedidoAtual.disco : null); }; };
+  }
+  function pararPedido(cancelar) {
+    if (!pedidoAtual) return;
+    if (pedidoAtual.temporizador) clearTimeout(pedidoAtual.temporizador);
+    if (cancelar) pedir('/_api/cifra/pedido/cancelar', { id: pedidoAtual.disco }).catch(function () {});
+    pedidoAtual = null;
+  }
+  function vigiarPedido() {
+    var p = pedidoAtual;
+    if (!p) return;
+    p.temporizador = setTimeout(async function () {
+      if (pedidoAtual !== p) return;
+      var r;
+      try { r = await pedir('/_api/cifra/pedido/estado', { id: p.disco }); } catch (e) { vigiarPedido(); return; }
+      if (pedidoAtual !== p) return;
+      if (r.estado === 'espera') { vigiarPedido(); return; }
+      pedidoAtual = null;
+      var nome = nomeDisco(p.disco);
+      if (r.estado === 'aceite') {
+        cifraEstado = r;
+        var m = tx('Chave de «{}» recebida do outro aparelho.', nome) + (r.lidos ? tx(' {} ficheiro(s) passaram a aparecer.', r.lidos) : '');
+        if (r.pendentes) m += ' ' + tx('Ainda há {} ficheiro(s) por abrir neste disco: estão noutra chave.', r.pendentes);
+        m += ' ' + tx('Se esqueceste a frase, escolhe agora «Mudar frase» e deixa a frase atual vazia.');
+        desenhar(m);
+        if (typeof window.refresh === 'function') try { window.refresh(); } catch (e) {}
+        return;
+      }
+      var texto = r.estado === 'recusado' ? tx('O outro aparelho recusou o pedido.')
+        : r.estado === 'expirou' ? tx('O pedido expirou sem resposta. Confirma que o Teldra está aberto no outro aparelho e pede outra vez.')
+        : (r.erro ? tx(r.erro) : tx('Não foi possível receber a chave.'));
+      var el = document.getElementById('rcPedido');
+      if (el) {
+        el.innerHTML = `<div class="cifra-aviso">${esc(texto)}</div><button class="btn sm" id="rcPedir">${txH('Pedir outra vez')}</button>`;
+        document.getElementById('rcPedir').onclick = function () { pedirAOutro(p.disco); };
+      } else desenhar(texto);
+    }, 3000);
+  }
+  /** After a key opens: if files of this disk are still closed, say so and offer the other ways. */
+  function ficaramFechados(id) {
+    var d = ((cifraEstado && cifraEstado.discos) || []).filter(function (x) { return x.id === id; })[0];
+    if (!d || !d.pendentes) return;
+    var host = document.getElementById('cifraForm-' + id) || document.getElementById('cifraForm-chave');
+    if (!host) return;
+    formRecuperar(id, host, tx('A chave abriu, mas {} ficheiro(s) de «{}» continuam fechados: estão noutra chave (por exemplo a Chave Teldra deste disco, com outra frase).', d.pendentes, nomeDisco(id)));
+  }
+
+  /**
+   * Another device asks for a key this PC has (the panel opens by itself): Accept sends the key, sealed
+   * for that device only; Decline answers no. Both screens show the same 4 digits.
+   */
+  var pedidoMostrado = null, pedidosRespondidos = {};
+  window.mostrarPedidosChave = function (lista) {
+    var modal = document.getElementById('pedidoChaveModal');
+    if (!modal) return;
+    var l = (lista || []).filter(function (x) { return !pedidosRespondidos[x.id + ':' + x.msgId]; });
+    if (!l.length) {
+      if (pedidoMostrado) { pedidoMostrado = null; closeModal('pedidoChaveModal'); }
+      return;
+    }
+    var x = l[0];
+    if (pedidoMostrado && pedidoMostrado.msgId === x.msgId && modal.classList.contains('show')) return;
+    pedidoMostrado = x;
+    document.getElementById('pedidoChaveQuem').textContent = x.aparelho === 'android' ? tx('O telemóvel pede a chave do disco') : tx('Outro PC pede a chave do disco');
+    document.getElementById('pedidoChaveDisco').textContent = x.disco;
+    document.getElementById('pedidoChaveCodigo').textContent = x.codigo;
+    document.getElementById('pedidoChaveHora').textContent = tx('Válido até às {}.', horaCurta(x.expira));
+    document.getElementById('pedidoChaveErro').textContent = '';
+    modal.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+    modal.classList.add('show');
+  };
+  window.responderPedidoChave = async function (aceitar) {
+    var x = pedidoMostrado, modal = document.getElementById('pedidoChaveModal');
+    if (!x) { closeModal('pedidoChaveModal'); return; }
+    modal.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+    try {
+      await pedir('/_api/cifra/pedido/responder', { id: x.id, msgId: x.msgId, aceitar: !!aceitar });
+      pedidosRespondidos[x.id + ':' + x.msgId] = true;
+      pedidoMostrado = null;
+      closeModal('pedidoChaveModal');
+      if (typeof toast === 'function') toast(aceitar ? tx('Chave enviada para o outro aparelho.') : tx('Pedido recusado.'), 5000);
+    } catch (e) {
+      pedidosRespondidos[x.id + ':' + x.msgId] = true;
+      document.getElementById('pedidoChaveErro').textContent = e.message;
+      modal.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+      pedidoMostrado = null;
+    }
+  };
 
   function formAtualizar(box) {
     var n = totalAntigos(cifraEstado);
@@ -538,16 +674,17 @@
     var h = '<div class="cifra-form">';
     var nova = tipo === 'ligar' && !copia.existe;
     if (tipo === 'restaurar' && !copia.existe) {
-      box.innerHTML = `<div class="cifra-form cifra-aviso">${txH('Este disco não tem cópia da chave no Telegram. Restaura a partir do disco onde o TeleDrive a guardou, ou liga "Cifrar envios" para criar uma.')}</div>`;
+      formRecuperar(id, box, tx('Este disco não tem cópia da chave no Telegram. Restaura a partir do disco onde o TeleDrive a guardou, ou liga "Cifrar envios" para criar uma.'));
       return;
     }
     if (nova) {
       h += `<b>${txH('Criar a frase de recuperação deste disco')}</b><div class="cifra-sub">${txH('O Teldra guarda no canal uma cópia da chave protegida por esta frase (teledrive.keybackup), como o TeleDrive. Usa uma frase longa que não esqueças: no mínimo 8 caracteres.')}</div><input type="password" id="cifraFrase" placeholder="${txH('Frase de recuperação')}" autocomplete="new-password"><input type="password" id="cifraFrase2" placeholder="${txH('Repete a frase')}" autocomplete="new-password"><input type="text" id="cifraDica" maxlength="${(cifraEstado.maxDica || 128)}" placeholder="${txH('Dica (opcional, fica visível no canal)')}">`;
     } else {
-      h += `<b>${(tipo === 'ligar' ? tx('Este disco já tem cópia da chave') : tx('Restaurar a chave deste disco'))}</b><div class="cifra-sub">${txH('Escreve a frase de recuperação que usaste no TeleDrive (ou no Teldra) para este disco.{}', (copia.dica ? ` ${txH('Dica:')} <b>${esc(copia.dica)}</b>` : ''))}</div><div class="cifra-sub">${txH('Esqueceste a frase? Usa «Usar código» com o código de recuperação, ou com um código de outro aparelho que já tem a chave.')}</div><input type="password" id="cifraFrase" placeholder="${txH('Frase de recuperação')}" autocomplete="current-password">`;
+      h += `<b>${(tipo === 'ligar' ? tx('Este disco já tem cópia da chave') : tx('Restaurar a chave deste disco'))}</b><div class="cifra-sub">${txH('Escreve a frase de recuperação que usaste no TeleDrive (ou no Teldra) para este disco.{}', (copia.dica ? ` ${txH('Dica:')} <b>${esc(copia.dica)}</b>` : ''))}</div><input type="password" id="cifraFrase" placeholder="${txH('Frase de recuperação')}" autocomplete="current-password">`;
     }
-    h += `<label id="cifraTrocaLbl" style="display:none;gap:8px;align-items:flex-start;font-size:12px"><input type="checkbox" id="cifraTroca"> <span class="cifra-aviso">${txH('Trocar a chave deste Teldra pela deste disco. Os ficheiros que cifraste com a chave atual deixam de abrir aqui.')}</span></label><div style="display:flex;gap:6px"><button class="btn sm primary" id="cifraOk">${(nova ? tx('Criar cópia e cifrar envios') : (tipo === 'ligar' ? tx('Abrir e cifrar envios') : tx('Restaurar chave')))}</button><button class="btn sm" id="cifraCancelar">${txH('Cancelar')}</button></div><div id="cifraErro" class="cifra-aviso"></div></div>`;
+    h += `<label id="cifraTrocaLbl" style="display:none;gap:8px;align-items:flex-start;font-size:12px"><input type="checkbox" id="cifraTroca"> <span class="cifra-aviso">${txH('Trocar a chave deste Teldra pela deste disco. Os ficheiros que cifraste com a chave atual deixam de abrir aqui.')}</span></label><div style="display:flex;gap:6px"><button class="btn sm primary" id="cifraOk">${(nova ? tx('Criar cópia e cifrar envios') : (tipo === 'ligar' ? tx('Abrir e cifrar envios') : tx('Restaurar chave')))}</button>${(nova ? '' : `<button class="btn sm" id="cifraEsqueci">${txH('Esqueci a frase')}</button>`)}<button class="btn sm" id="cifraCancelar">${txH('Cancelar')}</button></div><div id="cifraErro" class="cifra-aviso"></div></div>`;
     box.innerHTML = h;
+    if (!nova) document.getElementById('cifraEsqueci').onclick = function () { formRecuperar(id, box, ''); };
     if (nova && copia.dicaSugerida && document.getElementById('cifraDica')) document.getElementById('cifraDica').value = copia.dicaSugerida;
     document.getElementById('cifraCancelar').onclick = function () { box.innerHTML = ''; };
     document.getElementById('cifraOk').onclick = async function () {
@@ -570,10 +707,12 @@
         if (r.lidos) m += tx(' {} ficheiro(s) cifrado(s) passaram a aparecer.', r.lidos);
         desenhar(m);
         if (typeof window.refresh === 'function') try { window.refresh(); } catch (e) {}
+        ficaramFechados(id);
       } catch (e) {
         this.disabled = false;
         erro.textContent = e.message;
         if (e.code === 'ECONFLICT') document.getElementById('cifraTrocaLbl').style.display = 'flex';
+        else if (!nova && (e.code === 'EACCES' || e.code === 'ENOENT')) formRecuperar(id, box, e.message);
       }
     };
   }
