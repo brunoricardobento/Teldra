@@ -25,6 +25,7 @@ const { linguaDe } = require('./idiomas');
 const { decifrarIntervalo, idChave } = require('./cifra');
 const areaTransferencia = require('./area-transferencia');
 const envios = require('./envios');
+const { pastaListada } = require('./pastas-montagem');
 const historico = require('./historico');
 const offline = require('./offline');
 const conversao = require('./conversao-video');
@@ -166,7 +167,7 @@ class DriveServer {
 
   _fail(res, e) {
     if (res.writableEnded) return; // e.g. an upload cancelled from the transfer box (already answered)
-    const map = { ECANCELED: 409, ENOENT: 404, EEXIST: 412, EISDIR: 405, ENOTDIR: 409, EPERM: 403, EINVAL: 400, EACCES: 403, ECONFLICT: 409, ENAMETOOLONG: 400 };
+    const map = { ECANCELED: 409, ENOENT: 404, EEXIST: 412, EISDIR: 405, ENOTDIR: 409, EPERM: 403, EINVAL: 400, EACCES: 403, EGDLOGIN: 403, ECONFLICT: 409, ENAMETOOLONG: 400 };
     const code = map[e.code] || 500;
     if (code === 500) this.log('Erro:', e.stack || e.message);
     if (!res.headersSent) res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -259,6 +260,12 @@ class DriveServer {
     if (this._temGoogle() && this.gdrive.ehCaminhoGoogleDrive(n)) return { kind: 'gdrive', b: this.gdrive };
     if (this._temTelegram() && this.ponte.ehCaminhoTeleDrive(n)) return { kind: 'teledrive', b: this.ponte };
     return null;
+  }
+
+  /** Situação real da conta Google Drive (também quando está desativada e this.gdrive é null). */
+  _estadoGoogle() {
+    if (this.ctrl && typeof this.ctrl.gdriveEstado === 'function') return this.ctrl.gdriveEstado();
+    return this.gdrive ? this.gdrive.estado() : null;
   }
 
   _ehRaizDeNuvem(p) {
@@ -483,6 +490,7 @@ class DriveServer {
       res.writeHead(st, { 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end(davMount.errorMsg);
     }
+    if (req.method === 'PROPFIND' && req.headers.depth !== '0') pastaListada(req);
     if (davMount && davMount.raizVirtual) return this._raizGoogleDrive(req, res);
     if (davMount && davMount.kind === 'gdrive') {
       const r = this._resolverAtalhoGdoc(davMount.internalPath);
@@ -556,6 +564,8 @@ class DriveServer {
     const T = (pt, ing, zh) => (lingua === 'pt' ? pt : lingua === 'zh' && zh ? zh
       : (OUTRAS[ing] && OUTRAS[ing][lingua]) || (lingua === 'pt-BR' ? pt : ing));
     const page = (ok, msg) => {
+      // The panel is waiting for this sign-in and cannot see the browser window: tell it when it failed.
+      if (!ok) this.metaInfo.gdriveLoginErro = String(msg).slice(0, 300);
       res.writeHead(ok ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(`<!doctype html><html lang="${lingua === 'zh' ? 'zh-CN' : lingua}"><meta charset="utf-8"><title>Google Drive — Teldra</title>
 <body style="background:#0d1117;color:#e6edf6;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;text-align:center;padding:24px">
@@ -677,7 +687,8 @@ class DriveServer {
       if (doGoogle) {
         try { r = await this.gdrive.miniatura(parte.gdId, { signal: ctrl.signal }); }
         catch (e) {
-          if (e && e.code === 'EQUOTA') { filaMini.pausar('gdrive', 60000); throw Object.assign(e, { code: 'PAUSA' }); }
+          // Conta recusada pela Google: fica para depois (sem guardar um ícone no lugar da miniatura).
+          if (e && (e.code === 'EQUOTA' || e.code === 'EGDLOGIN')) { filaMini.pausar('gdrive', 60000); throw Object.assign(e, { code: 'PAUSA' }); }
           if (ctrl.signal.aborted) throw e;
           r = null;
         }
@@ -1280,6 +1291,9 @@ class DriveServer {
         telegramLoggedIn: this._temTelegram(),
         telegramACarregar: !!this.metaInfo.telegramACarregar,
         gdriveLoggedIn: this._temGoogle(),
+        gdriveLigacao: this._estadoGoogle(),
+        gdriveALer: !!this.metaInfo.gdriveALer,
+        gdriveLoginErro: this.metaInfo.gdriveLoginErro || '',
         autoMount: this.metaInfo.autoMount || null,
         dualCloud: this._modoDuplo(),
         account: this.metaInfo.account || (gd?.email || ''),
@@ -1397,6 +1411,7 @@ class DriveServer {
         '/_api/abrir-explorador': 'abrirNoExplorador',
         '/_api/abrir-sistema': 'abrirNoSistema',
         '/_api/abrir-google': 'abrirNoGoogle',
+        '/_api/abrir-link': 'abrirLink',
         '/_api/caminho-sistema': 'caminhoNoSistema',
         '/_api/janela/abrir': 'janelaAbrir',
         '/_api/janela/fechar': 'janelaFechar',
@@ -1514,6 +1529,11 @@ class DriveServer {
     if (p === '/_api/gdrive/auth/quick/cancel' && req.method === 'POST') {
       if (!this.ctrl) return this._json(res, 200, { ok: true });
       return this._json(res, 200, await this.ctrl.gdriveQuickCancel());
+    }
+    if (p === '/_api/gdrive/pausar' && req.method === 'POST') {
+      if (!this.ctrl) return this._json(res, 400, { error: 'Controlador indisponível.' });
+      const body = JSON.parse((await this._readBody(req)) || '{}');
+      return this._json(res, 200, await this.ctrl.gdrivePausar(body.pausar !== false));
     }
     if (p === '/_api/gdrive/logout' && req.method === 'POST') {
       if (!this.ctrl) return this._json(res, 400, { error: 'Controlador indisponível.' });
@@ -2253,6 +2273,7 @@ class DriveServer {
         flood: this.storage && typeof this.storage.floodResumo === 'function' ? this.storage.floodResumo() : null,
         montagens: (mt.telegram || '') + '|' + (mt.gdrive || '') + '|' + extrasSig,
         versaoIndice: this.metaInfo.versaoIndice || 0,
+        gdriveLigacao: this._estadoGoogle(),
         releitura: !!this.metaInfo.releituraEmCurso,
         perguntasConversao: conversao.listaPerguntas(),
         envioDoPc: this._envioDoPc ? this._envioDoPc.estado() : null,
@@ -2324,6 +2345,7 @@ class DriveServer {
         await this._drain(req);
         return this._json(res, 403, { error: 'Destino protegido ou fora de uma nuvem ativa.' });
       }
+      if (b.kind === 'gdrive') { try { b.b.exigirSessao(); } catch (e) { await this._drain(req); throw e; } }
       const resUp = this._podeEnviarDireto(req, dest, b)
         ? await this._receberDireto(req, dest, b, res)
         : await this._receberEEnviar(req, dest, b, { res });
@@ -2757,6 +2779,8 @@ class DriveServer {
       headers['Content-Disposition'] = `attachment; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(fn)}`;
     }
     if (status === 206) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+    // Conta recusada pela Google: erro claro já, em vez de um ficheiro cortado (e do explorador à espera).
+    if (req.method === 'GET' && this.gdrive && (node.parts || []).some((x) => x && x.backend === 'gdrive')) this.gdrive.exigirSessao();
     res.writeHead(status, headers);
     if (req.method === 'HEAD' || (!isGdoc && size === 0) || node.placeholder) return res.end();
 
@@ -2844,6 +2868,9 @@ class DriveServer {
       return res.end();
     }
 
+    // Conta recusada pela Google: responde já, sem guardar uma cópia que não vai subir. O rclone fica com o
+    // ficheiro na cache dele e volta a tentar sozinho.
+    if (b.kind === 'gdrive') { try { b.b.exigirSessao(); } catch (e) { await this._drain(req); throw e; } }
     let cancelado = false;
     try {
       await this._receberEEnviar(req, p, b, { largarSeClienteSair: true, aoCancelar: () => { cancelado = true; } });

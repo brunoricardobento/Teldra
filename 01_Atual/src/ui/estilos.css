@@ -96,6 +96,15 @@
   .ctog.on-tg .sw-pill{background:rgba(59,158,255,.32);color:#dbeafe}
   .ctog.on-gd{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.55);color:#86efac}
   .ctog.on-gd .sw-pill{background:rgba(34,197,94,.3);color:#dcfce7}
+  .ctog.sem-ligacao{background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.55);color:#fca5a5}
+  .ctog.sem-ligacao .sw-pill{background:rgba(239,68,68,.34);color:#fee2e2}
+  .dot.erro{background:#ef4444}
+  .aviso-google{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;padding:10px 16px;background:rgba(239,68,68,.13);border-bottom:1px solid rgba(239,68,68,.45);font-size:13px;line-height:1.45}
+  .aviso-google[hidden]{display:none}
+  .aviso-google.pausado{background:var(--bg2);border-bottom-color:var(--border);color:var(--muted);padding:6px 16px;font-size:12px}
+  .aviso-google .ag-txt{flex:1 1 320px;min-width:0;display:flex;flex-direction:column;gap:2px}
+  .aviso-google .ag-txt b{color:#fecaca}
+  .aviso-google .ag-bts{display:flex;gap:8px;flex-wrap:wrap}
   .ctog.unlinked{opacity:.68;border-style:dashed}
   .cloud-mode-hint{font-size:11px;color:var(--muted);text-align:center;padding-top:1px}
 

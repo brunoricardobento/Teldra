@@ -235,7 +235,7 @@ const ANEXOS = [
   assert.ok(html.includes('href="https://ko-fi.com/brunoricardobento"') && html.includes('☕ Apoiar o projeto'));
   const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'cliente', '19-atualizacoes.js'), 'utf8');
   assert.ok(/if \(e\.perguntar\) abrirPerguntaAtualizar\(\)/.test(cli), 'Pergunta no arranque');
-  assert.ok(/window\.open\(atualizacoesEstado\.url/.test(cli), 'Portátil: abre a página da release');
+  assert.ok(/abrirFora\(atualizacoesEstado\.url/.test(cli), 'Portátil: abre a página da release');
   // Como o aviso do TeleDrive: «Atualizar para X», instalada vs disponível, notas em HTML seguro
   assert.ok(cli.includes("tx('Atualizar para {}', e.ultima)") && cli.includes("tx('Instalada a {}, disponível a {}', e.versaoAtual, e.ultima)"));
   const vm = require('vm');

@@ -142,6 +142,8 @@
       <button class="aviso-versao" id="avisoVersao" hidden onclick="abrirSobreAtualizacoes()" title="Há uma versão nova do {{APP_NOME}}">⬆ Versão nova disponível</button>
     </div>
 
+    <div class="aviso-google" id="avisoGoogle" role="alert" hidden></div>
+
     <div class="filterbar" id="filterBar">
       <div class="chips" id="filterChips">
         <button class="chip active" data-type="all" onclick="setTypeFilter('all')">Todos (Pasta)</button>
@@ -486,7 +488,10 @@
               <b id="gdStatusTitle">Google Drive não ligado</b>
               <div style="font-size:12px;color:var(--muted)" id="gdStatusSub">Sincronização em tempo real via API v3 (changes.list) — sem bisync nem ficheiros duplicados!</div>
             </div>
-            <button class="btn danger sm" id="btnGdLogout" onclick="doGdriveLogout()" style="display:none">Desligar</button>
+            <span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+              <button class="btn sm" id="btnGdPausar" onclick="pausarGoogle(!googlePausado())" style="display:none"></button>
+              <button class="btn danger sm" id="btnGdLogout" onclick="doGdriveLogout()" style="display:none">Desligar</button>
+            </span>
           </div>
           <div id="gdLastErrBox" style="display:none;font-size:12px;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45);color:#fde68a"></div>
         </div>
@@ -503,7 +508,7 @@
               <li data-tx>Abre a <a href="https://console.cloud.google.com/auth/branding" target="_blank" rel="noopener">Google Auth Platform</a> e carrega em <b>Começar</b>. Nome da app: <b>Teldra</b>. Email de apoio: o teu. Público: <b>Externo</b>. Contacto: o teu email. Aceita a política e carrega em <b>Criar</b>.</li>
               <li data-tx>Em <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Público-alvo</a> (Audience), em <b>Utilizadores de teste</b>, carrega em <b>Adicionar utilizadores</b> e escreve o email da conta Google onde está o teu Drive. Guarda.</li>
               <li data-tx>Em <a href="https://console.cloud.google.com/auth/clients/create" target="_blank" rel="noopener">Clientes → Criar cliente</a>, escolhe o tipo <b>App para computador</b> (Desktop app), dá-lhe um nome qualquer e carrega em <b>Criar</b>. Não precisas de URI de redirecionamento.</li>
-              <li data-tx>Na janela que aparece, carrega em <b>Transferir JSON</b> (Download JSON). Se a fechaste, abre o cliente na lista e transfere o JSON de lá.</li>
+              <li data-tx>Na janela que aparece, carrega em <b>Transferir JSON</b> (Download JSON). Faz isto já: a Google só mostra o segredo completo ao criar o cliente. Se fechaste a janela, abre o cliente na lista, cria um segredo novo em <b>Add secret</b> e transfere o JSON.</li>
               <li data-tx>Aqui no Teldra, carrega em <b>📂 Importar ficheiro JSON da Google Cloud</b> e depois em <b>🟢 Entrar com Google</b>. Se a Google avisar que a app não foi validada, carrega em <b>Avançadas</b> e depois em <b>Aceder a Teldra</b>: a app é tua e só tu a usas.</li>
               <li data-tx style="color:var(--muted)">Opcional, mas recomendado: com a app em modo de teste, a Google obriga a voltar a entrar ao fim de 7 dias. Para evitar isso, em <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Público-alvo</a> carrega em <b>Publicar app</b> e confirma. Não precisas de pedir validação à Google para uso pessoal. Se o botão estiver cinzento, a Google pede uma página inicial e uma política de privacidade em <b>Marca</b> (Branding); nesse caso podes continuar em modo de teste e entrar de novo quando pedir.</li>
             </ol>
@@ -520,8 +525,15 @@
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <button class="btn sm" type="button" onclick="document.getElementById('gdJsonPicker').click()">📂 Importar ficheiro JSON da Google Cloud</button>
             <input id="gdJsonPicker" type="file" accept=".json,application/json" hidden onchange="importGdriveJson(this.files[0]);this.value=''">
-            <span style="font-size:11.5px;color:var(--muted)">ou cola manualmente abaixo:</span>
           </div>
+          <div class="field">
+            <label for="inpGdJson">ou cola aqui o conteúdo do JSON:</label>
+            <textarea id="inpGdJson" rows="3" spellcheck="false" autocomplete="off" placeholder='{"installed":{"client_id":"…","client_secret":"…"}}' oninput="colarGdriveJson()" style="width:100%;resize:vertical;color:inherit;background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:8px 10px;user-select:text;font-family:ui-monospace,monospace;font-size:12px"></textarea>
+            <div id="gdJsonMsg" style="font-size:11.5px;color:#fca5a5" hidden></div>
+          </div>
+          <details id="gdManual">
+            <summary style="cursor:pointer;font-size:12.5px">Introduzir à mão</summary>
+          <div style="font-size:11.5px;color:var(--muted);line-height:1.5;margin-top:6px">A Google só mostra o Client Secret completo ao criar o cliente. Depois aparece cortado e não serve: cria um segredo novo e transfere o JSON.</div>
           <div class="field">
             <label>Client ID</label>
             <input id="inpGdId" placeholder="xxxx.apps.googleusercontent.com">
@@ -533,8 +545,9 @@
               <button class="btn sm" type="button" onclick="const i=document.getElementById('inpGdSecret');i.type=i.type==='password'?'text':'password'">👁</button>
             </div>
           </div>
+          <button class="btn sm" onclick="saveGdriveCreds()" style="margin-top:8px">Guardar Credenciais</button>
+          </details>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn sm" onclick="saveGdriveCreds()">Guardar Credenciais</button>
             <button class="btn ok sm" id="btnGdConnect" onclick="startGdriveOAuth()">🟢 Entrar com Google (quota exclusiva)</button>
           </div>
         </div>

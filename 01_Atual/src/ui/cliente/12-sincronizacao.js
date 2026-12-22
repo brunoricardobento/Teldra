@@ -36,6 +36,13 @@
   // O progresso de cada tarefa vive dentro do cartão da sua sincronização (pedido do Bruno, 17/12: plano e progresso juntos).
   // Em cima só ficam as tarefas de sincronizações que já não estão na lista; na comparação e na edição não aparecem.
   function tarefaDe(id) { return (S.tarefas || []).find(function (t) { return t.parId === id; }) || null; }
+  // Fases que vêm do servidor em português: traduzidas aqui (antes «cancelada» aparecia assim no painel em inglês).
+  function faseTxt(f) {
+    var m = { 'cancelada': tx('cancelada'), 'concluída': tx('concluída'), 'concluída com erros': tx('concluída com erros'), 'erro': tx('erro'),
+      'não correu': tx('não correu'), 'a enviar': tx('a enviar'), 'a criar pastas': tx('a criar pastas'), 'a converter': tx('a converter'),
+      'a mover para a Reciclagem': tx('a mover para a Reciclagem') };
+    return m[f] || f || '';
+  }
   function tarefasHtml() {
     if (S.vista !== 'lista') return '';
     return (S.tarefas || []).filter(function (t) { return !S.pares.some(function (p) { return p.id === t.parId; }); }).map(cartaoTarefa).join('');
@@ -73,10 +80,10 @@
           : tx('⏳ A cancelar… a terminar o ficheiro em curso. A sincronização para quando ele acabar de subir; o que já foi enviado fica.'))
         : t.aPausar ? (t.aInterromper ? tx('⏸ A pausar já: a interromper o envio em curso…') : tx('⏳ A pausar… a terminar o ficheiro em curso. A pausa começa quando ele acabar de subir.'))
         : (t.pausada && t.motivoPausa) ? '<span class="sync-aviso">⏸ <span>' + (t.motivoPausa.tipo === 'origem' ? tx('Disco desligado') : tx('Em pausa')) + '</span>: <span>' + '<span>' + e(tx(t.motivoPausa.texto)) + '</span>' + '</span></span>'
-        : t.pausada ? (t.conversao ? (t.conversao.atual ? tx('⏸ Em pausa: o envio parou; a conversão em curso termina e depois também para.') : tx('⏸ Em pausa: envio e conversão parados.')) : tx('⏸ Em pausa.'))
+        : t.pausada ? (t.conversao ? (t.conversao.atual ? tx('⏸ Em pausa: envio e conversão parados. A conversão em curso continua do mesmo ponto quando retomares.') : tx('⏸ Em pausa: envio e conversão parados.')) : tx('⏸ Em pausa.'))
         : t.soConverter ? tx('A converter os vídeos para MP4, ao ritmo da placa gráfica.')
         : (tx('{}/s · faltam {}', fmtBytes(t.velocidade), tempoTxt(t.segundosRestantes))))
-      : (tx('Terminou: {}{}.', e(t.fase), (t.fim ? tx(' às {}', new Date(t.fim).toLocaleTimeString(LOCALE)) : '')));
+      : (tx('Terminou: {}{}.', e(faseTxt(t.fase)), (t.fim ? tx(' às {}', new Date(t.fim).toLocaleTimeString(LOCALE)) : '')));
     var h = '<div class="set-card sync-tarefa">'
       + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>' + (t.ativa ? (t.pausada ? tx('⏸ Em pausa') : t.soConverter ? tx('🎞 A converter') : tx('🔄 A sincronizar')) : t.fase === 'cancelada' ? tx('✖ Sincronização') : (t.totalErros ? tx('⚠️ Sincronização') : tx('✅ Sincronização'))) + ': ' + e(t.nome) + '</b>'
       + '<span class="sync-pct">' + pct.toFixed(pct < 10 ? 1 : 0) + '%</span></div>'
@@ -170,7 +177,7 @@
     if (!S.pares.length) h += `<div class="set-card"><b>${txH('Ainda não há sincronizações.')}</b><div class="sync-sub">${txH('Uma sincronização liga uma pasta do PC a uma pasta de um disco do Teldra. Carregas em Comparar para ver o que muda e em Sincronizar para enviar. Os envios respeitam os teus Limites de Taxa.')}</div></div>`;
     S.pares.forEach(function (p) {
       var u = p.ultimo;
-      var ult = u ? (tx('Última: {} · {} · {} enviado(s){}{}{}', fmtDate(u.quando), e(u.fase), (u.enviados || 0), (u.apagados ? tx(', {} para a Reciclagem', u.apagados) : ''), (u.erros ? tx(', {} erro(s)', u.erros) : ''), (u.erroMsg ? ' (' + e(u.erroMsg) + ')' : ''))) : tx('Ainda não correu.');
+      var ult = u ? (tx('Última: {} · {} · {} enviado(s){}{}{}', fmtDate(u.quando), e(faseTxt(u.fase)), (u.enviados || 0), (u.apagados ? tx(', {} para a Reciclagem', u.apagados) : ''), (u.erros ? tx(', {} erro(s)', u.erros) : ''), (u.erroMsg ? ' (' + e(u.erroMsg) + ')' : ''))) : tx('Ainda não correu.');
       var prog = progressoHtml(p.id);
       h += `<div class="set-card sync-par${(prog ? ' sync-par-ativo' : '')}"><div style="display:flex;justify-content:space-between;gap:8px"><b>${e(p.nome)}</b><span class="sync-modo">${modoTxt(p.modo)}</span></div><div class="sync-caminhos"><span title="${txH('Pasta do PC')}">💻 ${e(p.local)}</span><span class="sync-seta">→</span><span title="${txH('Pasta no Teldra')}">☁️ ${e(p.destino)}${(nomeDisco(p.discoId) ? ' <i translate="no">(' + e(nomeDisco(p.discoId)) + ')</i>' : '')}</span></div>${(prog ? '<div class="sync-progresso" id="syncProg-' + p.id + '">' + prog + '</div>' : '')}${(p.comErro ? `<div class="sync-sub"><button class="btn sm" onclick="syncComErro('${p.id}')">🎞 <span>${txH('Vídeos com erro')}</span> (${p.comErro})</button></div>` : '')}<div class="sync-sub">${(p.intervaloMin ? tx('⏱ Automática de {} em {} min, com o Teldra aberto. ', p.intervaloMin, p.intervaloMin) : tx('Só à mão. '))}${ult}</div><div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn sm" onclick="syncEditar('${p.id}')">✎ Editar</button><button class="btn sm danger" onclick="syncApagarPar('${p.id}')">🗑 Remover</button><button class="btn sm" ${(correA(p.id) ? 'disabled' : '')} onclick="syncComparar('${p.id}')">🔍 Comparar</button></div></div>`;
     });
@@ -482,7 +489,7 @@
     atualizarPill();
     refrescarTray();
     var acabaram = (S.tarefas || []).filter(function (t) { return antes[t.parId] && !t.ativa; });
-    acabaram.forEach(function (t) { toast(tx('Sincronização «{}» {}.', t.nome, t.fase), 5000); });
+    acabaram.forEach(function (t) { toast(tx('Sincronização «{}» {}.', t.nome, faseTxt(t.fase)), 5000); });
     if (acabaram.length) {
       if (S.aberto) carregar();
       try { if (typeof loadList === 'function') loadList(); } catch (x) {}

@@ -88,8 +88,10 @@ function renderCloudToggles() {
     swTg.textContent = !hasTd ? 'LOGIN' : (tdOn ? 'ON' : 'OFF');
   }
   if (bGd) {
-    bGd.className = 'ctog' + (gdOn ? ' on-gd' : '') + (!hasGd ? ' unlinked' : '');
-    swGd.textContent = !hasGd ? 'LOGIN' : (gdOn ? 'ON' : 'OFF');
+    // ON só com ligação real: conta recusada pela Google = «ERRO», desativada pelo utilizador = «PAUSA».
+    const recusado = hasGd && googleRecusado();
+    bGd.className = 'ctog' + (recusado ? ' sem-ligacao' : gdOn ? ' on-gd' : '') + (!hasGd ? ' unlinked' : '');
+    swGd.textContent = recusado ? tx('ERRO') : googlePausado() ? tx('PAUSA') : !hasGd ? 'LOGIN' : (gdOn ? 'ON' : 'OFF');
   }
   const pill = document.getElementById('cloudModePill');
   const hint = document.getElementById('cloudModeHint');
@@ -148,6 +150,7 @@ async function toggleUiSource(which) {
     toast(tx('Ligue primeiro a sua conta Telegram.'));
     return openSettings('account');
   }
+  if (which === 'gdrive' && googlePausado()) return pausarGoogle(false);
   if (which === 'gdrive' && !s.gdriveLoggedIn) {
     toast(tx('Ligue primeiro a sua conta Google Drive.'));
     return openSettings('gdrive');
@@ -243,6 +246,20 @@ function desenharTarefas() {
   const linhas = [...tarefasUi.values()];
   el.innerHTML = linhas.map(t => `<div class="tarefa-linha"><span class="tarefa-roda" aria-hidden="true"></span><span>${esc(t.msg)}</span> <b>${txH('Aguarde…')}</b></div>`).join('');
   el.classList.toggle('show', linhas.length > 0);
+}
+/**
+ * Pergunta ao servidor de tempos a tempos. A volta seguinte só começa quando a anterior acaba: com setInterval, um
+ * servidor ocupado (ex. a ler o Google Drive depois do login) deixava várias perguntas a meio e cada uma mostrava a
+ * sua caixa «ligado com sucesso». Quem espera uma resposta dentro da volta vê em v.vivo se entretanto foi parada.
+ */
+function repetirAte(volta, ms) {
+  const v = { vivo: true, relogio: 0, parar() { v.vivo = false; clearTimeout(v.relogio); } };
+  const correr = async () => {
+    try { await volta(v); } catch {}
+    if (v.vivo) v.relogio = setTimeout(correr, ms);
+  };
+  v.relogio = setTimeout(correr, ms);
+  return v;
 }
 /** Mostra uma tarefa em curso. Devolve { texto(nova), fim() }; fim() pode ser chamado várias vezes. */
 function avisoEspera(msg, chave) {

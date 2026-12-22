@@ -80,6 +80,13 @@ async function filaDaMontagem(m) {
   }
 }
 
+/** Pede ao rclone que envie já o que tem em espera nesta montagem (rclone antigo sem esta função: não faz nada). */
+async function acelerarFila(m) {
+  if (!m || !m.rc) return;
+  const r = await pedidoRc(m.rc, 'vfs/queue');
+  for (const q of r.queue || []) if (!q.uploading) await pedidoRc(m.rc, 'vfs/queue-set-expiry', { id: q.id, expiry: 0 });
+}
+
 function ativosDeTodos() {
   const out = [];
   for (const s of servidores) {
@@ -171,4 +178,4 @@ function ficheirosEmCurso() {
 }
 
 module.exports = {
-  servidorDaTransferencia, ficheirosEmCurso, registarServidor, retirarServidor, registarFonteFila, registarMontagem, retirarMontagem, envioTerminado, panorama, _repor };
+  pedidoRc, acelerarFila, servidorDaTransferencia, ficheirosEmCurso, registarServidor, retirarServidor, registarFonteFila, registarMontagem, retirarMontagem, envioTerminado, panorama, _repor };

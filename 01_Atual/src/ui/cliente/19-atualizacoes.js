@@ -147,7 +147,7 @@ async function responderAtualizar(acao) {
   if (acao !== 'atualizar' && fase && fase !== 'pronto') { fecharPerguntaAtualizar(); return; }
   if (acao === 'atualizar' && !e.podeInstalar) {
     // Portátil: não há instalador a correr, só a página da versão
-    window.open(atualizacoesEstado.url, '_blank', 'noopener');
+    abrirFora(atualizacoesEstado.url);
     fecharPerguntaAtualizar();
     acao = 'depois';
   } else if (acao !== 'atualizar') {

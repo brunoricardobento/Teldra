@@ -203,8 +203,11 @@ function renderTray(active) {
       + '<div class="tray-det">' + esc(linha2) + '</div>'
       + '<div class="bar bar-global"><div style="width:' + p.pct + '%"></div></div></div>');
 
+    const paradoGd = p.terminado ? '' : linhaEnviosGoogle(p);
+    if (paradoGd) partes.push(paradoGd);
     const fl = state.flood;
-    if (fl) partes.push(linhaFlood(fl, aberto));
+    if (paradoGd && !emCurso.length) { /* nada a preparar: espera pela conta */ }
+    else if (fl) partes.push(linhaFlood(fl, aberto));
     else if (!p.terminado && !emCurso.length && (p.fila || []).length && !state.pendingUpload) partes.push(`<div class="tray-det">${txH('Entre ficheiros: a preparar o próximo envio…')}</div>`);
     if (unico) { /* the header already says it all, with its ✕ */ }
     else if (!aberto) {
@@ -335,6 +338,7 @@ async function lerTransferencias() {
     state.envios = r.envios || null;
     state.flood = r.flood || null;
     state.pendentesRclone = r.pendentesRclone || [];
+    await vigiarLigacaoGoogle(r.gdriveLigacao);
     try { mostrarPerguntaPendentes(); } catch (e) {}
     for (const so of (r.operacoes || [])) {
       const op = (state.operacoes || []).find(x => x.id === so.id);

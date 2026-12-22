@@ -47,7 +47,7 @@ async function loadStatus() {
     state.loggedIn = !!s.loggedIn;
     const accts = [];
     if (s.telegramLoggedIn) accts.push('✈️ ' + (s.accountTelegram || 'Telegram'));
-    if (s.gdriveLoggedIn) accts.push('☁️ ' + (s.accountGdrive || 'Google Drive'));
+    if (s.gdriveLoggedIn) accts.push((googleRecusado() ? '⚠️ ' : '☁️ ') + (s.accountGdrive || 'Google Drive'));
     document.getElementById('acctLabel').textContent = accts.length ? accts.join(' · ') : tx('Não autenticado');
 
     // 2 Discos Virtuais independentes na sidebar
@@ -89,6 +89,9 @@ async function loadStatus() {
       btnGd.textContent = tx('Ligar');
     }
     btnGd.disabled = !s.gdriveLoggedIn;
+    dotGd.classList.toggle('erro', googleRecusado());
+    dotGd.title = googleRecusado() ? tx('Google Drive sem ligação') : '';
+    desenharAvisoGoogle();
     const gdNoPainel = !!s.gdriveLoggedIn && effectiveSources().indexOf('gdrive') >= 0;
     document.getElementById('mountRowGd').classList.toggle('no-painel-gd', gdNoPainel);
     document.getElementById('seloPainelGd').style.display = gdNoPainel ? '' : 'none';
@@ -165,6 +168,7 @@ async function togglePauseSync() {
 async function quickToggleMount(target) {
   const s = state.status;
   if (target === 'telegram' && !s?.telegramLoggedIn) return openSettings('account');
+  if (target === 'gdrive' && googlePausado()) return pausarGoogle(false);
   if (target === 'gdrive' && !s?.gdriveLoggedIn) return openSettings('gdrive');
   const active = target === 'gdrive' ? !!s?.mounts?.gdrive : !!s?.mounts?.telegram;
   await mountAction(target, !active);
@@ -301,6 +305,10 @@ async function loadList() {
         vigiarCarregamentoTelegram();
         return;
       }
+      if (googlePausado()) {
+        document.getElementById('content').innerHTML = `<div class="empty"><div style="font-size:44px">⏸</div><h3>${txH('Google Drive desativado temporariamente')}</h3><button class="btn primary" onclick="pausarGoogle(false)">${txH('Reativar')}</button></div>`;
+        return;
+      }
       document.getElementById('content').innerHTML = `<div class="empty"><div style="font-size:44px">🔑</div><h3>${txH('Ligue o Telegram ou o Google Drive para começar')}</h3><p>${txH('Pode usar Telegram, Google Drive, ou ambos fundidos numa só interface com 2 discos virtuais independentes.')}</p><div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap"><button class="btn primary" onclick="openSettings('account')">${txH('✈️ Ligar Telegram')}</button><button class="btn ok" onclick="openSettings('gdrive')">${txH('🟢 Ligar Google Drive')}</button></div></div>`;
       return;
     }
@@ -370,6 +378,9 @@ function updateChrome() {
     badge.textContent = tx('⭐ Favoritos · {}', modeLabel);
   } else if (state.path === '/_offline') {
     bannerOffline(badge, modeLabel);
+  } else if (eff.has('gdrive') && !eff.has('telegram') && googleRecusado()) {
+    badge.className = 'banner-mode';
+    badge.textContent = tx('⚠️ Google Drive sem ligação');
   } else {
     badge.className = 'banner-mode rw';
     badge.textContent = modeLabel;
@@ -504,7 +515,7 @@ function renderItems() {
 
   if (!state.items.length) {
     const eff = new Set(state.activeSources.length ? state.activeSources : effectiveSources());
-    const gdErr = eff.has('gdrive') && state.status?.gdrive?.lastError ? state.status.gdrive.lastError : '';
+    const gdErr = eff.has('gdrive') && !googleRecusado() && state.status?.gdrive?.lastError ? state.status.gdrive.lastError : '';
     if (gdErr && !state.search && !state.globalFilter && state.path === '/') {
       el.innerHTML = `<div class="empty"><div style="font-size:42px">⚠️</div><h3>${txH('Não foi possível carregar os ficheiros do Google Drive')}</h3><p style="max-width:560px;margin:8px auto 16px;color:#fde68a">${esc(gdErr)}</p><div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap"><button class="btn primary" onclick="openSettings('gdrive')">${txH('🟢 Configurar Credenciais OAuth próprias (grátis)')}</button><button class="btn" onclick="syncNow()">${txH('↻ Tentar sincronizar novamente')}</button></div></div>`;
       return;

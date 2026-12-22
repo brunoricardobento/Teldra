@@ -10,6 +10,7 @@ const { spawn, spawnSync } = require('child_process');
 const net = require('net');
 const crypto = require('crypto');
 const envios = require('./envios');
+const { VigiaPastas, CABECALHO, CACHE_LONGA } = require('./pastas-montagem');
 
 /** Porta TCP livre em 127.0.0.1 (para o rc do rclone, que o painel usa para ler a fila de envios). */
 function portaLivre() {
@@ -264,7 +265,6 @@ async function montarComRclone({
     '--vfs-read-chunk-size', perfil === 'gdrive' ? '1M' : '16M',
     '--vfs-read-chunk-size-limit', '128M',
     ...(perfil === 'gdrive' ? ['--buffer-size', '0'] : []),
-    '--dir-cache-time', perfil === 'gdrive' ? '1m' : '15s',
     '--poll-interval', '0',
     '--no-checksum',
     '--cache-dir', cacheDir,
@@ -281,11 +281,20 @@ async function montarComRclone({
     rc = { porta: await portaLivre(), user: 'teldra', pass: crypto.randomBytes(12).toString('hex') };
     args.push('--rc', '--rc-addr', `127.0.0.1:${rc.porta}`, '--rc-user', rc.user, '--rc-pass', rc.pass);
   } catch { rc = null; }
+  // Quanto tempo a lista de uma pasta serve antes de ser relida. No Linux quem conta o tempo é o Teldra,
+  // para o explorador não deixar de atualizar a pasta aberta (ver src/pastas-montagem.js).
+  const validadeSeg = perfil === 'gdrive' ? 60 : 15;
+  const vigia = rc && process.platform !== 'win32'
+    ? new VigiaPastas({ rc, prefixo: subClean, validadeMs: validadeSeg * 1000 })
+    : null;
+  args.push('--dir-cache-time', vigia ? CACHE_LONGA : `${validadeSeg}s`);
+  if (vigia) args.push('--header', `${CABECALHO}: ${vigia.id}`);
   if (process.platform === 'win32') {
     args.push('-o', 'FileSystemName=Teldra');
   }
 
   const proc = spawn(rclone, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+  if (vigia) proc.once('exit', () => vigia.parar());
   let err = '';
   proc.stderr.on('data', (d) => {
     const s = d.toString();
@@ -395,44 +404,4 @@ function desmontarRclone(proc, alvo, { apagarPasta = false } = {}) {
   }
 }
 
-/** Abre a interface Web como janela dedicada (--app) no Edge/Chrome/Chromium, ou navegador padrão. */
-function abrirJanelaApp(url) {
-  try {
-    if (process.platform === 'win32') {
-      const browsers = [
-        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-        'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-        'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-        path.join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-        path.join(process.env.LOCALAPPDATA || '', 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
-      ];
-      const exe = browsers.find((b) => b && fs.existsSync(b));
-      if (exe) {
-        const child = spawn(exe, [`--app=${url}`, '--window-size=1220,780'], { detached: true, stdio: 'ignore', windowsHide: false });
-        child.unref();
-        return true;
-      }
-      const fb = spawn('powershell.exe', ['-NoProfile', '-Command', `Start-Process '${url.replace(/'/g, "''")}'`], { detached: true, stdio: 'ignore', windowsHide: true });
-      fb.unref();
-      return true;
-    }
-    // Linux (Ubuntu, Debian e derivados)
-    const linuxBrowsers = ['chromium', 'chromium-browser', 'google-chrome', 'brave-browser', 'microsoft-edge'];
-    for (const b of linuxBrowsers) {
-      const chk = spawnSync('which', [b], { encoding: 'utf8' });
-      if (chk.status === 0 && chk.stdout.trim()) {
-        const child = spawn(chk.stdout.trim(), [`--app=${url}`, '--window-size=1220,780'], { detached: true, stdio: 'ignore' });
-        child.unref();
-        return true;
-      }
-    }
-    const fb = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
-    fb.unref();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-module.exports = { limparMontagensOrfas, lerPids, linuxPontoMorto, limparPontoMortoLinux, desmontarForcadoLinux, rotuloVolume, nomePastaLinux, pastaLivreLinux, faltaWinFsp, encontrarRclone, resolverPontoMontagem, montarComRclone, desmontarRclone, abrirJanelaApp };
+module.exports = { limparMontagensOrfas, lerPids, linuxPontoMorto, limparPontoMortoLinux, desmontarForcadoLinux, rotuloVolume, nomePastaLinux, pastaLivreLinux, faltaWinFsp, encontrarRclone, resolverPontoMontagem, montarComRclone, desmontarRclone };

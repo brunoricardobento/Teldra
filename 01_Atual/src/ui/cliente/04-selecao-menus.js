@@ -402,6 +402,27 @@ async function abrirNoGoogle(url) {
   window.open(url, '_blank', 'noopener');
 }
 
+// Links para fora do Teldra (tutoriais, GitHub, Ko-fi…): sempre no navegador do sistema, no perfil principal do
+// utilizador, onde ele já tem os logins feitos. A janela do painel só os abre se o servidor não conseguir.
+async function abrirFora(url) {
+  try {
+    const r = await api('/_api/abrir-link', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: url }) });
+    if (r && r.ok) { toast(tx('A abrir no navegador…')); return; }
+  } catch (e) {}
+  window.open(url, '_blank', 'noopener');
+}
+
+// Apanha todos os <a> para outro endereço, também os que o painel desenhar no futuro (clique e botão do meio).
+function apanharLinkExterno(ev) {
+  if (ev.defaultPrevented || (ev.type === 'auxclick' && ev.button !== 1)) return;
+  const a = ev.target && ev.target.closest && ev.target.closest('a[href]');
+  if (!a || a.protocol !== 'https:' || a.origin === location.origin) return;
+  ev.preventDefault();
+  abrirFora(a.href);
+}
+document.addEventListener('click', apanharLinkExterno, true); // captura: há caixas que travam a propagação do clique
+document.addEventListener('auxclick', apanharLinkExterno, true); // captura: há caixas que travam a propagação do clique
+
 function openInBrowser(idx) {
   const it = state.items[idx];
   if (!it || it.type !== 'file') return;

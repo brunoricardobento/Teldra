@@ -553,7 +553,8 @@ class Sincronizacao {
     const cands = [];
     if (srv._temTelegram && srv._temTelegram() && srv.ponte.subRaiz && srv.ponte.subRaiz !== '/') cands.push({ kind: 'teledrive', p: norm(srv.ponte.subRaiz + c) });
     if (srv._temGoogle && srv._temGoogle() && srv.gdrive.subRaiz && srv.gdrive.subRaiz !== '/') cands.push({ kind: 'gdrive', p: norm(srv.gdrive.subRaiz + c) });
-    if (!cands.length) return c;
+    // Pedido para o Google Drive com ele desligado: nunca passa para o Telegram (o _resolver recusa).
+    if (!cands.length || (nuvem === 'gdrive' && srv._temGoogle && !srv._temGoogle())) return c;
     const existe = cands.filter((x) => { const n = srv.index.get(x.p); return n && n.type === 'dir'; });
     const preferida = (lista) => lista.find((x) => x.kind === nuvem) || lista[0];
     return (existe.length ? preferida(existe) : preferida(cands)).p;
@@ -565,9 +566,15 @@ class Sincronizacao {
     if (!alvo || !alvo.srv) throw Object.assign(new Error('O disco de destino não está aberto no painel. Liga-o em «Discos Telegram» e tenta de novo.'), { code: 'ENOENT' });
     if (!par.discoId && alvo.discoId && par.nuvem !== 'gdrive') { par.discoId = String(alvo.discoId); this._guardar(); }
     const { srv } = alvo;
+    // Destino no Google Drive sem ele ligado (ou desativado): pára aqui. Sem isto, o caminho caía no disco do
+    // Telegram e os ficheiros iam para a nuvem errada.
+    const pedido = norm(alvo.caminho);
+    const noDrive = (par.nuvem === 'gdrive' && !/^\/Telegram(\/|$)/i.test(pedido)) || (/^\/GoogleDrive(\/|$)/i.test(pedido) && !srv.index.get('/GoogleDrive'));
+    if (noDrive && srv._temGoogle && !srv._temGoogle()) throw Object.assign(new Error('O Google Drive está desligado ou desativado. Ligue-o para sincronizar esta pasta.'), { code: 'EGDLOGIN' });
     const caminho = Sincronizacao.caminhoReal(srv, alvo.caminho, par.nuvem);
     const b = srv._backendDe(caminho);
     if (!b) throw Object.assign(new Error('O destino não está dentro de um disco ligado (Telegram ou Google Drive).'), { code: 'ENOENT' });
+    if (b.kind === 'gdrive' && typeof b.b.exigirSessao === 'function') b.b.exigirSessao();
     return { srv, caminho, b, discoNome: alvo.discoNome || '' };
   }
 

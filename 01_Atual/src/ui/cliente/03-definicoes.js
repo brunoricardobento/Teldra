@@ -761,6 +761,10 @@ function ctxDiscoGdrive(ev) {
     (s.platform || '') !== 'win32' ? null
       : { icone: '🔤', texto: pt ? tx('Alterar letra da unidade {}', pt) : tx('Escolher letra da unidade'), desativado: !s.gdriveLoggedIn, fn: function () { return abrirAlterarLetraGdrive(); } },
     itemMontarNoArranque('gdrive', !s.gdriveLoggedIn),
+    googlePausado()
+      ? { icone: '▶', texto: tx('Reativar o Google Drive'), negrito: true, fn: function () { return pausarGoogle(false); } }
+      : { icone: '⏸', texto: tx('Desativar temporariamente'), desativado: !s.gdriveLoggedIn, fn: function () { return pausarGoogle(true); } },
+    googleRecusado() ? { icone: '🔑', texto: tx('Ligar novamente'), negrito: true, fn: function () { return religarGoogle(); } } : null,
     { icone: '⇅', texto: tx('Sincronizar Google Drive'), desativado: !s.gdriveLoggedIn, fn: async function () {
       await api('/_api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sources: ['gdrive'] }) });
       toast(tx('Google Drive sincronizado.')); await loadList();
@@ -951,19 +955,29 @@ async function refreshSettings() {
     // Aba Google Drive
     if (s.gdrive) {
       document.getElementById('gdRedirectUri').value = s.gdriveRedirectUri || '';
-      document.getElementById('gdStatusTitle').textContent = s.gdrive.connected
+      const lig = s.gdrive.ligacao || {};
+      const semLig = lig.estado === 'recusado', pausadoGd = lig.estado === 'pausado';
+      const contaGd = s.gdrive.email || s.gdrive.userName || 'Google Drive';
+      document.getElementById('gdStatusTitle').textContent = semLig ? tx('⚠️ Sem ligação: {}', contaGd)
+        : pausadoGd ? tx('⏸ Desativado temporariamente: {}', contaGd)
+        : s.gdrive.connected
         ? (tx('✓ Conectado: {}', (s.gdrive.email || s.gdrive.userName || 'Google Drive')))
         : tx('Google Drive não ligado');
       const qStr = s.gdrive.quota && s.gdrive.quota.limit
         ? (tx(' · Usado: {} / {}', fmtBytes(s.gdrive.quota.usage), fmtBytes(s.gdrive.quota.limit)))
         : '';
       const gdSyncLbl = s.gdrive.clientSource === 'rclone' ? tx('60 s · rclone partilhado') : tx('15 s · quota exclusiva');
-      document.getElementById('gdStatusSub').textContent = s.gdrive.connected
+      document.getElementById('gdStatusSub').textContent = semLig ? motivoGoogle(lig) + ' ' + (lig.motivo === 'chave' ? tx('Guarde a chave nova abaixo e carregue em «Entrar com Google».') : tx('Carregue em «Entrar com Google» para ligar outra vez.'))
+        : pausadoGd ? tx('Os ficheiros não aparecem no painel nem no explorador. A conta continua guardada.')
+        : s.gdrive.connected
         ? (tx('Sincronização delta em tempo real (changes.list {}) ativa em {}{}', gdSyncLbl, s.gdrive.subRaiz, qStr))
         : tx('Sincronização em tempo real via API v3 (changes.list) — sem bisync nem ficheiros duplicados!');
       const errBox = document.getElementById('gdLastErrBox');
       if (errBox) {
-        if (s.gdrive.lastError) {
+        if (semLig || (pausadoGd && lig.motivo)) {
+          errBox.style.display = '';
+          errBox.textContent = tx('Resposta da Google: {}', lig.detalhe);
+        } else if (s.gdrive.lastError) {
           errBox.style.display = '';
           errBox.textContent = tx('⚠️ Última sincronização: {}', s.gdrive.lastError);
         } else {
@@ -972,6 +986,9 @@ async function refreshSettings() {
         }
       }
       document.getElementById('btnGdLogout').style.display = s.gdrive.connected ? '' : 'none';
+      const btnPausa = document.getElementById('btnGdPausar');
+      btnPausa.style.display = s.gdrive.connected ? '' : 'none';
+      btnPausa.textContent = pausadoGd ? tx('Reativar') : tx('Desativar temporariamente');
       document.getElementById('btnGdConnect').disabled = !s.gdrive.configured;
       const passosGd = document.getElementById('passosGdOAuth');
       if (passosGd && !passosGd.dataset.visto) { passosGd.open = !s.gdrive.configured; passosGd.dataset.visto = '1'; }
@@ -1052,22 +1069,24 @@ async function startGdriveQuick() {
     await api('/_api/gdrive/auth/quick', { method: 'POST' });
     msg.textContent = tx('À espera da autorização no browser (faz login e clica em Permitir)...');
     let tries = 0;
-    const t = setInterval(async () => {
+    if (state.vigiaRapidoGd) state.vigiaRapidoGd.parar();
+    state.vigiaRapidoGd = repetirAte(async (t) => {
       tries++;
-      if (tries > 300) { clearInterval(t); return; }
+      if (tries > 300) { t.parar(); return; }
       try {
         const st = await api('/_api/gdrive/auth/quick/status');
+        if (!t.vivo) return;
         if (st.state === 'syncing') {
           msg.textContent = tx('Conta autorizada! A sincronizar ficheiros do Google Drive (pode aguardar alguns segundos se a quota partilhada estiver ocupada)...');
         } else if (st.state === 'done') {
-          clearInterval(t);
+          t.parar();
           document.getElementById('btnGdQuickCancel').style.display = 'none';
           msg.textContent = st.warning ? (tx('Conta ligada! Aviso: {}', st.warning)) : '';
           state.uiSources.gdrive = true;
           await aplicarLoginNuvem();
           await avisarLigacao('Google Drive', (state.status && state.status.accountGdrive) || '', st.warning ? tx('a sincronização será retomada em segundo plano.') : '');
         } else if (st.state === 'error') {
-          clearInterval(t);
+          t.parar();
           document.getElementById('btnGdQuickCancel').style.display = 'none';
           msg.textContent = tx('Erro: {}', (st.error || tx('login cancelado.')));
         }
@@ -1095,17 +1114,42 @@ function copiarTutorialGd() {
   navigator.clipboard?.writeText(texto).then(() => toast(tx('Passos copiados!'))).catch(() => toast(tx('Não foi possível copiar.')));
 }
 
+/** Client ID and Client Secret from the text of the JSON downloaded from Google Cloud. */
+function credenciaisDoJson(texto) {
+  const raw = JSON.parse(texto) || {};
+  const cfg = raw.installed || raw.web || raw;
+  const clientId = String(cfg.client_id || '').trim();
+  const clientSecret = String(cfg.client_secret || '').trim();
+  if (!clientId || !clientSecret) throw new Error(tx('JSON não contém client_id e client_secret.'));
+  return { clientId, clientSecret };
+}
+
+async function guardarJsonGoogle(texto) {
+  const c = credenciaisDoJson(texto);
+  document.getElementById('inpGdId').value = c.clientId;
+  document.getElementById('inpGdSecret').value = c.clientSecret;
+  await saveGdriveCreds();
+}
+
+/** JSON pasted in the box: saved as soon as it is complete, like an imported file. */
+async function colarGdriveJson() {
+  const caixa = document.getElementById('inpGdJson'), msg = document.getElementById('gdJsonMsg');
+  const texto = caixa.value.trim();
+  msg.hidden = true;
+  if (!texto) return;
+  try { credenciaisDoJson(texto); } catch {
+    msg.textContent = tx('Isto não é o JSON completo de um cliente da Google Cloud. Copia o ficheiro inteiro, de { até }.');
+    msg.hidden = false;
+    return;
+  }
+  caixa.value = '';
+  await guardarJsonGoogle(texto);
+}
+
 async function importGdriveJson(file) {
   if (!file) return;
   try {
-    const raw = JSON.parse(await file.text());
-    const cfg = raw.installed || raw.web || raw;
-    const clientId = String(cfg.client_id || '').trim();
-    const clientSecret = String(cfg.client_secret || '').trim();
-    if (!clientId || !clientSecret) throw new Error(tx('JSON não contém client_id e client_secret.'));
-    document.getElementById('inpGdId').value = clientId;
-    document.getElementById('inpGdSecret').value = clientSecret;
-    await saveGdriveCreds();
+    await guardarJsonGoogle(await file.text());
   } catch (e) { toast(tx('Ficheiro JSON inválido: {}', tx(e.message)), 5000); }
 }
 
@@ -1114,11 +1158,14 @@ async function saveGdriveCreds() {
   const clientSecret = document.getElementById('inpGdSecret').value.trim();
   if (!clientId || !clientSecret) { toast(tx('Preencha Client ID e Client Secret.')); return; }
   try {
-    await api('/_api/gdrive/credentials', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clientId, clientSecret }) });
+    const r = await api('/_api/gdrive/credentials', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clientId, clientSecret }) });
     document.getElementById('inpGdId').value = '';
     document.getElementById('inpGdSecret').value = '';
-    toast(tx('Credenciais Google guardadas! Clique em "Entrar com Google".'));
+    toast(r.verificacao === 'ligado' ? tx('Credenciais guardadas. A Google aceitou a conta: o Google Drive está ligado.')
+      : r.verificacao === 'recusado' ? tx('Credenciais guardadas, mas a conta ainda não está ligada. Carregue em «Entrar com Google».')
+      : tx('Credenciais Google guardadas! Clique em "Entrar com Google".'), 7000);
     await refreshSettings();
+    await loadStatus();
   } catch (e) { toast(tx('Erro: {}', tx(e.message)), 5000); }
 }
 
@@ -1140,44 +1187,48 @@ async function aplicarLoginNuvem() {
 }
 
 async function startGdriveOAuth() {
-  // A janela abre-se já aqui, no clique: assim o navegador põe-na à frente do painel. Aberta pelo
-  // servidor, em segundo plano, ficava escondida atrás do Teldra e parecia que nada acontecia.
+  // O login abre no navegador do sistema (perfil principal, com as contas Google já lá), pelo servidor. A janela
+  // do painel tem um perfil próprio, sem logins: só serve se não houver navegador (ex.: Teldra Live).
   let janela = null;
   try {
-    janela = window.open('', 'teldraLoginGoogle', 'popup=yes,width=560,height=720');
-    if (janela) {
-      try { janela.document.title = 'Google Drive — Teldra'; janela.document.body.style.cssText = 'background:#0d1117;color:#e6edf6;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0'; janela.document.body.textContent = tx('A abrir o login da Google…'); } catch {}
-    }
-  } catch { janela = null; }
-  try {
-    const prevWasRclone = state.settings?.gdrive?.clientSource === 'rclone';
-    const r = await api('/_api/gdrive/auth/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ abrir: !janela }) });
-    if (janela && r.url) { janela.location.href = r.url; try { janela.focus(); } catch {} }
-    // Fica no ecrã («… Aguarde…») até a conta aparecer no painel; sai com aviso se a janela fechar sem login.
+    // Voltar a ligar uma conta que já estava guardada: só conta o login feito a partir de agora (loginEm).
+    const loginAntes = (await api('/_api/settings')).gdrive?.loginEm || 0;
+    const r = await api('/_api/gdrive/auth/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    if (!r.aberta) janela = window.open(r.url, 'teldraLoginGoogle', 'popup=yes,width=560,height=720');
+    // Fica no ecrã («… Aguarde…») até a conta aparecer no painel; sai com aviso se a Google recusar o login.
     if (state.avisoLoginGd) state.avisoLoginGd.fim();
-    const aviso = state.avisoLoginGd = avisoEspera(tx('Janela de login da Google aberta. Entre na conta e autorize o Teldra…'));
-    if (state.vigiaLoginGd) clearInterval(state.vigiaLoginGd);
+    const aviso = state.avisoLoginGd = avisoEspera(r.aberta
+      ? tx('Login da Google aberto no seu navegador (se não o vir, procure-o na barra de tarefas). Entre na conta e autorize o Teldra…')
+      : tx('Janela de login da Google aberta. Entre na conta e autorize o Teldra…'));
+    if (state.vigiaLoginGd) state.vigiaLoginGd.parar();
     let tries = 0, avisouLeitura = false, fechadaHa = 0;
-    state.vigiaLoginGd = setInterval(async () => {
+    state.vigiaLoginGd = repetirAte(async (v) => {
       tries++;
-      if (tries > 300) { clearInterval(state.vigiaLoginGd); state.vigiaLoginGd = null; aviso.fim(); toast(tx('O login da Google não terminou. Tenta outra vez.'), 6000); return; } // 10 min
+      if (tries > 300) { v.parar(); aviso.fim(); toast(tx('O login da Google não terminou. Tenta outra vez.'), 6000); return; } // 10 min
       fechadaHa = (janela && janela.closed && !avisouLeitura) ? fechadaHa + 1 : 0;
       try {
         // O painel só mostra o Google Drive quando /_api/status diz gdriveLoggedIn (depois da 1.ª leitura).
         // As Definições já dizem «Conectado» antes disso: esperar só por elas deixava o painel em LOGIN.
         const [st, s] = await Promise.all([api('/_api/status'), api('/_api/settings')]);
-        const contaNova = s.gdrive?.connected && (!prevWasRclone || s.gdrive.clientSource === 'custom');
-        if (contaNova && !st.gdriveLoggedIn && !avisouLeitura) {
+        if (!v.vivo) return;
+        const contaNova = s.gdrive?.connected && s.gdrive.clientSource === 'custom' && (s.gdrive.loginEm || 0) > loginAntes;
+        const aLer = !st.gdriveLoggedIn || st.gdriveALer;
+        if (contaNova && aLer && !avisouLeitura) {
           avisouLeitura = true;
           aviso.texto(tx('Conta Google autorizada. A ler os ficheiros do Google Drive…'));
         }
+        if (!contaNova && st.gdriveLoginErro) {
+          v.parar(); aviso.fim();
+          toast(tx('Erro OAuth Google: {}', tx(st.gdriveLoginErro)), 8000);
+          return;
+        }
         if (!contaNova && fechadaHa >= 3) {
-          clearInterval(state.vigiaLoginGd); state.vigiaLoginGd = null; aviso.fim();
+          v.parar(); aviso.fim();
           toast(tx('A janela de login da Google foi fechada sem terminar o login.'), 6000);
           return;
         }
-        if (contaNova && st.gdriveLoggedIn) {
-          clearInterval(state.vigiaLoginGd); state.vigiaLoginGd = null;
+        if (contaNova && !aLer) {
+          v.parar();
           aviso.fim();
           if (janela) { try { janela.close(); } catch {} }
           try { window.focus(); } catch {}
@@ -1373,7 +1424,7 @@ function switchLoginMode(m) {
 }
 
 function stopQrPolling() {
-  if (state.qrPollTimer) { clearInterval(state.qrPollTimer); state.qrPollTimer = null; }
+  if (state.qrPollTimer) { state.qrPollTimer.parar(); state.qrPollTimer = null; }
 }
 
 async function startQrLogin() {
@@ -1383,10 +1434,10 @@ async function startQrLogin() {
   try {
     const r = await api('/_api/auth/qr/start', { method: 'POST' });
     updateQrUi(r);
-    state.qrPollTimer = setInterval(async () => {
+    state.qrPollTimer = repetirAte(async (v) => {
       try {
         const st = await api('/_api/auth/qr/status');
-        updateQrUi(st);
+        if (v.vivo) updateQrUi(st);
       } catch {}
     }, 1500);
   } catch (e) {

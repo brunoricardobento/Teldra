@@ -73,6 +73,21 @@ function mascaraId(s) {
   return s.slice(0, 6) + '…' + s.slice(-6);
 }
 
+/**
+ * Respostas da Google ao renovar a sessão que não se resolvem a tentar outra vez: 'chave' = o Client ID ou o
+ * Client Secret guardado já não serve (trocado, apagado); 'sessao' = a autorização da conta terminou ou foi revogada.
+ */
+const RECUSAS_GOOGLE = {
+  invalid_client: 'chave', unauthorized_client: 'chave', deleted_client: 'chave', disabled_client: 'chave',
+  invalid_grant: 'sessao', admin_policy_enforced: 'sessao', access_denied: 'sessao',
+};
+const TEXTO_RECUSA = {
+  chave: 'Google Drive sem ligação: a Google recusou a chave (Client ID ou Client Secret) guardada no Teldra. Ligue a conta outra vez.',
+  sessao: 'Google Drive sem ligação: a sessão da conta terminou ou foi revogada. Ligue a conta outra vez.',
+};
+/** Com a sessão recusada, só se volta a perguntar à Google de minuto a minuto; entretanto os pedidos falham logo. */
+const ESPERA_RECUSA_MS = 60 * 1000;
+
 class PonteGoogleDrive {
   constructor({ dadosDir, log, fetchImpl }) {
     this.dadosDir = dadosDir;
@@ -142,12 +157,83 @@ class PonteGoogleDrive {
   }
 
   temCredenciais() { return !!(this.auth.clientId && this.auth.clientSecret); }
-  estaConectado() { return !!(this.auth.refreshToken || (this.auth.accessToken && this.auth.expiryDate > Date.now())); }
+  /** Há uma conta guardada (não quer dizer que a Google ainda a aceite: ver estado()). */
+  temConta() { return !!(this.auth.refreshToken || (this.auth.accessToken && this.auth.expiryDate > Date.now())); }
+  /** Conta em uso no painel e no disco: guardada e não desativada temporariamente. */
+  estaConectado() { return this.temConta() && !this.auth.pausado; }
+
+  /**
+   * Situação real da ligação, para o painel:
+   * estado: 'desligado' (sem conta) | 'pausado' (desativada pelo utilizador) | 'recusado' (a Google não aceita) | 'ligado'.
+   */
+  estado() {
+    const r = this.auth.recusa || null;
+    const estado = !this.temConta() ? 'desligado' : this.auth.pausado ? 'pausado' : r ? 'recusado' : 'ligado';
+    return {
+      estado,
+      motivo: r ? r.motivo : '',
+      detalhe: r ? r.detalhe : '',
+      desde: r ? r.desde : 0,
+      email: this.auth.email || '',
+      clientSource: this.auth.clientSource || '',
+    };
+  }
+
+  _erroRecusa() {
+    const r = this.auth.recusa;
+    return Object.assign(new Error(TEXTO_RECUSA[r.motivo] || TEXTO_RECUSA.sessao), { code: 'EGDLOGIN' });
+  }
+
+  /** Falha já, com uma mensagem clara, se a Google recusou a sessão (para não receber um ficheiro que não vai subir). */
+  exigirSessao() { if (this.auth.recusa) throw this._erroRecusa(); }
+
+  _marcarRecusa(motivo, detalhe) {
+    this._recusaVistaEm = Date.now();
+    const antes = this.auth.recusa;
+    this.auth.accessToken = '';
+    this.auth.expiryDate = 0;
+    this.auth.recusa = { motivo, detalhe: String(detalhe || '').slice(0, 300), desde: antes ? antes.desde : Date.now() };
+    this.lastError = TEXTO_RECUSA[motivo];
+    this._guardarAuth();
+    if (!antes) this.log(`Sem ligação à conta: a Google recusou ${motivo === 'chave' ? 'a chave' : 'a sessão'} (${detalhe}).`);
+    return this._erroRecusa();
+  }
+
+  _limparRecusa() {
+    if (!this.auth.recusa) return;
+    this.auth.recusa = null;
+    this.lastError = '';
+    this._guardarAuth();
+    this.log('A Google voltou a aceitar a conta.');
+    if (typeof this.aoRecuperar === 'function') { try { this.aoRecuperar(); } catch {} }
+  }
+
+  /** Pergunta já à Google se a conta guardada serve. 'ligado' | 'recusado' | 'desconhecido' (sem rede…) | 'desligado'. */
+  async verificarSessao() {
+    if (!this.temConta()) return 'desligado';
+    this._recusaVistaEm = 0;
+    if (this.auth.refreshToken) this.auth.expiryDate = 0;
+    try {
+      await this._apiJson(`${API_BASE}/about?fields=user(emailAddress)`, { maxRetries: 0 });
+      return 'ligado';
+    } catch (e) {
+      if (this.auth.recusa) return 'recusado';
+      this.lastError = e.message || String(e);
+      return 'desconhecido';
+    }
+  }
+
+  definirPausa(pausado) {
+    this.auth.pausado = !!pausado;
+    this._guardarAuth();
+  }
 
   infoSegura() {
     return {
       configured: this.temCredenciais(),
-      connected: this.estaConectado(),
+      connected: this.temConta(),
+      ligacao: this.estado(),
+      loginEm: this.auth.loginEm || 0,
       clientIdMasked: mascaraId(this.auth.clientId),
       email: this.auth.email || '',
       userName: this.auth.userName || '',
@@ -209,16 +295,27 @@ class PonteGoogleDrive {
     if (data.refresh_token) this.auth.refreshToken = data.refresh_token;
     this.auth.expiryDate = Date.now() + Math.max(60, Number(data.expires_in || 3600) - 60) * 1000;
     this.auth.clientSource = 'custom';
+    await this._loginFeito();
+    return this.infoSegura();
+  }
+
+  /** Conta autorizada agora mesmo: esquece a recusa e a pausa anteriores e, se a conta for outra, os ficheiros da antiga. */
+  async _loginFeito() {
+    const emailAntes = this.auth.email;
+    this.auth.recusa = null;
+    this.auth.pausado = false;
     this.lastError = '';
     await this._carregarSobre();
+    if (emailAntes && this.auth.email && emailAntes !== this.auth.email) this._esquecerFicheiros();
+    this.auth.loginEm = Date.now();
     this._guardarAuth();
-    return this.infoSegura();
   }
 
   async _getAccessToken() {
     if (this.auth.accessToken && this.auth.expiryDate > Date.now() + 90 * 1000) {
       return this.auth.accessToken;
     }
+    if (this.auth.recusa && Date.now() - (this._recusaVistaEm || 0) < ESPERA_RECUSA_MS) throw this._erroRecusa();
     // Tokens emitidos pelo cliente rclone: renovação delegada ao binário rclone (sem secret local).
     if (this.auth.clientSource === 'rclone') {
       if (typeof this.tokenRefresher !== 'function') {
@@ -253,6 +350,8 @@ class PonteGoogleDrive {
         });
         const data = await resp.json();
         if (!resp.ok || !data.access_token) {
+          const motivo = RECUSAS_GOOGLE[String(data.error || '')];
+          if (motivo) throw this._marcarRecusa(motivo, data.error_description || data.error);
           throw new Error(`Falha ao renovar token Google: ${data.error_description || data.error || resp.status}`);
         }
         this.auth.accessToken = data.access_token;
@@ -301,6 +400,8 @@ class PonteGoogleDrive {
 
   async _fetchComRetry(url, opts = {}, { maxRetries = 5, auth = true } = {}) {
     let retriedAuth = false;
+    // Só a API diz se a conta serve (as imagens das miniaturas vêm de outro endereço, com regras próprias).
+    const daApi = auth && String(url).startsWith('https://www.googleapis.com/');
     for (let attempt = 0; ; attempt++) {
       const headers = Object.assign({}, opts.headers || {});
       if (auth) {
@@ -315,11 +416,13 @@ class PonteGoogleDrive {
         continue;
       }
       if (resp.ok || resp.status === 204 || resp.status === 206 || resp.status === 308) {
+        if (daApi) this._limparRecusa();
         return { resp, text: null, json: null };
       }
       const text = await resp.text();
       let json = null;
       try { json = JSON.parse(text); } catch {}
+      if (resp.status === 401 && daApi) throw this._marcarRecusa('sessao', json?.error?.message || 'HTTP 401');
       if (attempt < maxRetries && this._ehErroQuotaOuTransitorio(resp.status, json, text)) {
         const ra = Number(resp.headers?.get?.('retry-after') || 0);
         const baseDelay = ra > 0 && ra <= 60 ? ra * 1000 : Math.min(30000, 1500 * Math.pow(2, attempt));
@@ -373,7 +476,14 @@ class PonteGoogleDrive {
     this.auth.userName = '';
     this.auth.quota = null;
     this.auth.clientSource = '';
+    this.auth.recusa = null;
+    this.auth.pausado = false;
+    this.lastError = '';
     this._guardarAuth();
+    this._esquecerFicheiros();
+  }
+
+  _esquecerFicheiros() {
     this.cache = { rootId: 'root', startPageToken: '', syncedAt: 0, items: {} };
     this._pathToId.clear();
     this._atalhoPorCaminho.clear();
@@ -392,6 +502,10 @@ class PonteGoogleDrive {
     this.auth.refreshToken = tok.refresh_token || this.auth.refreshToken || '';
     this.auth.expiryDate = tok.expiry ? Date.parse(tok.expiry) : Date.now() + 55 * 60 * 1000;
     this.auth.clientSource = 'rclone';
+    this.auth.recusa = null;
+    this.auth.pausado = false;
+    this.auth.loginEm = Date.now();
+    this.lastError = '';
     this._guardarAuth();
     return this.infoSegura();
   }
@@ -616,6 +730,8 @@ class PonteGoogleDrive {
   aplicar(index, subRaiz = this.subRaiz || '/') {
     const sr = norm(subRaiz || '/');
     this.subRaiz = sr;
+    // Desativado: um envio que acabe depois da pausa não volta a pôr os ficheiros no painel.
+    if (this.auth.pausado) return { subRaiz: sr, ficheiros: 0, pastas: 0 };
     const prefix = sr === '/' ? '' : sr;
     if (sr === '/') {
       index._reset();

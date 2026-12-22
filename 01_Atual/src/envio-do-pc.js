@@ -161,10 +161,11 @@ class EnvioDoPc {
   async iniciar(id, destDir, decisoes = {}) {
     const e = escolhas.get(String(id || ''));
     if (!e) throw Object.assign(new Error('A escolha expirou. Escolha os ficheiros outra vez.'), { status: 410 });
-    escolhas.delete(String(id));
     const base = norm(destDir || '/');
     const b = this.srv._backendDe(base === '/' ? '/x' : base + '/x');
     if (!b) throw Object.assign(new Error('Destino protegido ou fora de uma nuvem ativa.'), { status: 403 });
+    if (b.kind === 'gdrive') { try { b.b.exigirSessao(); } catch (e) { throw Object.assign(e, { status: 403 }); } }
+    escolhas.delete(String(id));
     const pre = base === '/' ? '' : base;
     for (const rel of e.pastasVazias) {
       try { await b.b.criarPasta(norm(pre + '/' + rel), this.srv.index); } catch (err) { if (err.code !== 'EEXIST') this._erro(rel, err); }

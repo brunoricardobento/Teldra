@@ -128,7 +128,8 @@ const { MotorCifra } = require('./src/motor-cifra');
 const { lerChaveEmbutida, chaveDoAmbiente } = require('./src/chave-api');
 const { normalizarRate } = require('./src/telegram');
 const proxyTg = require('./src/proxy');
-const { montarComRclone, abrirJanelaApp, encontrarRclone, rotuloVolume, pastaLivreLinux, limparMontagensOrfas } = require('./src/rclone-mount');
+const { montarComRclone, encontrarRclone, rotuloVolume, pastaLivreLinux, limparMontagensOrfas } = require('./src/rclone-mount');
+const { abrirNoNavegadorPadrao } = require('./src/navegador');
 const { abrirJanelaPainel, fecharJanelaPainel, focarJanelaPainel, iniciarBandeja, idiomaBandeja } = require('./src/janela');
 const { encontrarFerramentaMedia, encontrarVlc } = require('./src/media-subs');
 const quiosque = require('./src/quiosque');
@@ -280,6 +281,8 @@ async function iniciarServidor(cfg, opts) {
   let ponte = null;
   let gdrive = new PonteGoogleDrive({ dadosDir: DIR, log: (m) => log('[GoogleDrive]', m) });
   gdrive.tokenRefresher = refreshViaRclone;
+  // A conta voltou a ser aceite: as cópias que o disco tinha em espera seguem já (o rclone espera até 5 min).
+  const enviarEmEsperaGdrive = gdrive.aoRecuperar = () => { if (montagens.gdrive) require('./src/envios').acelerarFila(montagens.gdrive).catch(() => {}); };
   const montagens = { telegram: null, gdrive: null };
   let authPending = { tg: null, cancel: null, state: 'idle', qrDataUrl: '', error: '' };
   let quickAuth = { proc: null, state: 'idle', error: '', warning: '' };
@@ -430,6 +433,10 @@ async function iniciarServidor(cfg, opts) {
     if (temTd && temGd) {
       ponte.aplicar(index, '/Telegram');
       gdrive.aplicar(index, '/GoogleDrive');
+    } else if (temTd && gdrive.temConta()) {
+      // Google Drive desativado temporariamente: o Telegram fica em /Telegram, para os envios em curso e as
+      // sincronizações não mudarem de destino ao desativar e ao reativar.
+      ponte.aplicar(index, '/Telegram');
     } else if (temTd) {
       ponte.aplicar(index, '/');
     } else if (temGd) {
@@ -524,6 +531,10 @@ async function iniciarServidor(cfg, opts) {
     }
     sincronizarMetaMounts();
     return { mounted: false, target: target || 'all', point: '' };
+  }
+
+  function remontarGdrive() {
+    return naFilaDiscos(() => montarDisco(undefined, 'gdrive')).catch((e) => log('Montagem após ligar o Google Drive falhou:', e.message));
   }
 
   let releituraTotalPendente = false;
@@ -1232,6 +1243,14 @@ async function iniciarServidor(cfg, opts) {
       const r = tg.abrirNoNavegador(url, { email: (gdrive && gdrive.auth && gdrive.auth.email) || '', appDir: __dirname });
       log('[GoogleDrive] Aberto no navegador: ' + url.split('?')[0]);
       return { ok: true, via: r.cmd };
+    },
+    /** Any external link of the panel: in the system's default browser (the user's main profile). */
+    async abrirLink(body = {}) {
+      const url = String(body.url || '');
+      if (quiosque.emQuiosque()) return { ok: false, painel: true };
+      const r = await abrirNoNavegadorPadrao(url);
+      log(`[Browser] ${r.ok ? 'Opened' : 'Could not open'}: ${url.split(/[?#]/)[0]}`);
+      return { ok: r.ok, painel: !r.ok };
     },
     /**
      * Abre um ficheiro no programa do sistema. Vídeo/áudio com VLC: abre pelo endereço local (não precisa do disco).
@@ -2721,6 +2740,8 @@ async function iniciarServidor(cfg, opts) {
       const out = [];
       for (const p of pendentesAgora()) {
         if (aEnviarPendentes.has(p.sub)) continue;
+        // Drive desativado temporariamente: as cópias ficam guardadas e a pergunta volta quando ele for reativado.
+        if (p.sub === 'gdrive' && gdrive.auth.pausado) continue;
         const d = discoDoPendente(p.sub);
         const r = pendentesDe(p, d);
         if (r.ficheiros.length) out.push({ sub: p.sub, nome: d.nome, bytes: r.bytes, ficheiros: r.ficheiros.length, nomes: r.ficheiros.slice(0, 3).map((f) => f.rel.split('/').pop()), montado: d.montado, podeEnviar: d.pode });
@@ -3159,20 +3180,53 @@ async function iniciarServidor(cfg, opts) {
 
     // ---- Google Drive Auth ----
     async gdriveSaveCredentials(body) {
-      const info = gdrive.guardarCredenciais(body || {});
-      return { ok: true, gdrive: info };
+      gdrive.guardarCredenciais(body || {});
+      // Conta já ligada com credenciais próprias: pergunta logo à Google se a chave nova serve para ela, em vez
+      // de o painel continuar a dizer «Conectado» até ao próximo envio falhar.
+      const verificacao = gdrive.auth.clientSource === 'rclone' ? '' : await gdrive.verificarSessao();
+      return { ok: true, verificacao, gdrive: gdrive.infoSegura() };
     },
-    async gdriveAuthStart(body) {
+    gdriveEstado() { return gdrive.estado(); },
+    /** Desativar/reativar temporariamente: a conta fica guardada, os ficheiros saem do painel e do explorador. */
+    async gdrivePausar(pausar) {
+      if (!gdrive.temConta()) throw Object.assign(new Error('Ligue primeiro a conta Google Drive.'), { code: 'EINVAL' });
+      if (pausar) {
+        if (gdrive.auth.pausado) return { ok: true, ligacao: gdrive.estado() };
+        cfg.gdriveRemontar = !!montagens.gdrive;
+        gravarConfig(cfg);
+        gdrive.definirPausa(true);
+        reaplicarIndice();
+        await naFilaDiscos(() => desmontarDisco('gdrive'));
+        log('[GoogleDrive] Desativado temporariamente: fora do painel e do explorador.');
+        return { ok: true, ligacao: gdrive.estado() };
+      }
+      // Só volta se a Google aceitar a conta (sem rede volta na mesma, como num arranque sem rede).
+      if (await gdrive.verificarSessao() === 'recusado') return { ok: false, ligacao: gdrive.estado() };
+      gdrive.definirPausa(false);
+      reaplicarIndice();
+      log('[GoogleDrive] Reativado.');
+      const remontar = cfg.gdriveRemontar;
+      (async () => {
+        if (remontar) await remontarGdrive();
+        await gdrive.varreduraIncremental();
+        reaplicarIndice('gdrive');
+      })().catch((e) => log('[GoogleDrive] Após reativar:', e.message));
+      return { ok: true, ligacao: gdrive.estado() };
+    },
+    async gdriveAuthStart() {
       const redirectUri = `http://127.0.0.1:${server.port}/_api/gdrive/oauth/callback`;
       const url = gdrive.urlAutorizacao(redirectUri);
-      // O painel abre a janela de login ele próprio (window.open no clique), para ela vir para a frente:
-      // uma janela lançada pelo servidor, em segundo plano, fica atrás do painel no Windows.
-      if (!body || body.abrir !== false) abrirJanelaApp(url);
-      return { ok: true, url, redirectUri };
+      // Always in the system's default browser, where the user already has their Google sign-in: the panel
+      // window has its own profile. aberta:false (Teldra Live, no browser found) = the panel opens it itself.
+      metaInfo.gdriveLoginErro = '';
+      const aberta = !quiosque.emQuiosque() && (await abrirNoNavegadorPadrao(url)).ok;
+      return { ok: true, url, redirectUri, aberta };
     },
     async gdriveCallback(code, state) {
       const redirectUri = `http://127.0.0.1:${server.port}/_api/gdrive/oauth/callback`;
+      const estavaPausado = !!gdrive.auth.pausado;
       const info = await gdrive.trocarCodigoPorTokens(code, state, redirectUri);
+      metaInfo.gdriveALer = true;
       // A página de resposta à Google sai já: antes esperava pela leitura de todos os ficheiros
       // (um Drive com 20 000 ficheiros = mais de um minuto com a janela da Google «a carregar»).
       // A leitura continua em segundo plano; o painel espera por ela (/_api/status) e atualiza-se sozinho.
@@ -3181,11 +3235,10 @@ async function iniciarServidor(cfg, opts) {
       (async () => {
         try { await gdrive.varreduraTotal(); } catch (e) {
           log('[GoogleDrive] Conta ligada, mas a primeira leitura falhou:', e.message);
-        }
+        } finally { metaInfo.gdriveALer = false; }
         reaplicarIndice();
-        if (autoMountAtivo('gdrive') && !montagens.gdrive) {
-          await montarDisco(undefined, 'gdrive').catch((e) => log('Montagem após login Google Drive falhou:', e.message));
-        }
+        if (montagens.gdrive) enviarEmEsperaGdrive();
+        else if (autoMountAtivo('gdrive') || (estavaPausado && cfg.gdriveRemontar)) await remontarGdrive();
       })().catch((e) => log('[GoogleDrive] Após o login:', e.message));
       return info;
     },
@@ -3219,6 +3272,7 @@ async function iniciarServidor(cfg, opts) {
         }
         try {
           const tok = JSON.parse(m[0]);
+          const estavaPausado = !!gdrive.auth.pausado;
           guardarTokenNoConfigRclone(tok);
           gdrive.connectFromRcloneToken(tok);
           gdrive.tokenRefresher = refreshViaRclone;
@@ -3235,7 +3289,8 @@ async function iniciarServidor(cfg, opts) {
             }
           }
           reaplicarIndice();
-          if (autoMountAtivo('gdrive') && !montagens.gdrive) await montarDisco(undefined, 'gdrive').catch(() => {});
+          if (montagens.gdrive) enviarEmEsperaGdrive();
+          else if (autoMountAtivo('gdrive') || (estavaPausado && cfg.gdriveRemontar)) await remontarGdrive();
           quickAuth.state = 'done';
           log(`[GoogleDrive] Ligação rápida concluída: ${gdrive.auth.email || 'conta ligada'}.`);
         } catch (e) {
@@ -3281,8 +3336,12 @@ async function iniciarServidor(cfg, opts) {
           }
         }
       }
-      if (gdrive.estaConectado() && (!srcs || srcs.has('gdrive'))) await gdrive.varreduraTotal();
-      reaplicarIndice();
+      let recusa = null;
+      if (gdrive.estaConectado() && (!srcs || srcs.has('gdrive'))) {
+        try { await gdrive.varreduraTotal(); } catch (e) { if (e.code !== 'EGDLOGIN') throw e; recusa = e; }
+      }
+      reaplicarIndice(); // o Telegram já lido aparece, mesmo com a conta Google recusada
+      if (recusa) throw recusa;
       return { ok: true };
     },
   });
@@ -3429,7 +3488,11 @@ async function iniciarServidor(cfg, opts) {
   // Sincronização em tempo real: Google Drive changes.list a cada 15 s (60 s com cliente partilhado rclone); Telegram a cada 2 min.
   let ticks15s = 0;
   const timer = setInterval(async () => {
-    if (cfg.syncPaused) return;
+    if (cfg.syncPaused) {
+      // Mesmo com a sincronização desligada: conta recusada pela Google → pergunta de minuto a minuto se já a aceita.
+      if (gdrive.estado().estado === 'recusado' && ++ticks15s % 4 === 0) gdrive.verificarSessao().catch(() => {});
+      return;
+    }
     ticks15s++;
     const gdIntervalTicks = gdrive.auth.clientSource === 'rclone' ? 4 : 1; // 60s para rclone partilhado, 15s para credenciais próprias
     if (gdrive.estaConectado() && !gdSyncing && ticks15s % gdIntervalTicks === 0) {
