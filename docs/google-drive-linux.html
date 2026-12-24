@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Google Drive on Linux as a real drive | Teldra</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Mount Google Drive on Linux with a desktop app: no commands, changes within seconds, free and open source. How Teldra compares with rclone and GNOME accounts.">
+<link rel="canonical" href="https://brunoricardobento.github.io/Teldra/google-drive-linux.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Teldra">
+<meta property="og:title" content="Google Drive on Linux as a real drive | Teldra">
+<meta property="og:description" content="Mount Google Drive on Linux with a desktop app: no commands, changes within seconds, free and open source. How Teldra compares with rclone and GNOME accounts.">
+<meta property="og:url" content="https://brunoricardobento.github.io/Teldra/google-drive-linux.html">
+<meta property="og:image" content="https://brunoricardobento.github.io/Teldra/site/social.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="Teldra: Google Drive and Telegram as drives on Linux and Windows">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="site/icon.svg" type="image/svg+xml">
+<link rel="preload" href="site/figtree.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site/style.css">
+</head>
+<body>
+<header class="top"><nav aria-label="Main">
+<a class="name" href="./"><img src="site/icon.svg" alt="" width="32" height="32">Teldra</a>
+<a href="google-drive-linux.html">Google Drive on Linux</a>
+<a href="telegram-drive.html">Telegram as a drive</a>
+<a href="https://github.com/brunoricardobento/Teldra">GitHub</a>
+</nav></header>
+<main>
+<section class="band page"><div class="in">
+<h1>Google Drive on Linux, as a real drive</h1>
+<p>Google makes Drive for desktop for Windows and macOS, but not for Linux. Teldra is a free, open-source program that mounts your Drive at <code>~/Google Drive</code>, where every program can open and save files.</p>
+<div class="go"><a class="btn" href="https://github.com/brunoricardobento/Teldra/releases/latest">Download the .deb</a><a class="btn alt" href="./#install">How to install</a></div>
+</div></section>
+
+<section class="band"><div class="in">
+<h2>What you get</h2>
+<div class="list">
+<div><h3>One sign-in</h3><p>Click the Google button, allow access in the browser, and the drive appears. There are no config files to write.</p></div>
+<div><h3>Changes within seconds</h3><p>Teldra follows Google's own change feed. With your own credential it checks every 15 seconds.</p></div>
+<div><h3>Only what you open</h3><p>You see your whole Drive but download just the files you use, with a small cache that cleans itself.</p></div>
+</div>
+</div></section>
+
+<section class="band dark"><div class="in">
+<h2>The usual options on Linux</h2>
+<div class="scroll"><table>
+<thead><tr><th>&nbsp;</th><th>rclone mount, google-drive-ocamlfuse</th><th>GNOME or KDE accounts</th><th>Teldra</th></tr></thead>
+<tbody>
+<tr><th>Works without the command line</th><td>No</td><td>Yes</td><td class="us">Yes</td></tr>
+<tr><th>A drive every program can use</th><td>Yes</td><td>Partly</td><td class="us">Yes</td></tr>
+<tr><th>Changes made elsewhere show up</th><td>About 1 minute</td><td>When you reopen the folder</td><td class="us">15 seconds, own credential</td></tr>
+<tr><th>Same program on Windows</th><td>rclone only</td><td>No</td><td class="us">Yes</td></tr>
+<tr><th>Open source</th><td>Yes</td><td>Yes</td><td class="us">Yes</td></tr>
+</tbody></table></div>
+<div class="text"><p>There are also closed-source apps, such as Insync (paid) and ExpanDrive (free for personal use).</p></div>
+</div></section>
+
+<section class="band"><div class="in">
+<h2>If you sync with rclone today</h2>
+<div class="text">
+<p>rclone is an excellent transfer tool, and Teldra uses it to mount the drive. Syncing by command is a different matter when you work on several computers:</p>
+<ul>
+<li><strong>You have to remember to run it.</strong> Between runs your computers drift apart. With a mounted drive, saving the file sends it.</li>
+<li><strong><code>rclone sync</code> deletes by design.</strong> Run from a laptop that was off for weeks, it removes from Drive whatever that laptop does not have.</li>
+<li><strong><code>bisync</code> keeps conflicts as extra files.</strong> Copies such as <code>file.docx.conflict1</code> pile up. On Teldra's drive there are no conflict copies, and Drive keeps the earlier versions of a file you save over.</li>
+</ul>
+</div>
+</div></section>
+
+<section class="band dark"><div class="in">
+<h2>Set it up</h2>
+<div class="text">
+<ol>
+<li>Download the <code>.deb</code> files from the <a href="https://github.com/brunoricardobento/Teldra/releases/latest">latest release</a> (Debian, Ubuntu and derivatives).</li>
+<li>Install them: <code>sudo apt install ./teldra_*_amd64.deb ./teldra-ffmpeg_*_amd64.deb</code></li>
+<li>Open Teldra from the menu, go to Settings, then Google Drive, and sign in.</li>
+<li>Your files are in <code>~/Google Drive</code>.</li>
+</ol>
+<p>The sign-in button uses rclone's shared Google access, which Google will limit from 1 April 2027. The Google Drive tab in Settings shows how to create your own free credential.</p>
+<p>Teldra can also <a href="telegram-drive.html">mount Telegram channels as drives</a>.</p>
+</div>
+</div></section>
+</main>
+<footer class="band"><div class="in">
+<ul>
+<li><a href="https://github.com/brunoricardobento/Teldra/releases/latest">Download</a></li>
+<li><a href="https://github.com/brunoricardobento/Teldra/blob/main/01_Atual/GUIA-DE-USO.md">User guide</a></li>
+<li><a href="https://github.com/brunoricardobento/Teldra">Source code</a></li>
+<li><a href="https://github.com/brunoricardobento/teldra-android">Teldra for Android</a></li>
+<li><a href="https://github.com/brunoricardobento/Teldra/issues">Report a problem</a></li>
+<li><a href="https://ko-fi.com/brunoricardobento">Support on Ko-fi</a></li>
+</ul>
+<p>Teldra is free software under the MIT License, made by Bruno Bento. It is an independent project, not affiliated with Telegram, Google or the authors of TeleDrive. Sample media in the screenshots: Blender Foundation (CC BY 3.0), Kevin MacLeod (incompetech.com, CC BY 3.0), Musopen, and CC0 photos from Wikimedia Commons.</p>
+</div></footer>
+</body>
+</html>

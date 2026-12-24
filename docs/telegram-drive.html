@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Use Telegram as a drive on Windows and Linux | Teldra</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Mount a private Telegram channel as a drive on Windows or Linux, with subfolders, files over 2 GB and encryption. Real speeds and limits included. Open source.">
+<link rel="canonical" href="https://brunoricardobento.github.io/Teldra/telegram-drive.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Teldra">
+<meta property="og:title" content="Use Telegram as a drive on Windows and Linux | Teldra">
+<meta property="og:description" content="Mount a private Telegram channel as a drive on Windows or Linux, with subfolders, files over 2 GB and encryption. Real speeds and limits included. Open source.">
+<meta property="og:url" content="https://brunoricardobento.github.io/Teldra/telegram-drive.html">
+<meta property="og:image" content="https://brunoricardobento.github.io/Teldra/site/social.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="Teldra: Google Drive and Telegram as drives on Linux and Windows">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="site/icon.svg" type="image/svg+xml">
+<link rel="preload" href="site/figtree.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site/style.css">
+</head>
+<body>
+<header class="top"><nav aria-label="Main">
+<a class="name" href="./"><img src="site/icon.svg" alt="" width="32" height="32">Teldra</a>
+<a href="google-drive-linux.html">Google Drive on Linux</a>
+<a href="telegram-drive.html">Telegram as a drive</a>
+<a href="https://github.com/brunoricardobento/Teldra">GitHub</a>
+</nav></header>
+<main>
+<section class="band page"><div class="in">
+<h1>Use Telegram as a drive on Windows and Linux</h1>
+<p>Teldra turns a private Telegram channel into a drive, <code>T:</code> on Windows or a folder in your home on Linux. Copy files to it as you would to a USB stick, and open them from any program.</p>
+<div class="go"><a class="btn" href="https://github.com/brunoricardobento/Teldra/releases/latest">Download Teldra</a><a class="btn alt" href="./#install">How to install</a></div>
+</div></section>
+
+<section class="band"><div class="in">
+<h2>How it works</h2>
+<div class="list">
+<div><h3>Files are messages</h3><p>Each file is stored in a private channel of your own account. Files over 2 GB are split into 512 MB parts and joined again when read.</p></div>
+<div><h3>Folders are real to you</h3><p>Subfolders, favourites and a 30-day Recycle Bin, in the format of the TeleDrive app, so your phone opens the same drive.</p></div>
+<div><h3>Encryption is optional</h3><p>Turn it on and files are encrypted before they are uploaded. Keep the recovery phrase safe, because without it the files cannot be opened.</p></div>
+</div>
+</div></section>
+
+<section class="band dark"><div class="in">
+<h2>How fast it is</h2>
+<div class="scroll"><table>
+<thead><tr><th>Telegram account</th><th>Upload speed measured</th></tr></thead>
+<tbody>
+<tr><th>Free, little stored so far</th><td>about 2 to 5 MB/s</td></tr>
+<tr><th>Free, many GB already stored</th><td>about 0.7 MB/s</td></tr>
+<tr><th>Premium</th><td>about 5 to 10 MB/s</td></tr>
+</tbody></table></div>
+<div class="text"><p>These are the author's own measurements. Telegram decides the speed and can change it at any time.</p></div>
+</div></section>
+
+<section class="band"><div class="in">
+<h2>What to use it for</h2>
+<div class="two">
+<div><h3>Works well</h3><div class="text"><ul><li>Archiving files and finding them in your file manager</li><li>Streaming video and music, and viewing photos</li><li>Large files that a program reads in order, such as disc images</li></ul></div></div>
+<div><h3>Does not work well</h3><div class="text"><ul><li>Running programs or games from the drive</li><li>Databases, virtual machines and Git repositories</li><li>Files you edit all day, because each save uploads the whole file again</li></ul></div></div>
+</div>
+</div></section>
+
+<section class="band dark"><div class="in">
+<h2>It is not a backup on its own</h2>
+<div class="text">
+<p>If the channel or your Telegram account is deleted, the files are gone and cannot be recovered. Teldra is an unofficial client, and Telegram can limit accounts that use one. Keep your originals somewhere else.</p>
+<h3>Other projects with similar names</h3>
+<p>TeleDrive, by Mahmud0808, is the Android app whose format Teldra shares. Teldrive (tgdrive/teldrive) is a server you host yourself. Teldra is a separate desktop program that also <a href="google-drive-linux.html">mounts Google Drive</a>.</p>
+</div>
+</div></section>
+</main>
+<footer class="band"><div class="in">
+<ul>
+<li><a href="https://github.com/brunoricardobento/Teldra/releases/latest">Download</a></li>
+<li><a href="https://github.com/brunoricardobento/Teldra/blob/main/01_Atual/GUIA-DE-USO.md">User guide</a></li>
+<li><a href="https://github.com/brunoricardobento/Teldra">Source code</a></li>
+<li><a href="https://github.com/brunoricardobento/teldra-android">Teldra for Android</a></li>
+<li><a href="https://github.com/brunoricardobento/Teldra/issues">Report a problem</a></li>
+<li><a href="https://ko-fi.com/brunoricardobento">Support on Ko-fi</a></li>
+</ul>
+<p>Teldra is free software under the MIT License, made by Bruno Bento. It is an independent project, not affiliated with Telegram, Google or the authors of TeleDrive. Sample media in the screenshots: Blender Foundation (CC BY 3.0), Kevin MacLeod (incompetech.com, CC BY 3.0), Musopen, and CC0 photos from Wikimedia Commons.</p>
+</div></footer>
+</body>
+</html>

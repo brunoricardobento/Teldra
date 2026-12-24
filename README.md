@@ -4,6 +4,8 @@
 
 Teldra is a Google Drive client that mounts Drive as a system drive, like the official Google Drive for desktop does, but also on **Linux**, where Google never released theirs. Changes made in the browser or on your phone show up on the drive within seconds. In the same program, your Telegram channels become drives with unlimited space, compatible with the TeleDrive app.
 
+**Website:** [brunoricardobento.github.io/Teldra](https://brunoricardobento.github.io/Teldra/)
+
 > Teldra is an independent project. It is not affiliated with Telegram, Google or the authors of TeleDrive.
 
 ## Why Teldra
@@ -147,7 +149,7 @@ Teldra also has an Android app. It uses the same Telegram drives and the same en
 <img src="docs/screenshots/android-06-video.jpg" width="420" alt="Teldra for Android: video player">
 </p>
 
-**Install:** download `Teldra-Android.apk` from the [latest release](../../releases/latest) and open it on your phone (Android 8.0 or newer). The app checks that same page for updates.
+**Install:** download `Teldra-Android.apk` from the [latest Android release](https://github.com/brunoricardobento/teldra-android/releases/latest) and open it on your phone (Android 8.0 or newer). The app checks that same page for updates.
 
 **Source code:** [brunoricardobento/teldra-android](https://github.com/brunoricardobento/teldra-android), a fork of [TeleDrive](https://github.com/Mahmud0808/TeleDrive) under the Apache 2.0 license.
 
@@ -161,7 +163,7 @@ Download the latest version from **[Releases](../../releases)**.
   sudo apt install ./teldra_<version>_amd64.deb ./teldra-ffmpeg_<version>_amd64.deb
   ```
   The second package is optional (embedded subtitles, video thumbnails and conversion).
-- **Android 8.0 or newer:** open `Teldra-Android.apk` on your phone. See [Teldra for Android](#teldra-for-android).
+- **Android 8.0 or newer:** open [`Teldra-Android.apk`](https://github.com/brunoricardobento/teldra-android/releases/latest) on your phone. See [Teldra for Android](#teldra-for-android).
 
 > **Windows warning (SmartScreen):** the installer is not digitally signed yet (signing costs money), so Windows may show "Windows protected your PC". Click **More info**, then **Run anyway**. All the code is here, and each release says how it was built.
 
