@@ -13,6 +13,13 @@ async function openItem(idx) {
 /** Vídeos que nenhum navegador lê (RealMedia): são vídeo na lista, mas abrem sempre no VLC / programa do sistema. */
 function videoSoNoSistema(it) { return !!it && it.type === 'file' && /\.(rmvb|rm)$/i.test(it.name || it.path || ''); }
 
+/** A lista do leitor: a da pasta à vista, ou a que vinha de trás, mas só se tiver o ficheiro pedido.
+ *  Com o painel noutra pasta, o ⤢ da barra da TV abria o primeiro filme dessa pasta em vez do que estava a dar. */
+function listaDoLeitor(item, daPasta, anterior) {
+  const tem = (l) => Array.isArray(l) && l.some(x => x.path === item.path);
+  return tem(daPasta) ? daPasta : (tem(anterior) ? anterior : [item]);
+}
+
 async function startMediaPlayer(item, opcoes) {
   if (videoSoNoSistema(item)) return abrirNoSistema(item.path, { media: true });
   // Durante uma transmissão, abrir um vídeo ou uma música manda-o para a TV (como no YouTube/Spotify).
@@ -20,12 +27,12 @@ async function startMediaPlayer(item, opcoes) {
   if (!(opcoes && opcoes.local) && typeof transmitirAdotarParaAbrir === 'function') await transmitirAdotarParaAbrir(item);
   // Leitor de música minimizado: outra música do painel toca nele e fica minimizado (pedido do Bruno, 06/12)
   if (item.category === 'audio' && player.kind === 'audio' && player.minimized) {
-    const lista = state.items.filter(x => x.type === 'file' && x.category === 'audio');
-    player.playlist = lista.length ? lista : [item];
-    player.index = Math.max(0, player.playlist.findIndex(x => x.path === item.path));
+    player.playlist = listaDoLeitor(item, state.items.filter(x => x.type === 'file' && x.category === 'audio'));
+    player.index = player.playlist.findIndex(x => x.path === item.path);
     updateRepeatShuffleBtns();
     return loadCurrentMedia();
   }
+  recolherPipSistema();
   const dock = document.getElementById('videoMiniDock');
   if (dock && dock.firstChild) {
     const oldV = dock.querySelector('video');
@@ -37,8 +44,8 @@ async function startMediaPlayer(item, opcoes) {
   const kind = item.category;
   const list = state.items.filter(x => x.type === 'file' && x.category === kind && !videoSoNoSistema(x)); // a lista do leitor salta os .rmvb
   player.kind = kind;
-  player.playlist = list.length ? list : [item];
-  player.index = Math.max(0, player.playlist.findIndex(x => x.path === item.path));
+  player.playlist = listaDoLeitor(item, list, opcoes && opcoes.fila);
+  player.index = player.playlist.findIndex(x => x.path === item.path);
   player.minimized = false;
   player.ccOpen = false;
   player.vidCtxOpen = false;
@@ -56,7 +63,7 @@ function renderPlayerModal() {
   if (!it) return;
   const url = encPath(it.path);
   document.getElementById('pvTitle').textContent = it.name + ' (' + (player.index + 1) + '/' + player.playlist.length + ')';
-  document.getElementById('pvMinBtn').style.display = player.kind === 'audio' ? '' : 'none';
+  document.getElementById('pvMinBtn').style.display = '';
   document.getElementById('pvMaxBtn').style.display = player.kind === 'audio' ? '' : 'none';
   document.getElementById('pvSistema').style.display = '';
   // O Cast do vídeo e da música está nos controlos (ícone): o «Transmitir» do cabeçalho fica só nas fotos
@@ -70,10 +77,10 @@ function renderPlayerModal() {
     : '';
 
   const stageHtml = player.kind === 'video'
-    ? `<div class="player-stage show-ov" id="videoStage" onmousemove="pingVideoOverlay()" onpointermove="pingVideoOverlay()" oncontextmenu="openVideoCtx(event)"><video id="vidEl" playsinline crossorigin="anonymous" controlsList="nodownload"></video><div class="vid-hit" onclick="onVideoClick()" ondblclick="onVideoDblClick()" oncontextmenu="openVideoCtx(event)"></div><button class="vid-win-pp" id="winPlayBtn" onclick="event.stopPropagation();playerTogglePlay()" onmousemove="pingVideoOverlay()" title="${txH('Play/Pause (Espaço)')}">▶</button><div class="vid-ov-hud" id="vidHud"></div>${ccPopHtml}<div class="vid-ctx" id="vidCtxMenu" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" oncontextmenu="event.preventDefault();event.stopPropagation()"></div><div class="vid-overlay" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" onmousemove="pingVideoOverlay()"><div class="p-seek"><span id="ovCur">0:00</span><input type="range" id="ovSeek" min="0" max="1000" value="0" oninput="playerSeekInput(this.value)"><span id="ovDur">0:00</span></div><div class="vid-ov-row"><div class="p-btns"><button class="vid-ov-btn" onpointerdown="segurarSalto(event,-1)" onclick="playerPrev()" title="${txH('Anterior (P) · premido: recuar')}">${txH('⏮ Anterior')}</button><button class="vid-ov-btn" id="ovPlayBtn" onclick="playerTogglePlay()" title="${txH('Play/Pause (Espaço)')}">▶ Play</button><button class="vid-ov-btn stop-red" onclick="playerStopVideo()" title="${txH('Parar e fechar o leitor')}">⏹ Stop</button><button class="vid-ov-btn" onpointerdown="segurarSalto(event,1)" onclick="playerNext()" title="${txH('Seguinte (N) · premido: avançar')}">${txH('Seguinte ⏭')}</button></div><div class="p-btns"><button class="vid-ov-btn" id="ovMuteBtn" onclick="playerToggleMute()" title="${txH('Silenciar (M)')}">🔊</button><input type="range" id="ovVol" min="0" max="1" step="0.05" value="1" style="width:76px;accent-color:var(--accent)" oninput="playerSetVol(this.value)"><select class="vid-ov-sel" id="ovSpeed" onchange="playerSetSpeed(this.value)" title="${txH('Velocidade')}"><option value="0.75">0.75x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select><button class="vid-ov-btn" id="btnCcOvToggle" onclick="toggleCcMenu(event)" title="${txH('Legendas (CC)')}">💬 CC</button><button class="vid-ov-btn" onclick="playerPiP()" title="${txH('Picture-in-Picture (liberta o painel)')}">⧉ PiP</button><button class="vid-ov-btn cast-ico-btn" data-cast-btn onclick="abrirTransmitir(event)" title="${txH('Transmitir para a TV (Chromecast ou DLNA)')}">${ICONE_CAST}</button><button class="vid-ov-btn" onclick="playerFullscreen()" title="${txH('Ecrã inteiro (F / duplo clique)')}">⛶</button></div></div></div></div>`
+    ? `<div class="player-stage show-ov" id="videoStage" onmousemove="pingVideoOverlay()" onpointermove="pingVideoOverlay()" oncontextmenu="openVideoCtx(event)"><video id="vidEl" playsinline crossorigin="anonymous" controlsList="nodownload"></video><div class="vid-hit" onclick="onVideoClick()" ondblclick="onVideoDblClick()" oncontextmenu="openVideoCtx(event)"></div><button class="vid-win-pp" id="winPlayBtn" onclick="event.stopPropagation();playerTogglePlay()" onmousemove="pingVideoOverlay()" title="${txH('Play/Pause (Espaço)')}">▶</button><div class="vid-ov-hud" id="vidHud"></div>${ccPopHtml}<div class="vid-ctx" id="vidCtxMenu" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" oncontextmenu="event.preventDefault();event.stopPropagation()"></div><div class="vid-overlay" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()" onmousemove="pingVideoOverlay()"><div class="p-seek"><span id="ovCur">0:00</span><input type="range" id="ovSeek" min="0" max="1000" value="0" oninput="playerSeekInput(this.value)"><span id="ovDur">0:00</span></div><div class="vid-ov-row"><div class="p-btns"><button class="vid-ov-btn" onpointerdown="segurarSalto(event,-1)" onclick="playerPrev()" title="${txH('Anterior (P) · premido: recuar')}">${txH('⏮ Anterior')}</button><button class="vid-ov-btn" id="ovPlayBtn" onclick="playerTogglePlay()" title="${txH('Play/Pause (Espaço)')}">▶ Play</button><button class="vid-ov-btn stop-red stop-tv" onclick="playerStopVideo()" title="${txH('Parar a transmissão')}">⏹ Stop</button><button class="vid-ov-btn" onpointerdown="segurarSalto(event,1)" onclick="playerNext()" title="${txH('Seguinte (N) · premido: avançar')}">${txH('Seguinte ⏭')}</button></div><div class="p-btns"><button class="vid-ov-btn" id="ovMuteBtn" onclick="playerToggleMute()" title="${txH('Silenciar (M)')}">🔊</button><input type="range" id="ovVol" min="0" max="1" step="0.05" value="1" style="width:76px;accent-color:var(--accent)" oninput="playerSetVol(this.value)"><select class="vid-ov-sel" id="ovSpeed" onchange="playerSetSpeed(this.value)" title="${txH('Velocidade')}"><option value="0.75">0.75x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select><button class="vid-ov-btn" id="btnCcOvToggle" onclick="toggleCcMenu(event)" title="${txH('Legendas (CC)')}">💬 CC</button><button class="vid-ov-btn" onclick="playerPiP()" title="${txH('Picture-in-Picture (liberta o painel)')}">⧉ PiP</button><button class="vid-ov-btn cast-ico-btn" data-cast-btn onclick="abrirTransmitir(event)" title="${txH('Transmitir para a TV (Chromecast ou DLNA)')}">${ICONE_CAST}</button><button class="vid-ov-btn" onclick="playerFullscreen()" title="${txH('Ecrã inteiro (F / duplo clique)')}">⛶</button></div></div></div></div>`
     : `<div class="player-stage"><div class="audio-art"><div class="audio-cover" id="audCover"><div class="audio-disc">🎵</div></div><div style="font-size:17px;font-weight:600" id="audName" translate="no">${esc(it.name)}</div><div class="aud-artist" id="audArtist" translate="no"></div><div style="font-size:12px;color:var(--muted)" id="audMeta">${txH('{} · Faixa {} de {}', fmtBytes(it.size), (player.index + 1), player.playlist.length)}</div></div></div>`;
 
-  const controlsHtml = `<div class="p-controls"><div class="p-seek"><span id="pCur">0:00</span><input type="range" id="pSeek" min="0" max="1000" value="0" oninput="playerSeekInput(this.value)"><span id="pDur">0:00</span></div><div class="p-row"><div class="p-btns"><button class="p-btn" onpointerdown="segurarSalto(event,-1)" onclick="playerPrev()" title="${txH('Anterior (P) · premido: recuar')}">${txH('⏮ Anterior')}</button><button class="p-btn play" id="pPlayBtn" onclick="playerTogglePlay()" title="${txH('Play/Pause (Espaço)')}">▶ Play</button><button class="p-btn stop-red" onclick="playerStopVideo()" title="${txH('Parar e fechar o leitor')}">⏹ Stop</button><button class="p-btn" onpointerdown="segurarSalto(event,1)" onclick="playerNext()" title="${txH('Seguinte (N) · premido: avançar')}">${txH('Seguinte ⏭')}</button><button class="p-btn ${(player.repeat !== 'off' ? 'on' : '')}" id="pRepeatBtn" onclick="playerCycleRepeat()" title="${txH('Repetir')}"></button><button class="p-btn ${(player.shuffle ? 'on' : '')}" id="pShuffleBtn" onclick="playerToggleShuffle()" title="${txH('Aleatório')}">🔀</button></div><div class="p-btns"><button class="p-btn" id="pMuteBtn" onclick="playerToggleMute()" title="${txH('Silenciar (M)')}">🔊</button><input type="range" id="pVol" min="0" max="1" step="0.05" value="1" style="width:76px;accent-color:var(--accent)" oninput="playerSetVol(this.value)"><select class="sel" id="pSpeed" onchange="playerSetSpeed(this.value)"><option value="0.75">0.75x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select>${(player.playlist.length > 1 ? '<button class="p-btn" onclick="togglePlaylist()">' + tx('📃 Lista ({})', player.playlist.length) + '</button>' : '')}${(player.kind === 'video' ? `<button class="p-btn" id="btnCcToggle" onclick="toggleCcMenu(event)" title="${txH('Legendas (CC)')}">💬 CC</button>` : '')}${(player.kind === 'video' ? `<button class="p-btn" onclick="playerPiP()" title="${txH('Picture-in-Picture (liberta o painel)')}">⧉ PiP</button>` : '')}<button class="p-btn cast-ico-btn" data-cast-btn onclick="abrirTransmitir(event)" title="${txH('Transmitir para a TV (Chromecast ou DLNA)')}">${ICONE_CAST}</button>${(player.kind === 'video' ? `<button class="p-btn" onclick="playerFullscreen()" title="${txH('Ecrã inteiro (F)')}">⛶</button>` : '')}</div></div></div>`;
+  const controlsHtml = `<div class="p-controls"><div class="p-seek"><span id="pCur">0:00</span><input type="range" id="pSeek" min="0" max="1000" value="0" oninput="playerSeekInput(this.value)"><span id="pDur">0:00</span></div><div class="p-row"><div class="p-btns"><button class="p-btn" onpointerdown="segurarSalto(event,-1)" onclick="playerPrev()" title="${txH('Anterior (P) · premido: recuar')}">${txH('⏮ Anterior')}</button><button class="p-btn play" id="pPlayBtn" onclick="playerTogglePlay()" title="${txH('Play/Pause (Espaço)')}">▶ Play</button><button class="p-btn stop-red stop-tv" onclick="playerStopVideo()" title="${txH('Parar a transmissão')}">⏹ Stop</button><button class="p-btn" onpointerdown="segurarSalto(event,1)" onclick="playerNext()" title="${txH('Seguinte (N) · premido: avançar')}">${txH('Seguinte ⏭')}</button><button class="p-btn ${(player.repeat !== 'off' ? 'on' : '')}" id="pRepeatBtn" onclick="playerCycleRepeat()" title="${txH('Repetir')}"></button><button class="p-btn ${(player.shuffle ? 'on' : '')}" id="pShuffleBtn" onclick="playerToggleShuffle()" title="${txH('Aleatório')}">🔀</button></div><div class="p-btns"><button class="p-btn" id="pMuteBtn" onclick="playerToggleMute()" title="${txH('Silenciar (M)')}">🔊</button><input type="range" id="pVol" min="0" max="1" step="0.05" value="1" style="width:76px;accent-color:var(--accent)" oninput="playerSetVol(this.value)"><select class="sel" id="pSpeed" onchange="playerSetSpeed(this.value)"><option value="0.75">0.75x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select>${(player.playlist.length > 1 ? '<button class="p-btn" onclick="togglePlaylist()">' + tx('📃 Lista ({})', player.playlist.length) + '</button>' : '')}${(player.kind === 'video' ? `<button class="p-btn" id="btnCcToggle" onclick="toggleCcMenu(event)" title="${txH('Legendas (CC)')}">💬 CC</button>` : '')}${(player.kind === 'video' ? `<button class="p-btn" onclick="playerPiP()" title="${txH('Picture-in-Picture (liberta o painel)')}">⧉ PiP</button>` : '')}<button class="p-btn cast-ico-btn" data-cast-btn onclick="abrirTransmitir(event)" title="${txH('Transmitir para a TV (Chromecast ou DLNA)')}">${ICONE_CAST}</button>${(player.kind === 'video' ? `<button class="p-btn" onclick="playerFullscreen()" title="${txH('Ecrã inteiro (F)')}">⛶</button>` : '')}</div></div></div>`;
 
   const plHtml = '<div class="playlist-box" id="plBox">'
     + player.playlist.map((x, i) => '<div class="pl-item ' + (i === player.index ? 'now' : '') + '" onclick="playerJump(' + i + ')"><span translate="no">' + (i + 1) + '. ' + esc(x.name) + '</span><span style="color:var(--muted)">' + fmtBytes(x.size) + '</span></div>').join('')
@@ -85,6 +92,7 @@ function renderPlayerModal() {
   for (const sid of ['pSpeed', 'ovSpeed']) { const sx = document.getElementById(sid); if (sx) sx.value = String(player.speed || 1); }
   if (player.kind === 'video') pingVideoOverlay();
   document.getElementById('previewModal').classList.add('show');
+  document.getElementById('previewModal').classList.toggle('a-transmitir', transmitirAtivo());
   updateRepeatShuffleBtns();
   if (player.kind === 'audio') pintarCapaAudio(it, player.audInfoPath === it.path ? player.audInfo : null);
   if (typeof transmitirAtivo === 'function' && transmitirAtivo()) desenharCapaTransmitir();
@@ -133,7 +141,7 @@ async function loadCurrentMedia() {
   const it = player.playlist[player.index];
   if (!it) return;
   const url = encPath(it.path);
-  const el = player.kind === 'video' ? document.getElementById('vidEl') : document.getElementById('bgAudio');
+  const el = player.kind === 'video' ? elLeitor('vidEl') : document.getElementById('bgAudio');
   player.el = el;
   if (document.getElementById('pvTitle')) document.getElementById('pvTitle').textContent = it.name + ' (' + (player.index + 1) + '/' + player.playlist.length + ')';
   if (document.getElementById('audName')) document.getElementById('audName').textContent = it.name;
@@ -183,6 +191,7 @@ function bindMediaEvents(el) {
     set('ovMuteBtn', muteIco);
     setVal('pVol', el.muted ? 0 : el.volume);
     setVal('ovVol', el.muted ? 0 : el.volume);
+    if (el.tagName === 'VIDEO') atualizarPipSistema();
   };
   ['timeupdate','loadedmetadata','play','pause','volumechange'].forEach(ev => el.addEventListener(ev, syncUi));
   el.addEventListener('play', atualizarCantoPP); el.addEventListener('pause', atualizarCantoPP);
@@ -194,7 +203,7 @@ function bindMediaEvents(el) {
       if (player.ccOpen) toggleCcMenu(null, false);
       closeVideoCtx();
       document.getElementById('previewModal').classList.remove('show');
-      const st = document.getElementById('videoStage');
+      const st = elLeitor('videoStage');
       const dock = document.getElementById('videoMiniDock');
       if (st && dock) {
         dock.innerHTML = '';
@@ -248,7 +257,7 @@ function onVideoDblClick() {
   playerFullscreen();
 }
 function pingVideoOverlay() {
-  const st = document.getElementById('videoStage');
+  const st = elLeitor('videoStage');
   if (!st) return;
   st.classList.add('show-ov');
   clearTimeout(_ovHideTimer);
@@ -261,7 +270,7 @@ function pingVideoOverlay() {
 function toggleCcMenu(ev, force) {
   if (ev && ev.stopPropagation) ev.stopPropagation();
   closeVideoCtx();
-  const pop = document.getElementById('ccPopover');
+  const pop = elLeitor('ccPopover');
   if (!pop) return;
   const next = typeof force === 'boolean' ? force : !player.ccOpen;
   player.ccOpen = next;
@@ -282,7 +291,7 @@ function openVideoCtx(ev) {
   ev.stopPropagation();
   if (player.minimized) return;
   if (player.ccOpen) toggleCcMenu(null, false);
-  const st = document.getElementById('videoStage');
+  const st = elLeitor('videoStage');
   const m = document.getElementById('vidCtxMenu');
   if (!st || !m) return;
   const tracks = player.audioTracks || [];
@@ -319,7 +328,7 @@ if (!window._tddFsListeners) {
   window._tddFsListeners = true;
   ['mousemove', 'pointermove'].forEach(ev => {
     document.addEventListener(ev, () => {
-      const st = document.getElementById('videoStage');
+      const st = elLeitor('videoStage');
       if (!st) return;
       const fs = document.fullscreenElement || document.webkitFullscreenElement;
       if (fs === st) pingVideoOverlay();
@@ -330,7 +339,7 @@ if (!window._tddFsListeners) {
   });
 }
 function showVideoHud(txt) {
-  const h = document.getElementById('vidHud');
+  const h = elLeitor('vidHud');
   if (!h) return;
   h.textContent = txt;
   h.classList.add('show');
@@ -339,8 +348,8 @@ function showVideoHud(txt) {
 }
 function playerTogglePlay() { if (transmitirAtivo()) return transmitirTocarPausa(); if (player.el) { if (player.el.paused) { player.el.play().catch(() => {}); showVideoHud('▶ Play'); } else { player.el.pause(); showVideoHud('⏸ Pause'); } } }
 // O Stop para e fecha o leitor, tal como o ✕ (pedido do Bruno, 05/12).
-// A transmitir, o ⏹ para também a TV (o ✕ não: fecha o leitor e a TV continua).
-function playerStopVideo() { if (transmitirAtivo()) return stopPlayer({ pararTv: true }); closePreview(); }
+// ⏹ Stop: só aparece a transmitir (.stop-tv). Para a TV e fecha o leitor.
+function playerStopVideo() { stopPlayer({ pararTv: true }); }
 function playerSkip(delta) { if (transmitirAtivo()) { showVideoHud((delta > 0 ? '+' : '') + delta + 's'); return transmitirSaltar(cast.tempo + delta); } if (player.compat && player.el && player.el.id === 'vidEl') { videoCompatSaltar(videoCompatTempo(player.el) + delta); showVideoHud((delta > 0 ? '+' : '') + delta + 's'); return; } if (player.el) { player.el.currentTime = Math.max(0, Math.min(player.el.duration || 0, (player.el.currentTime || 0) + delta)); showVideoHud((delta > 0 ? '+' : '') + delta + 's'); } }
 function playerSeekInput(val) { if (transmitirAtivo()) return transmitirSaltarFracao(Number(val) / 1000); if (player.compat && player.el && player.el.id === 'vidEl') { videoCompatSaltar((Number(val) / 1000) * videoCompatDuracao(player.el)); return; } if (player.el && player.el.duration) player.el.currentTime = (Number(val) / 1000) * player.el.duration; }
 function playerSetVol(v) { if (transmitirAtivo()) return transmitirVolume(v); if (player.el) { player.el.volume = Math.max(0, Math.min(1, Number(v))); player.el.muted = false; showVideoHud('🔊 ' + Math.round(player.el.volume * 100) + '%'); } }
@@ -353,8 +362,8 @@ function playerSetSpeed(v) {
   for (const sid of ['pSpeed', 'ovSpeed']) { const sx = document.getElementById(sid); if (sx) sx.value = String(player.speed); }
 }
 function playerFullscreen() {
-  const st = document.getElementById('videoStage');
-  if (!st) return;
+  const st = elLeitor('videoStage');
+  if (!st || pipSis) return;
   if (document.fullscreenElement) document.exitFullscreen(); else st.requestFullscreen?.();
 }
 function playerJump(i) { if (i >= 0 && i < player.playlist.length) { player.index = i; loadCurrentMedia(); } }
@@ -442,7 +451,7 @@ function minimizeMediaModal() {
   player.minimized = true;
   document.getElementById('previewModal').classList.remove('show');
   if (player.kind === 'video') {
-    const st = document.getElementById('videoStage');
+    const st = elLeitor('videoStage');
     const dock = document.getElementById('videoMiniDock');
     if (st && dock) {
       dock.innerHTML = '';
@@ -487,6 +496,15 @@ function encolherVideoCanto() {
   atualizarCantoPP();
   mostrarCantoCtl(true);
 }
+// A caixa das transferências fica empilhada por cima da janela pequena do vídeo: nenhuma tapa a outra (Bruno, 22/12).
+// A altura do vídeo muda com o formato e quando os dados chegam, por isso é medida e não fixa.
+function empilharTransferencias() {
+  const dock = document.getElementById('videoMiniDock');
+  const r = dock.getBoundingClientRect();
+  const visivel = r.width > 1 && r.height > 1 && r.top < window.innerHeight && r.left < window.innerWidth;
+  document.documentElement.style.setProperty('--topo-canto', visivel ? Math.ceil(window.innerHeight - r.top + 10) + 'px' : '0px');
+}
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(empilharTransferencias).observe(document.getElementById('videoMiniDock'));
 let cantoTimer = 0;
 function mostrarCantoCtl(sim) {
   const dock = document.getElementById('videoMiniDock');
@@ -518,12 +536,13 @@ document.addEventListener('visibilitychange', () => {
 });
 try {
   navigator.mediaSession && navigator.mediaSession.setActionHandler('enterpictureinpicture', () => {
-    if (player.el && player.kind === 'video' && player.el.requestPictureInPicture) { player.pipDoCanto = !!player.minimized; player.el.requestPictureInPicture().catch(() => {}); }
+    if (!pipSis && player.el && player.kind === 'video' && player.el.requestPictureInPicture) { player.pipDoCanto = !!player.minimized; player.el.requestPictureInPicture().catch(() => {}); }
   });
 } catch {}
 
 function restoreMediaModal() {
   if (player.kind !== 'audio' && player.kind !== 'video') return;
+  recolherPipSistema();
   player.minimized = false;
   player.pipDoCanto = false;
   largarCanto();
@@ -554,6 +573,7 @@ function stopPlayer(opcoes) {
     if (opcoes && opcoes.pararTv) transmitirParar(false); else transmitirLargar();
   }
   if (typeof cast === 'object') cast.imgAtual = '';
+  recolherPipSistema();
   largarCanto();
   player.pipDoCanto = false;
   if (typeof videoCompatPararMedicao === 'function') videoCompatPararMedicao();
@@ -581,7 +601,7 @@ function stopPlayer(opcoes) {
 }
 
 async function discoverSubtitles(videoPath) {
-  const sel = document.getElementById('subSelect');
+  const sel = elLeitor('subSelect');
   if (!sel) return;
   player.currentVideoPath = videoPath;
   player.activeAudio = '';
@@ -596,12 +616,12 @@ async function discoverSubtitles(videoPath) {
 
     let html = `<option value="">${txH('Desligadas')}</option>`;
     if (player.embeddedSubs.length) {
-      html += '<optgroup label="🎬 Embutidas no vídeo">'
+      html += '<optgroup label="' + txH('🎬 Embutidas no vídeo') + '">'
         + player.embeddedSubs.map(e => '<option value="embedded:' + e.subIndex + '"' + (e.isBitmap ? ' disabled' : '') + '>' + (e.default ? '★ ' : '') + esc(e.label) + '</option>').join('')
         + '</optgroup>';
     }
     if (player.subtitles.length) {
-      html += '<optgroup label="📄 Ficheiros externos">'
+      html += '<optgroup label="' + txH('📄 Ficheiros externos') + '">'
         + player.subtitles.map(s => '<option translate="no" value="' + esc(s.path) + '">' + (s.match ? '★ ' : '') + esc(s.name) + '</option>').join('')
         + '</optgroup>';
     }
@@ -633,7 +653,7 @@ async function discoverSubtitles(videoPath) {
 
 function selectAudioTrack(val) {
   if (transmitirAtivo()) { player.activeAudio = val; return transmitirRecarregar(); }
-  const v = document.getElementById('vidEl');
+  const v = elLeitor('vidEl');
   if (!v || !player.currentVideoPath) return;
   const cur = v.currentTime || 0;
   const wasPaused = v.paused;
@@ -658,11 +678,10 @@ function selectAudioTrack(val) {
   }
 }
 
+/** ⧉ PiP: o mesmo que Minimizar (também em ecrã inteiro, onde o botão Minimizar não se vê). */
 function playerPiP() {
-  const v = document.getElementById('vidEl');
-  if (!v) return;
-  if (document.pictureInPictureElement) document.exitPictureInPicture?.().catch(() => {});
-  else v.requestPictureInPicture?.().catch((e) => toast(tx('PiP indisponível: {}', tx(e.message))));
+  if (document.pictureInPictureElement) { document.exitPictureInPicture?.().catch(() => {}); return; }
+  minimizarLeitor();
 }
 function parseVttTimeSecClient(ts) {
   const parts = String(ts || '').trim().split(':');
@@ -703,7 +722,7 @@ function clearVideoTracks() {
     } catch {}
     player.subTrackObj = null;
   }
-  const v = document.getElementById('vidEl');
+  const v = elLeitor('vidEl');
   if (!v) return;
   v.querySelectorAll('track').forEach(t => t.remove());
   if (player.localSubBlobUrl) { URL.revokeObjectURL(player.localSubBlobUrl); player.localSubBlobUrl = null; }
@@ -758,7 +777,7 @@ function windowCovers(sec) {
 }
 
 async function loadEmbeddedProgressive(idx, label, startAt) {
-  const v = document.getElementById('vidEl');
+  const v = elLeitor('vidEl');
   if (!v) return;
   const ctrl = new AbortController();
   player.subAbort = ctrl;
@@ -855,7 +874,7 @@ function legendasExternasUnicas(lista) {
 }
 /** O menu das legendas mostra sempre a que está ativa (interna, da pasta ou escolhida do PC). */
 function sincronizarMenuLegendas(val) {
-  const sel = document.getElementById('subSelect');
+  const sel = elLeitor('subSelect');
   if (!sel) return;
   if (val && val.startsWith('local:') && player.localSubName) {
     let grupo = sel.querySelector('optgroup[data-local]');
@@ -863,13 +882,14 @@ function sincronizarMenuLegendas(val) {
     grupo.innerHTML = '<option translate="no" value="' + esc('local:' + player.localSubName) + '">' + esc(player.localSubName) + '</option>';
   }
   if ([...sel.options].some(o => o.value === (val || ''))) sel.value = val || '';
+  marcarEscolhasTransmitir(); // e o menu do ecrã de transmissão, que é uma cópia deste
 }
 async function selectSubtitle(subVal) {
   player.activeSubPath = subVal || '';
   sincronizarMenuLegendas(player.activeSubPath);
-  if (transmitirAtivo()) return transmitirRecarregar();
+  if (transmitirAtivo()) return transmitirTrocarLegenda();
   clearVideoTracks();
-  const v = document.getElementById('vidEl');
+  const v = elLeitor('vidEl');
   if (!v || !subVal) return;
   try {
     if (subVal.startsWith('embedded:')) {
@@ -968,7 +988,7 @@ function setSubBg(bg) {
 async function loadLocalSubtitle(file) {
   if (!file) return;
   clearVideoTracks();
-  const v = document.getElementById('vidEl');
+  const v = elLeitor('vidEl');
   if (!v) return;
   const raw = await file.text();
   let vtt = raw;
@@ -1004,21 +1024,15 @@ async function loadLocalSubtitle(file) {
   player.activeSubPath = 'local:' + file.name;
   player.localSubVtt = vtt; player.localSubName = file.name;
   sincronizarMenuLegendas(player.activeSubPath);
-  if (transmitirAtivo()) { transmitirRecarregar(); return; } // vai também para a TV
+  if (transmitirAtivo()) { transmitirTrocarLegenda(); return; } // vai também para a TV
   loadStaticVttIntoTrack(v, vtt, file.name);
   toast(tx('Legenda local carregada: {}', file.name));
 }
 
-function closePreview() {
-  // ✕ do leitor a transmitir: encolhe para o minileitor (a fila continua a passar para a TV)
-  if (transmitirAtivo() && (player.kind === 'audio' || player.kind === 'video') && !player.minimized) return minimizeMediaModal();
-  // Regra do Bruno (11/12), igual na app Android: música a tocar → ✕ encolhe para o minileitor (só o ⏹ ou o ✕ do
-  // minileitor a param); música parada → fecha. Vídeo no ecrã → fecha (para continuar a ver há o PiP).
-  if (player.kind === 'audio' && !player.minimized && player.el && !player.el.paused && !player.el.ended) return minimizeMediaModal();
-  // Pedido do Bruno (11/12 21:44, como no YouTube): ✕ num vídeo encolhe-o para uma janela pequena no canto inferior
-  // direito (substitui a regra das 17:05 em que fechava). O ✕ da janela pequena é que fecha.
-  if (player.kind === 'video' && !player.minimized && player.el && !player.el.ended) return encolherVideoCanto();
-  stopPlayer();
-}
+// Botões do leitor, desenhados com o Bruno (22/12), iguais no vídeo e na música:
+//  ✕ (e Esc) fecha e para; a transmitir, a TV continua e fica a barra «A transmitir para…».
+//  🗕 Minimizar encolhe: vídeo para uma janela do sistema (23-pip-sistema.js), música para a minibarra. Nada encolhe sem ser por este botão.
+//  ⏹ Stop só existe a transmitir, para parar a TV.
+function closePreview() { stopPlayer(); }
 function closeModal(id) { document.getElementById(id).classList.remove('show'); }
 

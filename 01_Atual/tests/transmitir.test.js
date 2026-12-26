@@ -153,7 +153,8 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
     });
   });
   const portaTv = await ouvir(tvSrv);
-  I.aparelhos.set('dlna:tv', { id: 'dlna:tv', tipo: 'dlna', nome: 'TV da sala', ip: '127.0.0.1', avTransport: `http://127.0.0.1:${portaTv}/av`, renderingControl: `http://127.0.0.1:${portaTv}/rc`, video: true, audio: true, visto: Date.now() });
+  const aparelhoTv = { id: 'dlna:tv', tipo: 'dlna', nome: 'TV da sala', ip: '127.0.0.1', avTransport: `http://127.0.0.1:${portaTv}/av`, renderingControl: `http://127.0.0.1:${portaTv}/rc`, video: true, audio: true, visto: Date.now() };
+  I.aparelhos.set('dlna:tv', aparelhoTv);
 
   let urlTv = '';
   await caso('DLNA: transmite um vídeo tal como está e a TV recebe um endereço da rede local', async () => {
@@ -313,7 +314,8 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
     s.on('error', () => {});
   });
   const portaCc = await new Promise((r) => ccSrv.listen(0, '127.0.0.1', () => r(ccSrv.address().port)));
-  I.aparelhos.set('cast:cc', { id: 'cast:cc', tipo: 'chromecast', nome: 'Chromecast da sala', modelo: 'Chromecast', ip: '127.0.0.1', porta: portaCc, video: true, audio: true, visto: Date.now() });
+  const aparelhoCc = { id: 'cast:cc', tipo: 'chromecast', nome: 'Chromecast da sala', modelo: 'Chromecast', ip: '127.0.0.1', porta: portaCc, video: true, audio: true, visto: Date.now() };
+  I.aparelhos.set('cast:cc', aparelhoCc);
 
   await caso('Chromecast: abre o recetor de multimédia e carrega a música com capa e etiquetas', async () => {
     const r = await tx.iniciar({ aparelhoId: 'cast:cc', tipo: 'audio', fonte: { origem: origem('faixa.mp3'), nome: 'faixa.mp3', caminho: '/faixa.mp3', capaDados: { mime: 'image/png', dados: Buffer.from('png') } }, titulo: 'Canção', artista: 'Banda', album: 'Disco' });
@@ -388,6 +390,32 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
       const dl = await I.decidir(I.aparelhos.get('dlna:tv'), { tipo: 'video', nome: 'xvid.avi', origem: `http://127.0.0.1:${portaOrigem}/video/xvid.avi`, inicio: 0 });
       assert.strictEqual(dl.bilhete.modo, 'direto', 'DLNA: as TVs leem o .avi');
     });
+    await caso('DLNA: outra faixa de som vai sozinha, com a imagem copiada, e saltar mantém-na', async () => {
+      const duas = path.join(pasta, 'duas.mkv');
+      spawnSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=25', '-f', 'lavfi', '-i', 'sine=frequency=440', '-f', 'lavfi', '-i', 'sine=frequency=880', '-t', '6',
+        '-map', '0:v', '-map', '1:a', '-map', '2:a', '-c:v', 'libx264', '-g', '25', '-pix_fmt', 'yuv420p', '-c:a:0', 'aac', '-c:a:1', 'ac3', duas]);
+      const pedir = (faixaAudio, inicio) => tx.iniciar({ aparelhoId: 'dlna:tv', tipo: 'video', faixaAudio, inicio, fonte: { origem: `http://127.0.0.1:${portaOrigem}/video/duas.mkv`, nome: 'duas.mkv', caminho: '/duas.mkv' } });
+      const ultimo = () => acoes.filter((x) => x.acao === 'SetAVTransportURI').pop().corpo;
+      const url = () => /<CurrentURI>([^<]+)</.exec(ultimo())[1];
+      I.aparelhos.set('dlna:tv', aparelhoTv);
+      await pedir(0, 0);
+      assert.match(url(), /\/duas\.mkv$/, 'a faixa principal vai no ficheiro original');
+      const r = await pedir(1, 2);
+      assert.match(url(), /\/duas\.ts$/);
+      assert.match(ultimo(), /video\/mpeg:/);
+      assert.ok(r.tempo >= 2 && r.duracao > 5, 'o painel continua a ver o tempo do filme: ' + r.tempo + ' de ' + r.duracao);
+      const t = await obter(url().replace(/^http:\/\/[\d.]+:/, 'http://127.0.0.1:'));
+      const ts = path.join(pasta, 'recebido.ts');
+      fs.writeFileSync(ts, t.dados);
+      const p = spawnSync(ffmpeg, ['-hide_banner', '-i', ts], { encoding: 'utf8' }).stderr;
+      assert.strictEqual((p.match(/Audio:/g) || []).length, 1, p);
+      assert.match(p, /Audio: ac3/, 'é a segunda faixa, sem conversão');
+      assert.match(p, /Video: h264/);
+      await tx.comando('saltar', 4);
+      assert.match(url(), /\/duas\.ts$/);
+      assert.ok(tx.estado().tempo >= 4);
+      await tx.comando('parar');
+    });
     await caso('Conversão em tempo real: o servidor dá MP4 fragmentado com H.264 legível', async () => {
       await I.iniciarServidorLan();
       const t = I.novoBilhete({ modo: 'video', mime: 'video/mp4', origem: `http://127.0.0.1:${portaOrigem}/video/xvid.avi`, inicio: 1, copiarImagem: false, copiarSom: true });
@@ -422,8 +450,10 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
     for (const f of ['playerTogglePlay() { if (transmitirAtivo()) return transmitirTocarPausa();', 'playerSeekInput(val) { if (transmitirAtivo())', 'playerSetVol(v) { if (transmitirAtivo())', 'playerSkip(delta) { if (transmitirAtivo())']) assert.ok(html.includes(f), f);
     assert.ok(html.includes('return transmitirItemAtual(it);'), 'Seguinte/Anterior passam para a TV');
     assert.ok(html.includes('if (opcoes && opcoes.pararTv) transmitirParar(false); else transmitirLargar();'), 'o ✕ fecha o leitor e a TV continua; só o ⏹ a para');
-    assert.ok(html.includes("if (transmitirAtivo() && (player.kind === 'audio' || player.kind === 'video') && !player.minimized) return minimizeMediaModal();"), '✕ a transmitir encolhe para o minileitor');
-    assert.ok(html.includes('function playerStopVideo() { if (transmitirAtivo()) return stopPlayer({ pararTv: true });'), '⏹ para a TV');
+    assert.ok(html.includes('function closePreview() { stopPlayer(); }'), '✕ a transmitir fecha o leitor e fica a barra «A transmitir para…»');
+    assert.ok(html.includes('function playerStopVideo() { stopPlayer({ pararTv: true }); }'), '⏹ para a TV');
+    assert.strictEqual((html.match(/stop-red stop-tv" onclick="playerStopVideo\(\)"/g) || []).length, 2);
+    assert.ok(html.includes('#previewModal:not(.a-transmitir) .stop-tv{display:none}'), 'o ⏹ Stop só aparece a transmitir');
     assert.ok(html.includes('function barraTransmitirAbrir()') && html.includes("cast.retomar === it.path"), 'barra «A transmitir para…» reabre o leitor sem recomeçar');
     assert.ok(!html.includes("keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ acao: 'parar' })"), 'fechar a janela da foto não para a TV');
     assert.ok(html.includes("emCurso(tx('A ligar a «{}»'"), 'tarefas demoradas com emCurso, não toast');
@@ -489,6 +519,366 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
     for (const n of nomes.slice(0, -1)) assert.ok(!fs.readFileSync(path.join(pasta, n), 'utf8').includes('await openStandalonePopup(popMode, popPath);'), n);
     const cli = fs.readFileSync(path.join(pasta, '17-transmitir.js'), 'utf8');
     assert.ok(cli.includes('function prepararFilaImagens(') && cli.includes('function preCarregarVizinhas('), 'fila só com caminhos e pré-carga das vizinhas');
+  });
+
+  // ---- TV pelo IP, lista sempre atualizada e Firewall do Windows ----
+  const descricao = (udn, nomeTv, base = '') => `<root>${base}<device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><friendlyName>${nomeTv}</friendlyName><UDN>uuid:${udn}</UDN><serviceList><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/av</controlURL></service></serviceList></device></root>`;
+  /** Uma rede falsa: endereço → resposta ({ estado, xml } ou { erro }); ssdp = [ip, location] de quem responde à procura. */
+  async function comRede(respostas, ssdp, fn) {
+    const dgram = require('dgram');
+    const { EventEmitter } = require('events');
+    const reais = { request: http.request, createSocket: dgram.createSocket, redes: os.networkInterfaces };
+    const pedidos = [], registo = [];
+    let guardadas = null;
+    os.networkInterfaces = () => ({ Ethernet: [{ family: 'IPv4', address: '192.168.1.131', netmask: '255.255.255.0', internal: false }] });
+    http.request = (o, cb) => {
+      const req = new EventEmitter();
+      const url = `http://${o.hostname}:${o.port}${o.path}`;
+      pedidos.push(url);
+      Object.assign(req, { setTimeout() {}, write() {}, destroy() {}, end() {
+        setImmediate(() => {
+          const r = respostas[url] || { erro: 'EHOSTUNREACH' };
+          if (r.erro) return req.emit('error', Object.assign(new Error(r.erro), { code: r.erro }));
+          const res = new EventEmitter(); res.statusCode = r.estado || 200; res.setEncoding = () => {};
+          cb(res); res.emit('data', r.xml || ''); res.emit('end');
+        });
+      } });
+      return req;
+    };
+    dgram.createSocket = () => {
+      const s = new EventEmitter();
+      Object.assign(s, { setMulticastInterface() {}, setMulticastTTL() {}, addMembership() {}, close() {}, bind(...a) { setImmediate(a[a.length - 1]); },
+        send(dados, porta, destino, feito) {
+          if (porta === 1900) for (const [ip, loc] of ssdp) s.emit('message', Buffer.from(`HTTP/1.1 200 OK\r\nLOCATION: ${loc}\r\n\r\n`), { address: ip });
+          if (porta === 5353 && respostas.erroCast) feito(Object.assign(new Error('x'), { code: 'ENETUNREACH' })); else feito(null);
+        } });
+      return s;
+    };
+    I.aparelhos.clear(); I.falhasTv.clear();
+    tx.configurar({ log: (t) => registo.push(t), tvs: [], aoMudarTvs: (l) => { guardadas = l; } });
+    try { await fn({ pedidos, registo, guardadas: () => guardadas }); } finally {
+      http.request = reais.request; dgram.createSocket = reais.createSocket; os.networkInterfaces = reais.redes;
+      tx.configurar({ log: () => {}, tvs: [], aoMudarTvs: () => {} }); I.aparelhos.clear(); I.falhasTv.clear();
+    }
+  }
+  const TV = 'http://192.168.1.193:9197/dmr';
+
+  await caso('TV pelo IP: só IPv4 de redes privadas, e o endereço completo tem de ser http no mesmo IP', async () => {
+    for (const ip of ['192.168.1.193', '10.0.0.1', '172.16.0.1', '172.31.255.254']) assert.strictEqual(I.ipPrivado(ip), true, ip);
+    for (const ip of ['', 'tv', '8.8.8.8', '127.0.0.1', '169.254.1.1', '100.104.40.58', '172.32.0.1', '192.168.1.256', '192.168.1', '192.168.01.1', '192.168.1.1:80', '3232235777', '::1', '192.168.1.1/x']) assert.strictEqual(I.ipPrivado(ip), false, ip);
+    assert.strictEqual(I.enderecoDescricao('192.168.1.193'), TV);
+    assert.strictEqual(I.enderecoDescricao('192.168.1.60', 'http://192.168.1.60:1400/xml/d.xml'), 'http://192.168.1.60:1400/xml/d.xml');
+    for (const u of ['http://192.168.1.61/d.xml', 'https://192.168.1.60/d.xml', 'file:///c:/x', 'http://a:b@192.168.1.60/', 'lixo']) assert.throws(() => I.enderecoDescricao('192.168.1.60', u), /mesmo IP/, u);
+    await comRede({}, [], async ({ pedidos }) => {
+      await assert.rejects(tx.adicionarTv('8.8.8.8'), /IPv4/);
+      assert.deepStrictEqual(pedidos, [], 'um IP inválido não gera pedido nenhum');
+    });
+  });
+
+  await caso('TV pelo IP: diz porque é que não serve, e não a guarda', async () => {
+    const u = (n) => `http://192.168.1.${n}:9197/dmr`;
+    await comRede({ [u(2)]: { erro: 'ECONNREFUSED' }, [u(3)]: { estado: 404 }, [u(4)]: { xml: '<root/>' }, [u(5)]: { xml: descricao('x', 'X', '<URLBase>http://192.168.1.99/</URLBase>') } }, [], async ({ guardadas, registo }) => {
+      await assert.rejects(tx.adicionarTv('192.168.1.1'), /Nenhum aparelho respondeu/);
+      await assert.rejects(tx.adicionarTv('192.168.1.2'), /recusou a ligação/);
+      await assert.rejects(tx.adicionarTv('192.168.1.3'), /código 404/);
+      await assert.rejects(tx.adicionarTv('192.168.1.4'), /AVTransport/);
+      await assert.rejects(tx.adicionarTv('192.168.1.5'), /outro endereço/);
+      assert.strictEqual(guardadas(), null);
+      assert.strictEqual(tx.listaAparelhos().length, 0);
+      assert.strictEqual(registo.filter((t) => t.includes('recusada')).length, 5, 'cada recusa fica no registo');
+    });
+  });
+
+  await caso('TV guardada: uma só vez com a procura, verificada sempre, avisa quando não responde e pode remover-se', async () => {
+    const rede = { [TV]: { xml: descricao('tv-1', '[TV] Samsung') } };
+    await comRede(rede, [['192.168.1.193', TV]], async ({ guardadas, pedidos, registo }) => {
+      await tx.adicionarTv(' 192.168.1.193 ');
+      await tx.adicionarTv('192.168.1.193');
+      assert.strictEqual(guardadas().length, 1);
+      assert.deepStrictEqual(guardadas()[0], { id: 'dlna:tv-1', nome: '[TV] Samsung', modelo: '', video: true, ip: '192.168.1.193', url: TV });
+      let l = await tx.procurar(60);
+      assert.strictEqual(l.length, 1, 'mesmo UDN: não duplica');
+      assert.strictEqual(l[0].guardada, true);
+      assert.strictEqual(l[0].semResposta, '');
+      assert.ok(registo.some((t) => t.includes('Ethernet 192.168.1.131')), 'placas no registo');
+      assert.ok(registo.some((t) => t.includes('192.168.1.193 respondeu (DLNA)') && t.includes(TV)), 'quem respondeu e o endereço');
+      // Depois de reiniciar, com a TV desligada: continua na lista e diz porquê
+      I.aparelhos.clear();
+      tx.configurar({ tvs: JSON.parse(JSON.stringify(guardadas())) });
+      assert.strictEqual(tx.listaAparelhos().length, 1, 'aparece logo, antes de procurar');
+      delete rede[TV];
+      pedidos.length = 0;
+      l = await tx.procurar(60);
+      assert.ok(pedidos.includes(TV), 'verificada em cada procura');
+      assert.ok(/Nenhum aparelho respondeu/.test(l[0].semResposta), l[0].semResposta);
+      await assert.rejects(tx.iniciar({ aparelhoId: 'dlna:tv-1', tipo: 'video', fonte: {} }), /Nenhum aparelho respondeu/);
+      // Outro aparelho no mesmo IP não passa por ela
+      rede[TV] = { xml: descricao('outro', 'Outro') };
+      l = await tx.procurar(60);
+      assert.ok(/outro aparelho em 192\.168\.1\.193/.test(l.find((a) => a.id === 'dlna:tv-1').semResposta));
+      l = tx.removerTv('dlna:tv-1');
+      assert.ok(!l.some((a) => a.id === 'dlna:tv-1'));
+      assert.deepStrictEqual(guardadas(), []);
+    });
+  });
+
+  await caso('TV guardada que mudou de IP: a procura encontra-a pelo UDN e guarda o novo', async () => {
+    const nova = 'http://192.168.1.77:9197/dmr';
+    await comRede({ [nova]: { xml: descricao('tv-1', 'TV') } }, [['192.168.1.77', nova]], async ({ guardadas }) => {
+      tx.configurar({ tvs: [{ id: 'dlna:tv-1', nome: 'TV', modelo: '', video: true, ip: '192.168.1.193', url: TV }] });
+      const l = await tx.procurar(60);
+      assert.strictEqual(l.length, 1);
+      assert.strictEqual(l[0].semResposta, '');
+      assert.strictEqual(guardadas()[0].ip, '192.168.1.77');
+    });
+  });
+
+  await caso('Procura: os erros de rede e as recusas ficam no registo', async () => {
+    const ma = 'http://192.168.1.9:80/d.xml';
+    await comRede({ erroCast: true, [ma]: { estado: 500 } }, [['192.168.1.9', ma]], async ({ registo }) => {
+      await tx.procurar(60);
+      assert.ok(registo.some((t) => /Erro \(Cast\) na placa Ethernet 192\.168\.1\.131: ENETUNREACH/.test(t)), registo.join('\n'));
+      assert.ok(registo.some((t) => /192\.168\.1\.9 respondeu \(DLNA\), mas foi recusado: .*500/.test(t)), registo.join('\n'));
+    });
+  });
+
+  await caso('DLNA: o formato vai com o nome que a TV conhece (.mkv na Samsung = video/x-mkv)', async () => {
+    const samsung = new Set(['video/mp4', 'video/x-mkv', 'video/avi', 'audio/x-flac']);
+    assert.strictEqual(I.mimeParaTv('video/x-matroska', samsung), 'video/x-mkv');
+    assert.strictEqual(I.mimeParaTv('video/x-msvideo', samsung), 'video/avi');
+    assert.strictEqual(I.mimeParaTv('audio/flac', samsung), 'audio/x-flac');
+    assert.strictEqual(I.mimeParaTv('video/mp4', samsung), 'video/mp4');
+    assert.strictEqual(I.mimeParaTv('video/x-matroska', new Set(['video/x-matroska', 'video/x-mkv'])), 'video/x-matroska', 'se a TV conhece o normal, fica o normal');
+    assert.strictEqual(I.mimeParaTv('video/x-matroska', undefined), 'video/x-matroska', 'a TV não respondeu');
+    assert.strictEqual(I.mimeParaTv('video/ogg', samsung), 'video/ogg');
+    const ap = { nome: 'TV', connectionManager: 'http://x/cm', servicoCm: 'cm' };
+    const s = new I.SessaoDlna(ap);
+    s.soap = async (sv, url, acao) => (acao === 'GetProtocolInfo' ? '<Sink>http-get:*:video/mp4:*,http-get:*:video/x-mkv:DLNA.ORG_OP=01</Sink>' : '');
+    await s.ligar();
+    assert.deepStrictEqual([...ap.formatos], ['video/mp4', 'video/x-mkv']);
+    assert.deepStrictEqual((await I.decidir(ap, { tipo: 'video', nome: 'Filme.mkv', origem: '' })).bilhete, { modo: 'direto', mime: 'video/x-mkv' });
+  });
+
+  const tvDlna = (pedido = true) => {
+    const s = new I.SessaoDlna({ nome: 'TV' });
+    s.tv = 'STOPPED'; s.rel = '0:00:00'; s.pedidos = [];
+    s.av = async (acao, args) => {
+      s.pedidos.push(acao + (args && args.Target ? ' ' + args.Target : ''));
+      if (acao === 'Play' && s.recusa) throw Object.assign(new Error('Transport is locked'), { codigo: 705 });
+      if (acao === 'GetTransportInfo') return `<CurrentTransportState>${s.tv}</CurrentTransportState>`;
+      if (acao === 'GetPositionInfo') return `<RelTime>${s.rel}</RelTime><TrackDuration>1:00:00</TrackDuration>`;
+      return '';
+    };
+    s.seguirArranque = () => {}; // aqui pergunta-se à mão
+    s.enviar = (inicio, tipo = 'video') => s.carregar({ url: 'http://x/f.mp4', tipo, mime: 'video/mp4', inicio, foiPedido: () => pedido });
+    return s;
+  };
+
+  await caso('DLNA: a TV à espera de autorização dá um aviso (parada ou em transição), nunca culpa o formato, e arranca quando se aceita', async () => {
+    for (const estadoTv of ['STOPPED', 'TRANSITIONING']) {
+      const s = tvDlna();
+      s.recusa = estadoTv === 'STOPPED'; // 705 «Transport is locked»: não é erro, tenta-se outra vez
+      s.tv = estadoTv;
+      await s.enviar(0);
+      await s.atualizar();
+      assert.ok(!s.st.aviso && !s.st.erro, 'dá tempo à TV');
+      s.enviadoEm -= I.AVISO_AUTORIZAR_MS; s.playEm -= 5000;
+      const antes = s.pedidos.filter((p) => p === 'Play').length;
+      await s.atualizar();
+      assert.match(s.st.aviso, /permitiste a reprodução deste dispositivo DLNA/);
+      assert.ok(!s.st.erro, 'ainda espera');
+      assert.strictEqual(s.pedidos.filter((p) => p === 'Play').length, antes + (estadoTv === 'STOPPED' ? 1 : 0), 'repete o Play só quando está parada');
+      s.recusa = false; s.tv = 'PLAYING';
+      await s.atualizar();
+      assert.ok(!s.st.aviso && s.st.estado === 'a-tocar', 'aceitou: o aviso sai');
+      s.tv = 'STOPPED'; s.enviadoEm -= I.SEM_ARRANCAR_MS;
+      await s.atualizar();
+      assert.ok(!s.st.erro && s.st.estado === 'terminado', 'parar depois de tocar é o fim, não um erro');
+    }
+    for (const [pedido, texto] of [[false, /não veio buscar/], [true, /permitiste a reprodução/]]) {
+      const s = tvDlna(pedido);
+      s.tv = 'TRANSITIONING';
+      await s.enviar(0);
+      s.enviadoEm -= I.SEM_ARRANCAR_MS;
+      await s.atualizar();
+      assert.match(s.st.erro, texto);
+    }
+    const foto = tvDlna(); foto.recusa = true;
+    await foto.enviar(0, 'imagem');
+    foto.playEm -= 5000; await foto.atualizar();
+    assert.match(foto.st.aviso, /permitiste/);
+    foto.recusa = false; foto.playEm -= 5000; await foto.atualizar();
+    assert.strictEqual(foto.st.aviso, '');
+  });
+
+  await caso('DLNA: retomar no ponto só com a TV já a tocar, e outra vez se ela não ligar ao primeiro salto', async () => {
+    const s = tvDlna();
+    s.tv = 'TRANSITIONING';
+    await s.enviar(1800);
+    await s.atualizar();
+    assert.ok(!s.pedidos.some((p) => p.startsWith('Seek')), 'a abrir: o salto perdia-se');
+    assert.strictEqual(s.estado().tempo, 1800, 'o painel não volta ao zero');
+    s.tv = 'PLAYING';
+    await s.atualizar(); await s.atualizar();
+    assert.strictEqual(s.pedidos.filter((p) => p === 'Seek 00:30:00').length, 2);
+    s.tv = 'STOPPED'; await s.atualizar();
+    assert.notStrictEqual(s.st.estado, 'terminado', 'parar um instante a meio do salto não é o fim');
+    s.tv = 'PLAYING'; s.rel = '0:30:02';
+    await s.atualizar(); await s.atualizar();
+    assert.strictEqual(s.pedidos.filter((p) => p.startsWith('Seek')).length, 2, 'chegou: não salta mais');
+  });
+
+  I.aparelhos.set('dlna:tv', aparelhoTv); I.aparelhos.set('cast:cc', aparelhoCc); // a procura esquece-os
+  await caso('DLNA: trocar de legenda recarrega no mesmo ponto; parar a meio não deixa a TV arrancar sozinha', async () => {
+    const vtt = (t) => async () => 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n' + t + '\n';
+    await tx.iniciar({ aparelhoId: 'dlna:tv', tipo: 'video', fonte: { origem: origem('L.mp4'), nome: 'L.mp4', caminho: '/L.mp4', legendaVtt: vtt('Um') } });
+    await espera(2300);
+    const n = acoes.filter((x) => x.acao === 'SetAVTransportURI').length;
+    await tx.trocarLegenda('/L.mp4', { legendaNome: 'Dois', legendaVtt: vtt('Dois') }, null, '/L.pt.srt');
+    assert.strictEqual(acoes.filter((x) => x.acao === 'SetAVTransportURI').length, n + 1);
+    const e = tx.estado();
+    assert.ok(e.tempo >= 42 && e.tempo < 60, 'continua no ponto: ' + e.tempo);
+    assert.strictEqual(e.legenda, '/L.pt.srt');
+    await tx.trocarLegenda('/outro.mp4', {}, null, '');
+    assert.strictEqual(acoes.filter((x) => x.acao === 'SetAVTransportURI').length, n + 1, 'legenda de outro vídeo: não mexe');
+    // Legendas presas a ler do Telegram: Parar responde logo e o vídeo não vai para a TV
+    let soltar;
+    const preso = tx.iniciar({ aparelhoId: 'dlna:tv', tipo: 'video', fonte: { origem: origem('P.mp4'), nome: 'P.mp4', caminho: '/P.mp4', caminhoPainel: '/_disco/x/P.mp4', legendaVtt: () => new Promise((r) => { soltar = r; }) } });
+    await espera(200);
+    assert.deepStrictEqual([tx.estado().ativo, tx.estado().estado, tx.estado().caminho], [true, 'a-preparar', '/_disco/x/P.mp4'], 'o painel vê o envio e pode desligá-lo');
+    await tx.comando('parar');
+    assert.strictEqual((await preso).ativo, false);
+    const m = acoes.filter((x) => x.acao === 'SetAVTransportURI').length;
+    soltar(null);
+    await espera(200);
+    assert.strictEqual(acoes.filter((x) => x.acao === 'SetAVTransportURI').length, m);
+    assert.strictEqual(I.tampaoAtual(), null, 'não fica nada a ler do Telegram');
+  });
+
+  await caso('Chromecast: trocar, tirar e mover legendas sem recarregar o vídeo', async () => {
+    const vtt = (t) => async () => 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n' + t + '\n';
+    const loads = () => recebidas.filter((m) => m.dados && m.dados.type === 'LOAD');
+    const edita = () => recebidas.filter((m) => m.dados && m.dados.type === 'EDIT_TRACKS_INFO').pop().dados;
+    const ler = async (faixa) => (await obter(faixa.trackContentId.replace(/^http:\/\/[\d.]+:/, 'http://127.0.0.1:'))).dados.toString();
+    await tx.iniciar({ aparelhoId: 'cast:cc', tipo: 'video', fonte: { origem: origem('C.webm'), nome: 'C.webm', caminho: '/C.webm', legendaVtt: vtt('Um') } });
+    const n = loads().length;
+    const faixas = loads().pop().dados.media.tracks;
+    const faixa = (id) => faixas.find((t) => t.trackId === id);
+    const vazias = faixas.slice(I.POSICOES_LEGENDA.length);
+    await ler(vazias[0]); // o aparelho já leu esta vazia: não pode ser usada
+    await tx.trocarLegenda('/C.webm', { legendaVtt: vtt('Dois') }, { linha: 88 }, 'b');
+    const a = edita().activeTrackIds[0];
+    assert.notStrictEqual(a, vazias[0].trackId);
+    assert.match(await ler(faixa(a)), /Dois/);
+    await tx.comando('estiloLegendas', { tamanho: 2, linha: 18 });
+    const b = edita().activeTrackIds[0];
+    assert.notStrictEqual(b, a);
+    assert.match(await ler(faixa(b)), /Dois/);
+    assert.match(await ler(faixa(b)), /line:18%/);
+    await tx.trocarLegenda('/C.webm', {}, null, '');
+    assert.deepStrictEqual(edita().activeTrackIds, []);
+    await tx.trocarLegenda('/C.webm', { legendaVtt: vtt('Dois') }, { linha: 88 }, 'b');
+    assert.deepStrictEqual(edita().activeTrackIds, [a], 'a mesma legenda volta à mesma faixa');
+    // Embutidas: entram quando ficam prontas, também sem recarregar
+    await tx.trocarLegenda('/C.webm', { legendaEmbutida: { chave: 'C#1', atraso: 0, extrair: async () => { await espera(100); return 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nTres\n'; } } }, null, 'embedded:1');
+    await espera(400);
+    assert.match(await ler(faixa(edita().activeTrackIds[0])), /Tres/);
+    assert.strictEqual(tx.estado().aviso, '');
+    assert.strictEqual(loads().length, n, 'nunca recarregou');
+  });
+
+  await caso('Chromecast: desligado no próprio aparelho não é «outro aparelho começou a transmitir»', async () => {
+    const recetor = (applications) => enviarCc(socketCc, 'receiver-0', '*', 'urn:x-cast:com.google.cast.receiver', { type: 'RECEIVER_STATUS', requestId: 0, status: { applications } });
+    const abrir = () => tx.iniciar({ aparelhoId: 'cast:cc', tipo: 'video', fonte: { origem: origem('C.webm'), nome: 'C.webm', caminho: '/C.webm' } });
+    for (const [apps, terminada, texto] of [
+      [[], true, /foi terminada em Chromecast da sala/],
+      [[{ appId: 'E8C28D3C', sessionId: 'z', isIdleScreen: true }], true, /foi terminada em/],
+      [[{ appId: 'YOUTUBE', sessionId: 'y' }], false, /Outro aparelho começou/],
+    ]) {
+      await abrir();
+      recetor(apps);
+      await espera(150);
+      const e = tx.estado();
+      assert.deepStrictEqual([e.estado, e.terminadaNaTv], ['desligado', terminada]);
+      assert.match(e.erro, texto);
+    }
+    await tx.comando('parar');
+    assert.strictEqual(tx.estado().ativo, false);
+  });
+
+  await caso('Painel: ⤢ abre o que a TV está a dar, noutra pasta; botão 📺 no topo; um só botão para parar no leitor', () => {
+    const leitor = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'cliente', '05-leitor.js'), 'utf8');
+    const ini = leitor.indexOf('function listaDoLeitor');
+    const fn = new Function(leitor.slice(ini, leitor.indexOf('\n}\n', ini) + 3).replace(/\r/g, '') + '; return listaDoLeitor;')();
+    const v = (p) => ({ path: p });
+    const batman = v('/Batman/f.mp4');
+    assert.deepStrictEqual(fn(batman, [v('/Outro/x.mp4')], undefined), [batman], 'nunca o primeiro filme da pasta à vista');
+    assert.strictEqual(fn(batman, [v('/Outro/x.mp4')], [v('/a'), batman]).length, 2, 'a lista de onde veio');
+    assert.strictEqual(fn(batman, [batman, v('/Batman/g.mp4')], undefined).length, 2);
+    const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'cliente', '17-transmitir.js'), 'utf8');
+    assert.ok(cli.includes('startMediaPlayer(it, { fila: cast.fila })'));
+    assert.strictEqual((cli.match(/⏹ Parar a transmissão/g) || []).length, 2, 'só no visor de fotos e no menu 📺');
+    assert.ok(/id="btnCastTopo" data-cast-btn onclick="abrirTransmitir\(event\)"/.test(require('../src/ui').renderUi()));
+  });
+
+  await caso('Transferências: uma transmissão é uma só linha', () => {
+    const { DriveServer, WebDavServer, ...m } = require('../src/webdav');
+    const C = [WebDavServer, DriveServer, ...Object.values(m)].find((x) => x && x.prototype && x.prototype._activeList);
+    const l = C.prototype._activeList.call({ active: new Map([
+      ['a', { id: 'a', type: 'a transmitir', name: 'B.mp4', done: 1, total: 100, _cancel() {} }],
+      ['b', { id: 'b', type: 'a transmitir', name: 'B.mp4', done: 30, total: 100, _cancel() {} }],
+      ['c', { id: 'c', type: 'a descarregar', name: 'B.mp4', done: 0, total: 100 }],
+    ]) });
+    assert.deepStrictEqual(l.map((t) => [t.id, t.done, t.cancelable]), [['a', 30, true], ['c', 0, false]]);
+  });
+
+  await caso('Cast: um nome repetido por outro aparelho, sem porta nem dados, não dá um segundo aparelho', () => {
+    const cab = Buffer.alloc(12); cab.writeUInt16BE(0x8400, 2); cab.writeUInt16BE(1, 6);
+    const so = Buffer.concat([cab, rr('_googlecast._tcp.local', 12, nome('Box-abc._googlecast._tcp.local'))]);
+    assert.deepStrictEqual(I.aparelhosCastDe(I.lerRespostaDns(so), '192.168.1.152'), []);
+  });
+
+  await caso('Lista: o servidor responde logo com o que sabe e só procura com procurar=1; o painel faz as duas coisas ao abrir', async () => {
+    const web = fs.readFileSync(path.join(__dirname, '..', 'src', 'webdav.js'), 'utf8');
+    assert.ok(web.includes("u.searchParams.get('procurar') === '1' ? await transmitir.procurar() : transmitir.listaAparelhos()"));
+    const vm = require('vm');
+    const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'cliente', '17-transmitir.js'), 'utf8');
+    const pedidos = [], vistos = [];
+    const ctx = { tx: (s) => s, txH: (s) => s, api: async (u) => { pedidos.push(u); return u.endsWith('firewall') ? { estado: 'ok' } : { aparelhos: u.includes('procurar=1') ? ['box', 'tv'] : ['box'] }; } };
+    vm.createContext(ctx);
+    vm.runInContext(cli.slice(0, cli.indexOf('/** Aviso da Firewall')) + '\nfunction desenharPopTransmitir() { vistos.push(cast.lista.join() + (cast.aProcurar ? " a procurar" : "")); } this.cast = cast;', Object.assign(ctx, { vistos }));
+    ctx.cast.lista = ['box'];
+    await ctx.atualizarPopTransmitir();
+    assert.ok(pedidos.includes('/_api/transmitir/aparelhos?procurar=1'), 'procura mesmo com a lista cheia');
+    assert.strictEqual(vistos[0], 'box a procurar', 'a lista guardada aparece logo');
+    assert.strictEqual(vistos[vistos.length - 1], 'box,tv');
+  });
+
+  await caso('Firewall do Windows: falta de regra, bloqueio que ganha à Allow, rede pública e desligada', async () => {
+    const fw = require('../src/firewall');
+    const { avaliar, scriptPermitir } = fw._interno;
+    const base = { atual: 2, ligados: 7, tudo: 0 };
+    const sim = { permite: true, perfis: 2, protocolo: 6, portas: '*' };
+    const nao = { permite: false, perfis: 3, protocolo: 6, portas: '*' };
+    assert.strictEqual(avaliar({ ...base, regras: [sim] }), 'ok');
+    assert.strictEqual(avaliar({ ...base, regras: sim }), 'ok', 'o PowerShell pode dar um objeto em vez de uma lista');
+    assert.strictEqual(avaliar({ ...base, regras: null }), 'falta');
+    assert.strictEqual(avaliar({ ...base, regras: [{ ...sim, protocolo: 17 }] }), 'falta', 'só UDP não chega para ler o vídeo');
+    assert.strictEqual(avaliar({ ...base, regras: [{ ...sim, perfis: 4 }] }), 'falta', 'regra só para a rede pública');
+    assert.strictEqual(avaliar({ ...base, regras: [{ ...sim, portas: '80,443' }] }), 'falta');
+    assert.strictEqual(avaliar({ ...base, regras: [{ ...sim, portas: '8000-9000' }] }), 'ok');
+    assert.strictEqual(avaliar({ ...base, regras: [sim, nao] }), 'bloqueio');
+    assert.strictEqual(avaliar({ ...base, atual: 4, regras: [sim] }), 'publica');
+    assert.strictEqual(avaliar({ ...base, tudo: 2, regras: [sim] }), 'tudo');
+    assert.strictEqual(avaliar({ ...base, ligados: 0, regras: [] }), 'ok');
+    assert.strictEqual((await fw.estado({ plataforma: 'linux', ler: () => { throw new Error('não'); } })).estado, 'ok');
+    const lerFalta = async () => JSON.stringify({ ...base, regras: [] });
+    await assert.rejects(fw.permitir({ plataforma: 'win32', elevar: async () => 'recusado\r\n', ler: lerFalta }), /não recebeu a autorização/);
+    await assert.rejects(fw.permitir({ plataforma: 'win32', elevar: async () => 'feito\r\n', ler: lerFalta }), /não ficou ativa/, 'relê as regras: não acredita só no código de saída');
+    assert.strictEqual((await fw.permitir({ plataforma: 'win32', elevar: async () => 'feito', ler: async () => JSON.stringify({ ...base, regras: [sim] }) })).estado, 'ok');
+    const ps = scriptPermitir("C:\\O'Brien\\node.exe");
+    assert.ok(ps.includes("'C:\\O''Brien\\node.exe'"), 'plicas escapadas');
+    assert.ok(ps.includes('Profiles = 3') && !/FirewallEnabled|netsh|Set-NetFirewallProfile|\.Remove\(/.test(ps), 'só perfis privado e domínio; não desliga a Firewall nem apaga regras');
   });
 
   tx.desligar();

@@ -52,9 +52,10 @@ function urlCompat(path, d, start, audioIndex, vc) {
 }
 
 function mostrarAvisoVideo(texto) {
-  const st = document.getElementById('videoStage');
+  if (pipSis) restoreMediaModal(); // o aviso tem botões: precisa do painel
+  const st = elLeitor('videoStage');
   if (!st) { toast(texto, 9000); return; }
-  let box = document.getElementById('vidAviso');
+  let box = elLeitor('vidAviso');
   if (!box) {
     box = document.createElement('div');
     box.id = 'vidAviso';
@@ -65,7 +66,7 @@ function mostrarAvisoVideo(texto) {
   }
   box.innerHTML = texto;
 }
-function limparAvisoVideo() { const b = document.getElementById('vidAviso'); if (b) b.remove(); }
+function limparAvisoVideo() { const b = elLeitor('vidAviso'); if (b) b.remove(); }
 
 /** Chamado ao abrir um vídeo: sonda em paralelo com o arranque direto e troca de degrau se for preciso. */
 async function videoCompatIniciar(it, el) {
@@ -85,7 +86,7 @@ async function videoCompatIniciar(it, el) {
 }
 
 function videoCompatAplicar(d, start, autoplay, audioIndex) {
-  const v = document.getElementById('vidEl');
+  const v = elLeitor('vidEl');
   const it = player.playlist[player.index];
   if (!v || !it) return;
   const info = player.mediaInfo || {};
@@ -159,7 +160,7 @@ function videoCompatMedir(v, it) {
   let arrancou = false, pedido = 0, andou = 0, ultT = null, ultRel = 0, q0 = null;
   const novaJanela = () => { pedido = 0; andou = 0; q0 = qual(); };
   videoCompatMedir._t = setInterval(() => {
-    const atual = document.getElementById('vidEl');
+    const atual = elLeitor('vidEl');
     if (atual !== v || player.compat !== compat || player.playlist[player.index] !== it || player.kind !== 'video') return videoCompatPararMedicao();
     const agora = performance.now() / 1000;
     if (!arrancou) { if (v.currentTime > 1 && !v.paused) { arrancou = true; ultT = v.currentTime; ultRel = agora; novaJanela(); } return; } // o arranque não conta
@@ -206,7 +207,7 @@ function videoCompatDuracao(el) {
 }
 /** Avançar/recuar em modo adaptado: recomeça o stream nesse ponto. */
 function videoCompatSaltar(alvo) {
-  const v = document.getElementById('vidEl');
+  const v = elLeitor('vidEl');
   if (!player.compat || !v) return false;
   const dur = videoCompatDuracao(v) || alvo;
   const t = Math.max(0, Math.min(dur - 1, alvo));
@@ -313,7 +314,7 @@ function abrirAtualNoSistema() {
 /** Antes de converter (pesado): pergunta, ou usa a escolha guardada. */
 async function videoCompatPerguntar(d, start, autoplay, audioIndex) {
   const it = player.playlist[player.index];
-  const v = document.getElementById('vidEl');
+  const v = elLeitor('vidEl');
   if (!it || !v) return;
   try { v.pause(); } catch {}
   videoCompatPerguntar._pendente = { d, start, audioIndex, it };

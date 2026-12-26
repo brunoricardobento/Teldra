@@ -30,6 +30,7 @@ const historico = require('./historico');
 const offline = require('./offline');
 const conversao = require('./conversao-video');
 const transmitir = require('./transmitir');
+const firewall = require('./firewall');
 const { LeitorFluxo } = require('./leitor-fluxo');
 const { EnvioDoPc } = require('./envio-do-pc');
 // Identifica esta execução do servidor: depois de «Reiniciar», o painel só recarrega quando responder o novo
@@ -239,7 +240,16 @@ class DriveServer {
     }
   }
   _activeList() {
-    return [...this.active.values()].map(({ _cancel, ...rest }) => ({ ...rest, cancelable: typeof _cancel === 'function' }));
+    const lista = [];
+    const tv = new Map(); // a TV, a leitura antecipada e as legendas leem o mesmo ficheiro ao mesmo tempo: uma só linha
+    for (const { _cancel, ...rest } of this.active.values()) {
+      const t = { ...rest, cancelable: typeof _cancel === 'function' };
+      const outra = t.type === 'a transmitir' ? tv.get(t.name) : null;
+      if (!outra) { lista.push(t); if (t.type === 'a transmitir') tv.set(t.name, t); continue; }
+      const frac = (x) => (x.total ? x.done / x.total : 0);
+      if (frac(t) > frac(outra)) { outra.done = t.done; outra.total = t.total; }
+    }
+    return lista;
   }
 
   _urlOf(req) { return new URL(req.url, 'http://127.0.0.1'); }
@@ -1141,17 +1151,59 @@ class DriveServer {
   }
 
   // ==================== TRANSMITIR (Chromecast / DLNA) ====================
+  /** A legenda pedida pelo painel, pronta para a TV ({} = nenhuma). */
+  _legendaTransmitir(body, node, origem) {
+    const r = {};
+    // Legenda: faixa embutida ({ embutida }), ficheiro da pasta (legendaCaminho, que o painel reencaminha
+    // para o disco certo) ou ficheiro escolhido do PC no leitor (legendaTexto, já em WebVTT)
+    const leg = body.legenda || (body.legendaCaminho ? { caminho: String(body.legendaCaminho) } : (body.legendaTexto ? { texto: String(body.legendaTexto).slice(0, 4e6) } : null));
+    if (leg) {
+      const desvio = Number(body.legendaAtraso || 0) || 0;
+      if (leg.texto) {
+        r.legendaNome = String(body.legendaNome || 'Legendas');
+        r.legendaVtt = async () => deslocarVtt(leg.texto.startsWith('WEBVTT') ? leg.texto : 'WEBVTT\n\n' + leg.texto, desvio);
+      } else if (leg.caminho) {
+        const ln = this.index.get(norm(leg.caminho));
+        if (ln && ln.type === 'file') {
+          r.legendaNome = baseOf(ln.path);
+          r.legendaVtt = async () => {
+            const conv = converterParaVtt(await this._lerNoBuffer(ln), baseOf(ln.path), { fps: 23.976, offsetMs: desvio * 1000 });
+            return conv.ok ? conv.vtt : null;
+          };
+        }
+      } else if (Number.isInteger(leg.embutida) && leg.embutida >= 0) {
+        // Embutidas: o ffmpeg tem de ler o filme inteiro. Vai em segundo plano (src/transmitir.js) e o vídeo
+        // começa já sem elas; quando estiverem prontas, aparecem (a DLNA tem de recarregar, no mesmo ponto).
+        r.legendaNome = String(leg.nome || 'Legendas');
+        const indice = leg.embutida;
+        r.legendaEmbutida = {
+          chave: `${node.path}:${node.size || 0}:${node.mtime || 0}#${indice}`,
+          atraso: desvio,
+          extrair: (sinal) => extrairFaixaEmbutidaVtt({
+            videoUrl: origem, authHeader: '', subIndex: indice, offsetSec: 0, sinal, tempoMax: 0, rotulo: 'tv',
+            cacheKey: `${node.path}:${node.size || 0}:${node.mtime || 0}`, cacheDir: path.join(this.tmpDir, '..', 'previas'),
+          }),
+        };
+      }
+    }
+    return r;
+  }
+
   async _transmitir(req, res, p, u) {
     try {
       if (p === '/_api/transmitir/aparelhos' && req.method === 'GET') {
-        const ja = transmitir.listaAparelhos();
-        const lista = u.searchParams.get('procurar') === '1' || !ja.length ? await transmitir.procurar() : ja;
+        // Sem «procurar=1» responde logo com o que já se sabe; o painel mostra-o e procura sempre por trás
+        const lista = u.searchParams.get('procurar') === '1' ? await transmitir.procurar() : transmitir.listaAparelhos();
         return this._json(res, 200, { aparelhos: lista, ffmpeg: !!encontrarFerramentaMedia('ffmpeg') });
       }
+      if (p === '/_api/transmitir/firewall' && req.method === 'GET') return this._json(res, 200, await firewall.estado());
       if (p === '/_api/transmitir/estado' && req.method === 'GET') return this._json(res, 200, transmitir.estado());
       if (req.method !== 'POST') return this._json(res, 405, { error: 'Método não suportado' });
       let body = {};
       try { body = JSON.parse((await this._readBody(req)) || '{}'); } catch {}
+      if (p === '/_api/transmitir/firewall') return this._json(res, 200, await firewall.permitir());
+      if (p === '/_api/transmitir/tv') return this._json(res, 200, { aparelhos: await transmitir.adicionarTv(body.ip, body.url) });
+      if (p === '/_api/transmitir/tv-remover') return this._json(res, 200, { aparelhos: transmitir.removerTv(String(body.id || '')) });
       if (p === '/_api/transmitir/iniciar') {
         const caminho = norm(body.caminho || '');
         const node = this.index.get(caminho);
@@ -1178,40 +1230,19 @@ class DriveServer {
             }
           } catch {}
         }
-        // Legenda: faixa embutida ({ embutida }), ficheiro da pasta (legendaCaminho, que o painel reencaminha
-        // para o disco certo) ou ficheiro escolhido do PC no leitor (legendaTexto, já em WebVTT)
-        const leg = body.legenda || (body.legendaCaminho ? { caminho: String(body.legendaCaminho) } : (body.legendaTexto ? { texto: String(body.legendaTexto).slice(0, 4e6) } : null));
-        if (tipo === 'video' && leg) {
-          const desvio = Number(body.legendaAtraso || 0) || 0;
-          if (leg.texto) {
-            fonte.legendaNome = String(body.legendaNome || 'Legendas');
-            fonte.legendaVtt = async () => deslocarVtt(leg.texto.startsWith('WEBVTT') ? leg.texto : 'WEBVTT\n\n' + leg.texto, desvio);
-          } else if (leg.caminho) {
-            const ln = this.index.get(norm(leg.caminho));
-            if (ln && ln.type === 'file') {
-              fonte.legendaNome = baseOf(ln.path);
-              fonte.legendaVtt = async () => {
-                const conv = converterParaVtt(await this._lerNoBuffer(ln), baseOf(ln.path), { fps: 23.976, offsetMs: desvio * 1000 });
-                return conv.ok ? conv.vtt : null;
-              };
-            }
-          } else if (Number.isInteger(leg.embutida) && leg.embutida >= 0) {
-            // Embutidas: o ffmpeg tem de ler o filme inteiro. Vai em segundo plano (src/transmitir.js) e o vídeo
-            // começa já sem elas; quando estiverem prontas, recomeça na TV no mesmo ponto, com elas.
-            fonte.legendaNome = String(leg.nome || 'Legendas');
-            const indice = leg.embutida;
-            fonte.legendaEmbutida = {
-              chave: `${node.path}:${node.size || 0}:${node.mtime || 0}#${indice}`,
-              atraso: desvio,
-              extrair: (sinal) => extrairFaixaEmbutidaVtt({
-                videoUrl: origem, authHeader: '', subIndex: indice, offsetSec: 0, sinal, tempoMax: 0, rotulo: 'tv',
-                cacheKey: `${node.path}:${node.size || 0}:${node.mtime || 0}`, cacheDir: path.join(this.tmpDir, '..', 'previas'),
-              }),
-            };
-          }
-        }
+        if (tipo === 'video') Object.assign(fonte, this._legendaTransmitir(body, node, origem));
+        fonte.caminhoPainel = body.painel ? String(body.painel.caminho || '') : '';
+        fonte.legendaPainel = body.painel ? String(body.painel.legenda || '') : undefined;
         const r = await transmitir.iniciar({ aparelhoId: String(body.aparelho || ''), tipo, fonte, inicio: Number(body.inicio) || 0, faixaAudio: Number(body.faixaAudio) || 0, titulo, artista, album, estilo: body.legendaEstilo && typeof body.legendaEstilo === 'object' ? body.legendaEstilo : null });
         return this._json(res, 200, r);
+      }
+      if (p === '/_api/transmitir/legenda') {
+        const caminho = norm(body.caminho || '');
+        const node = this.index.get(caminho);
+        const origem = node && node.type === 'file' ? this.criarBilhete(caminho) : null;
+        if (!origem) return this._json(res, 404, { error: 'Ficheiro não encontrado' });
+        return this._json(res, 200, await transmitir.trocarLegenda(caminho, this._legendaTransmitir(body, node, origem),
+          body.legendaEstilo && typeof body.legendaEstilo === 'object' ? body.legendaEstilo : null, body.painel ? String(body.painel.legenda || '') : undefined));
       }
       if (p === '/_api/transmitir/comando') return this._json(res, 200, await transmitir.comando(String(body.acao || ''), body.valor));
       return this._json(res, 404, { error: 'Pedido desconhecido' });
@@ -1336,6 +1367,11 @@ class DriveServer {
         const dono = this.active.has(body.id) ? this : envios.servidorDaTransferencia(body.id);
         if (dono) {
           const t = dono.active.get(body.id);
+          // ✕ de uma transmissão: para a TV (só cortar a leitura fazia-a voltar a pedir o ficheiro)
+          if (t.type === 'a transmitir') {
+            for (const x of [...dono.active.values()]) if (x !== t && x.type === t.type && x.name === t.name) { try { x._cancel(); } catch {} dono.active.delete(x.id); }
+            if (transmitir.estado().ativo) transmitir.parar().catch(() => {});
+          }
           t.cancelado = true;
           try { if (typeof t._cancel === 'function') t._cancel(); } catch {}
           dono.active.delete(body.id);

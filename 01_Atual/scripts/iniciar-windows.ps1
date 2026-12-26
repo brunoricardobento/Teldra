@@ -24,7 +24,14 @@ try {
   $nv = (Get-Item $nodeExe).VersionInfo.ProductVersion
   if ($nv) { $nv = 'v' + $nv.Trim() } else { $nv = (& $nodeExe -v).Trim() }
 } catch {
-  Write-Host '[ERRO] Node.js nao encontrado. Instale Node.js 18+ em https://nodejs.org' -ForegroundColor Red
+  Write-Host '[ERRO] Node.js nao encontrado. Instale a versao LTS (20.19, 22.12 ou mais recente) em https://nodejs.org' -ForegroundColor Red
+  exit 1
+}
+# As bibliotecas atuais sao modulos ES: o Node anterior ao 20.19 / 22.12 nao as consegue abrir
+$np = $nv.TrimStart('v').Split('.')
+$na = [int]$np[0]; $nb = [int]$np[1]
+if (-not (($na -gt 22) -or ($na -eq 22 -and $nb -ge 12) -or ($na -eq 20 -and $nb -ge 19))) {
+  Write-Host ('[ERRO] O Node.js instalado e o ' + $nv + '. Instale a versao LTS (20.19, 22.12 ou mais recente) em https://nodejs.org') -ForegroundColor Red
   exit 1
 }
 Write-Host ("Teldra - Windows (Node " + $nv + ")") -ForegroundColor Cyan

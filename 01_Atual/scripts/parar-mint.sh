@@ -33,6 +33,9 @@ if [[ -f "$SRV" ]]; then
   if [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null; then
     kill "$PID" 2>/dev/null || true
     sleep 1
+    # Preso, o servidor nao ouve o pedido normal: da-lhe 10 s e termina-o a forca
+    for _ in $(seq 1 20); do kill -0 "$PID" 2>/dev/null || break; sleep 0.5; done
+    kill -9 "$PID" 2>/dev/null || true
     echo "Servidor Teldra parado (PID $PID)."
   fi
   rm -f "$SRV"

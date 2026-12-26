@@ -167,7 +167,7 @@ Download the latest version from **[Releases](../../releases)**.
 
 > **Windows warning (SmartScreen):** the installer is not digitally signed yet (signing costs money), so Windows may show "Windows protected your PC". Click **More info**, then **Run anyway**. All the code is here, and each release says how it was built.
 
-To run from source: install Node.js 18 or newer, go to `01_Atual`, run `npm install`, then `Iniciar-Teldra-Windows.bat` or `./Instalar-Linux.sh`.
+To run from source: install Node.js 20.19, 22.12 or newer, go to `01_Atual`, run `npm install`, then `Iniciar-Teldra-Windows.bat` or `./Instalar-Linux.sh`.
 
 ## First run: your own credentials
 

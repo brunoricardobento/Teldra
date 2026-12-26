@@ -2,7 +2,7 @@
 # Icone do Teldra na bandeja (Linux com Cinnamon: XApp.StatusIcon; outros: Gtk.StatusIcon).
 # Arrancado pelo servidor (src/janela.js) com: bandeja-linux.py <pasta-da-app> <pid-do-servidor>
 # Sem python3-gi termina sem erro e o Teldra continua sem icone.
-import json, os, sys, time, urllib.request
+import json, os, subprocess, sys, threading, time, urllib.request
 
 try:
     import gi
@@ -53,13 +53,29 @@ BASE = 'http://127.0.0.1:%s' % srv['port']
 CAB = {'Authorization': 'Bearer ' + srv['token'], 'Content-Type': 'application/json'}
 
 
-def api(caminho, metodo='POST'):
+def pedir(caminho, metodo='POST', tempo=8):
     try:
         req = urllib.request.Request(BASE + caminho, data=(b'{}' if metodo == 'POST' else None), headers=CAB, method=metodo)
-        with urllib.request.urlopen(req, timeout=8) as r:
+        with urllib.request.urlopen(req, timeout=tempo) as r:
             return json.loads(r.read().decode('utf-8') or '{}')
     except Exception:
         return None
+
+
+# Os pedidos correm noutro fio: com o servidor preso, o menu continua a funcionar.
+def api(caminho):
+    threading.Thread(target=pedir, args=(caminho,), daemon=True).start()
+
+
+# Sair e reiniciar: se o servidor nao responder em 10 s, termina-o pelos scripts de parar (e de arrancar).
+def acao(tipo):
+    def correr():
+        if pedir('/_api/servidor/' + tipo, tempo=10) is not None or not vivo():
+            return
+        cmd = '"$1/parar-mint.sh"' + ('; exec "$1/iniciar-mint.sh"' if tipo == 'reiniciar' else '')
+        subprocess.Popen(['bash', '-c', cmd, 'teldra', os.path.join(RAIZ, 'scripts')], start_new_session=True,
+                         env=dict(os.environ, TELDRA_DIR=DADOS), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    threading.Thread(target=correr, daemon=True).start()
 
 
 # Um duplo clique no icone chega como 2 ou 3 «activate» seguidos. So o primeiro abre o painel: os outros,
@@ -135,6 +151,13 @@ _TX = {
         "ru": "Teldra (выход...)",
         "pt-BR": "Teldra (saindo...)"
     },
+    "Teldra (not responding...)": {
+        "es": "Teldra (no responde...)",
+        "it": "Teldra (non risponde...)",
+        "id": "Teldra (tidak merespons...)",
+        "ru": "Teldra (не отвечает...)",
+        "pt-BR": "Teldra (não está respondendo...)"
+    },
     "Teldra keeps running here. Right-click to quit or to open the panel again.": {
         "es": "Teldra sigue funcionando aquí. Haz clic derecho para salir o volver a abrir el panel.",
         "it": "Teldra continua a funzionare qui. Fai clic destro per uscire o riaprire il pannello.",
@@ -158,8 +181,8 @@ for texto, fn in [
     (txt('Abrir painel', 'Open panel', '打开面板'), abrir),
     (txt('Fechar painel', 'Close panel', '关闭面板'), lambda *_: api('/_api/janela/fechar')),
     (None, None),
-    (txt('Reiniciar o Teldra', 'Restart Teldra', '重启 Teldra'), lambda *_: api('/_api/servidor/reiniciar')),
-    (txt('Sair do Teldra', 'Quit Teldra', '退出 Teldra'), lambda *_: api('/_api/servidor/sair')),
+    (txt('Reiniciar o Teldra', 'Restart Teldra', '重启 Teldra'), lambda *_: acao('reiniciar')),
+    (txt('Sair do Teldra', 'Quit Teldra', '退出 Teldra'), lambda *_: acao('sair')),
 ]:
     if texto is None:
         menu.append(Gtk.SeparatorMenuItem())
@@ -265,19 +288,31 @@ def mostrar_velocidade(v):
         por_icone(ICONES[modo])
 
 
+_resposta = {'em': time.monotonic(), 'ocupado': False}
+
+
+def mostrar_estado(e):
+    if e is not None:
+        _resposta['em'] = time.monotonic()
+        if not e.get('aSair'):
+            mostrar_velocidade(e.get('velocidade'))
+    elif time.monotonic() - _resposta['em'] > 10:
+        dica = txt('Teldra (não responde...)', 'Teldra (not responding...)', 'Teldra（没有响应...）')
+        if _estado['dica'] != dica:
+            _estado['dica'] = dica
+            icone.set_tooltip_text(dica)
+    _resposta['ocupado'] = False
+    return False
+
+
 def vigiar():
     if not vivo():
         Gtk.main_quit()
         return False
-    # Pedido curto (1,5 s no maximo), para o menu nao encravar se o servidor demorar.
-    try:
-        req = urllib.request.Request(BASE + '/_api/janela/estado', headers=CAB, method='GET')
-        with urllib.request.urlopen(req, timeout=1.5) as r:
-            e = json.loads(r.read().decode('utf-8') or '{}')
-        if not e.get('aSair'):
-            mostrar_velocidade(e.get('velocidade'))
-    except Exception:
-        pass
+    # Noutro fio, um pedido de cada vez: o menu nunca espera pelo servidor.
+    if not _resposta['ocupado']:
+        _resposta['ocupado'] = True
+        threading.Thread(target=lambda: GLib.idle_add(mostrar_estado, pedir('/_api/janela/estado', 'GET', 5)), daemon=True).start()
     return True
 
 

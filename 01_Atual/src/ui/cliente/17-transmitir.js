@@ -6,6 +6,7 @@ const cast = {
   ativo: false, aparelho: null, caminho: '', tipo: '', estado: '', tempo: 0, duracao: 0,
   volume: 1, mudo: false, seq: 0, ultimoFim: 0, lista: [], timer: null, saltoTimer: null,
   aEscolherLegendas: false, imgAtual: '', imagens: null, ffmpeg: true,
+  procuraVez: 0, aProcurar: false, erroProcura: '', firewall: 'ok', erroFirewall: '', formTv: null,
 };
 
 function transmitirAtivo() { return cast.ativo; }
@@ -53,49 +54,167 @@ async function abrirTransmitir(ev, procurarDeNovo) {
     else pop.style.top = (r.bottom + 6) + 'px';
     setTimeout(() => document.addEventListener('mousedown', foraDoPopTransmitir, true), 0);
   }
-  desenharPopTransmitir(true);
-  try {
-    const r = await emCurso(tx('A procurar aparelhos na rede'), () => api('/_api/transmitir/aparelhos' + (procurarDeNovo || !cast.lista.length ? '?procurar=1' : '')), 'procurar-aparelhos');
-    cast.lista = r.aparelhos || [];
-    cast.ffmpeg = r.ffmpeg !== false;
-  } catch (e) {
-    cast.lista = [];
-  }
-  if (document.getElementById('castPop')) desenharPopTransmitir(false);
+  atualizarPopTransmitir();
 }
 
-function desenharPopTransmitir(aProcurar) {
+/** Mostra logo a lista guardada e procura sempre por trás: uma TV ligada depois aparece sozinha. */
+async function atualizarPopTransmitir() {
+  const vez = ++cast.procuraVez;
+  cast.aProcurar = true;
+  cast.erroProcura = '';
+  desenharPopTransmitir();
+  const guardar = (r) => {
+    if (vez !== cast.procuraVez) return;
+    cast.lista = r.aparelhos || [];
+    cast.ffmpeg = r.ffmpeg !== false;
+    desenharPopTransmitir();
+  };
+  api('/_api/transmitir/firewall').then((r) => { cast.firewall = r.estado || 'ok'; desenharPopTransmitir(); }).catch(() => {});
+  try {
+    guardar(await api('/_api/transmitir/aparelhos'));
+    const r = await api('/_api/transmitir/aparelhos?procurar=1');
+    if (vez === cast.procuraVez) cast.aProcurar = false;
+    guardar(r);
+  } catch (e) {
+    if (vez !== cast.procuraVez) return;
+    cast.aProcurar = false;
+    cast.erroProcura = e.message || String(e);
+    desenharPopTransmitir();
+  }
+}
+
+/** Aviso da Firewall do Windows (só quando há mesmo um problema) e o botão que o resolve. */
+function htmlFirewallTransmitir() {
+  let texto = '';
+  if (cast.firewall === 'falta') texto = txH('A Firewall do Windows não tem uma regra que deixe a TV ligar-se ao Teldra. A TV pode aparecer na lista, mas não reproduz.');
+  else if (cast.firewall === 'bloqueio') texto = txH('A Firewall do Windows está a bloquear o Teldra. A TV não consegue ler os ficheiros.');
+  else if (cast.firewall === 'publica') texto = txH('Esta rede está marcada como pública no Windows. Para transmitir, muda-a para privada nas Definições do Windows.');
+  else if (cast.firewall === 'tudo') texto = txH('A Firewall do Windows está a recusar todas as ligações de entrada. Enquanto estiver assim, a TV não consegue ler os ficheiros.');
+  if (!texto) return '';
+  const botao = cast.firewall === 'falta' || cast.firewall === 'bloqueio'
+    ? `<button class="btn sm primary" onclick="permitirFirewallTransmitir()">${txH('Permitir na Firewall')}</button><small>${txH('O Windows pede autorização de administrador. Vale só para este programa, em redes privadas e de domínio.')}</small>` : '';
+  return `<div class="cast-aviso"><span>⚠️ ${texto}</span>${botao}${cast.erroFirewall ? `<small class="cast-erro">${esc(tx(cast.erroFirewall))}</small>` : ''}</div>`;
+}
+async function permitirFirewallTransmitir() {
+  cast.erroFirewall = '';
+  try {
+    const r = await emCurso(tx('À espera da autorização do Windows'), () => api('/_api/transmitir/firewall', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }), 'firewall-transmitir');
+    cast.firewall = r.estado || 'ok';
+  } catch (e) { cast.erroFirewall = e.message || String(e); }
+  if (document.getElementById('castPop')) atualizarPopTransmitir();
+}
+
+/** «Adicionar TV pelo IP»: primeiro só o IP; se não responder, pede também o endereço completo da descrição. */
+function htmlFormTv() {
+  const f = cast.formTv;
+  if (!f) return `<button class="btn sm cast-add" onclick="abrirFormTv()">${txH('➕ Adicionar TV pelo IP')}</button>`;
+  const dis = f.ocupado ? ' disabled' : '';
+  return `<form class="cast-form" onsubmit="adicionarTvPeloIp(event)" onkeydown="teclaFormTv(event)">
+    <label>${txH('Endereço IP da TV')}<input type="text" id="castTvIp" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="192.168.1.50" value="${esc(f.ip)}" oninput="cast.formTv.ip = this.value"${dis}></label>
+    ${f.pedirUrl ? `<label>${txH('Endereço completo da descrição (outras marcas)')}<input type="text" id="castTvUrl" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.50:1234/description.xml" value="${esc(f.url)}" oninput="cast.formTv.url = this.value"${dis}></label>` : ''}
+    ${f.erro ? `<small class="cast-erro">${esc(tx(f.erro))}</small>` : ''}
+    <div class="cast-form-bt"><button type="submit" class="btn sm primary"${dis}>${f.ocupado ? txH('A verificar a TV…') : txH('Adicionar TV')}</button><button type="button" class="btn sm" onclick="fecharFormTv()">${txH('Cancelar')}</button></div>
+  </form>`;
+}
+function abrirFormTv() {
+  cast.formTv = { ip: '', url: '', erro: '', pedirUrl: false, ocupado: false };
+  desenharPopTransmitir();
+  const i = document.getElementById('castTvIp');
+  if (i) i.focus();
+}
+function fecharFormTv() { cast.formTv = null; desenharPopTransmitir(); }
+function teclaFormTv(ev) {
+  ev.stopPropagation(); // as teclas do leitor (espaço, setas, Esc) não atuam enquanto se escreve
+  if (ev.key === 'Escape') { ev.preventDefault(); fecharFormTv(); }
+}
+async function adicionarTvPeloIp(ev) {
+  ev.preventDefault();
+  const f = cast.formTv;
+  if (!f || f.ocupado) return;
+  f.ocupado = true; f.erro = '';
+  desenharPopTransmitir();
+  try {
+    const r = await api('/_api/transmitir/tv', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip: f.ip.trim(), url: f.pedirUrl ? f.url.trim() : '' }) });
+    cast.lista = r.aparelhos || [];
+    if (cast.formTv === f) cast.formTv = null;
+  } catch (e) {
+    f.erro = e.message || String(e);
+    f.pedirUrl = /^\d+(\.\d+){3}$/.test(f.ip.trim());
+  }
+  f.ocupado = false;
+  desenharPopTransmitir();
+}
+async function removerTvGuardada(id) {
+  try {
+    const r = await api('/_api/transmitir/tv-remover', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
+    cast.lista = r.aparelhos || [];
+  } catch (e) { cast.erroProcura = e.message || String(e); }
+  desenharPopTransmitir();
+}
+
+/** No menu 📺: para onde se está a transmitir e como desligar, mesmo com o envio preso ou o leitor fechado. */
+function htmlAgoraTransmitir() {
+  const r = transmissaoAtual();
+  if (!r) return alvoTransmitir() ? '' : `<div class="cast-pop-msg small">${txH('Abre um vídeo, uma música ou uma foto e escolhe aqui a TV.')}</div>`;
+  const nome = String(r.nome || r.caminho || '').split('/').pop();
+  const est = [ESTADOS_TRANSMITIR[r.estado] || '', r.aviso ? tx(r.aviso) : ''].filter(Boolean).join(' · ');
+  return `<div class="cast-pop-now"><span>${txH('A transmitir para')} <b translate="no">${esc(r.aparelho ? r.aparelho.nome : '')}</b></span>`
+    + (nome ? `<small translate="no">${esc(nome)}</small>` : '') + (est ? `<small>${esc(est)}</small>` : '')
+    + `<button class="btn sm danger" onclick="pararPeloMenuTransmitir()">${txH('⏹ Parar a transmissão')}</button></div>`;
+}
+function atualizarAgoraNoPop() {
+  const x = document.getElementById('castAgora');
+  const h = htmlAgoraTransmitir();
+  if (x && x.dataset.h !== h) { x.innerHTML = h; x.dataset.h = h; }
+}
+function pararPeloMenuTransmitir() {
+  fecharPopTransmitir();
+  return cast.ativo ? transmitirParar(true) : barraTransmitirParar();
+}
+
+function desenharPopTransmitir() {
   const pop = document.getElementById('castPop');
   if (!pop) return;
+  const aProcurar = cast.aProcurar;
+  const agora = transmissaoAtual();
+  // A lista muda enquanto se escreve o IP: o campo e o cursor ficam onde estavam
+  const foco = document.activeElement && pop.contains(document.activeElement) && document.activeElement.tagName === 'INPUT' ? document.activeElement : null;
+  const cursor = foco ? { id: foco.id, a: foco.selectionStart, b: foco.selectionEnd } : null;
   const alvo = alvoTransmitir();
   const precisaImagem = alvo && alvo.tipo !== 'audio';
   const lista = cast.lista.filter((a) => !precisaImagem || a.video);
   const soSom = cast.lista.length - lista.length;
   let h = `<div class="cast-pop-hd"><b>${txH('📺 Transmitir para…')}</b><button class="btn sm" onclick="abrirTransmitir(null, true)" title="${txH('Procurar outra vez na rede')}">${txH('↻ Procurar')}</button></div>`;
-  if (cast.ativo) {
-    h += `<div class="cast-pop-now">${txH('A transmitir para')} <b translate="no">${esc(cast.aparelho ? cast.aparelho.nome : '')}</b><button class="btn sm danger" onclick="transmitirParar(true)">${txH('⏹ Parar a transmissão')}</button></div>`;
-  }
-  if (aProcurar && !lista.length) h += `<div class="cast-pop-msg">${txH('A procurar aparelhos na rede…')}</div>`;
+  h += '<div id="castAgora">' + htmlAgoraTransmitir() + '</div>';
+  h += htmlFirewallTransmitir();
+  if (aProcurar) h += `<div class="cast-pop-msg">${txH('A procurar aparelhos na rede…')}</div>`;
   for (const a of lista) {
-    const atual = cast.ativo && cast.aparelho && cast.aparelho.id === a.id;
-    h += '<button class="cast-dev' + (atual ? ' on' : '') + '" onclick="transmitirPara(\'' + esc(a.id).replace(/'/g, '&#39;') + '\')">'
+    const atual = agora && agora.aparelho && agora.aparelho.id === a.id;
+    h += '<div class="cast-linha"><button class="cast-dev' + (atual ? ' on' : '') + (a.semResposta ? ' cast-off' : '') + '" onclick="transmitirPara(\'' + esc(a.id).replace(/'/g, '&#39;') + '\')">'
       + '<span class="cast-ico">' + (a.tipo === 'chromecast' ? (a.video ? '📺' : '🔊') : '🖥️') + '</span>'
       + '<span class="cast-nm"><span translate="no">' + esc(a.nome) + '</span><small>' + (a.tipo === 'chromecast' ? 'Chromecast' : 'DLNA') + (a.modelo ? ' · <span translate="no">' + esc(a.modelo) + '</span>' : '') + '</small></span>'
-      + (atual ? '<span class="cast-ok">✓</span>' : '') + '</button>';
+      + (atual ? '<span class="cast-ok">✓</span>' : '') + '</button>'
+      + (a.guardada ? `<button class="btn sm" onclick="removerTvGuardada('${esc(a.id).replace(/'/g, '&#39;')}')" title="${txH('Remover esta TV da lista')}">✕</button>` : '') + '</div>';
+    if (a.semResposta) h += `<div class="cast-pop-msg small cast-erro">${esc(tx(a.semResposta))}</div>`;
   }
-  if (!aProcurar && !lista.length) {
-    h += `<div class="cast-pop-msg">${txH('Não encontrei nenhum aparelho.')}<br>${txH('Confirma que a TV (ou o Chromecast) está ligada e na mesma rede que este PC. No Windows, a Firewall tem de deixar o Teldra receber ligações na rede privada.')}</div>`;
+  if (cast.erroProcura) h += `<div class="cast-pop-msg cast-erro">${txH('A procura falhou: {}', tx(cast.erroProcura))}</div>`;
+  else if (!aProcurar && !lista.length) {
+    h += `<div class="cast-pop-msg">${txH('Não encontrei nenhum aparelho.')}<br>${txH('Confirma que a TV (ou o Chromecast) está ligada e na mesma rede que este PC.')}</div>`;
   }
   if (soSom && !aProcurar) h += `<div class="cast-pop-msg small">${txH('{} aparelho(s) só de som (ex.: Nest Mini) aparecem na música.', soSom)}</div>`;
   if (alvo && alvo.tipo === 'video' && !cast.ffmpeg && !aProcurar) {
     h += `<div class="cast-pop-msg small">${txH('Sem o ffmpeg, os vídeos vão como estão: o Chromecast só mostra H.264 e VP8 (os .avi antigos podem dar só som).')}</div>`;
   }
+  h += htmlFormTv();
   pop.innerHTML = h;
+  const campo = cursor && document.getElementById(cursor.id);
+  if (campo && !campo.disabled) { campo.focus(); campo.setSelectionRange(cursor.a, cursor.b); }
 }
 
 /** Monta o pedido para o servidor com o item atual (tempo, faixa de som e legendas do leitor). */
 function corpoTransmitir(aparelhoId, alvo, inicio) {
-  const corpo = { aparelho: aparelhoId, caminho: alvo.item.path, tipo: alvo.tipo, inicio: Math.max(0, inicio || 0) };
+  // «painel»: o caminho tal como o painel o conhece (com o disco), para a barra reabrir o ficheiro certo
+  const corpo = { aparelho: aparelhoId, caminho: alvo.item.path, tipo: alvo.tipo, inicio: Math.max(0, inicio || 0), painel: { caminho: alvo.item.path, legenda: alvo.tipo === 'video' ? player.activeSubPath || '' : '' } };
   if (alvo.tipo === 'video') {
     if (player.activeAudio !== '' && player.activeAudio != null) corpo.faixaAudio = Number(player.activeAudio) || 0;
     const sp = player.activeSubPath || '';
@@ -122,14 +241,16 @@ function tempoLocalAtual() {
 async function transmitirPara(aparelhoId) {
   const ap = cast.lista.find((a) => a.id === aparelhoId);
   const alvo = alvoTransmitir();
-  if (!ap || !alvo) return;
+  if (!ap) return;
+  if (!alvo) { toast(tx('Abre primeiro um vídeo, uma música ou uma foto.'), 4000); return; }
   fecharPopTransmitir();
+  barraTransmitirVigiar(true); // o botão do topo acende logo: dá para desligar mesmo que o envio fique preso
   const inicio = cast.ativo ? cast.tempo : (alvo.tipo === 'image' ? 0 : tempoLocalAtual());
   try {
     const r = await emCurso(tx('A ligar a «{}»', ap.nome), () => api('/_api/transmitir/iniciar', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpoTransmitir(ap.id, alvo, inicio)),
     }), 'transmitir');
-    entrarModoTransmitir(ap, alvo, r);
+    if (r.ativo) entrarModoTransmitir(ap, alvo, r); // senão, foi cancelado a meio
   } catch (e) {
     await janelaEscolha({ titulo: tx('Não foi possível transmitir'), texto: esc(e.message || String(e)), botoes: [{ id: 'ok', texto: 'OK', principal: true }] });
   }
@@ -159,7 +280,8 @@ function entrarModoTransmitir(ap, alvo, r) {
 function desenharCapaTransmitir() {
   document.querySelectorAll('.cast-capa').forEach((x) => x.remove());
   document.querySelectorAll('.player-stage.casting').forEach((x) => x.classList.remove('casting'));
-  document.querySelectorAll('[data-cast-btn]').forEach((b) => b.classList.toggle('cast-on', cast.ativo));
+  marcarBotoesTransmitir();
+  document.getElementById('previewModal').classList.toggle('a-transmitir', cast.ativo); // mostra o ⏹ Stop
   if (!cast.ativo) return;
   const nome = esc(cast.aparelho ? cast.aparelho.nome : '');
   const capa = document.createElement('div');
@@ -172,11 +294,23 @@ function desenharCapaTransmitir() {
     if (alvo) alvo.prepend(capa);
     return;
   }
-  capa.innerHTML = `<div class="cast-capa-ico">📺</div><div>${txH('A transmitir para')} <b translate="no">${nome}</b></div><div class="cast-capa-est" id="castCapaEst"></div>${(cast.tipo === 'video' ? htmlEscolhasTransmitir() : '')}<button class="btn sm danger" onclick="transmitirParar(true)">${txH('⏹ Parar a transmissão')}</button>`;
-  const palco = document.getElementById('videoStage') || document.querySelector('#pvBody .player-stage');
+  capa.innerHTML = `<div class="cast-capa-ico">📺</div><div>${txH('A transmitir para')} <b translate="no">${nome}</b></div><div class="cast-capa-est" id="castCapaEst"></div>${(cast.tipo === 'video' ? htmlEscolhasTransmitir() : '')}`;
+  const palco = elLeitor('videoStage') || document.querySelector('#pvBody .player-stage');
   if (palco) { palco.appendChild(capa); if (cast.tipo === 'video') palco.classList.add('casting'); }
   marcarEscolhasTransmitir();
   marcarMiniTransmitir();
+}
+/** O que está a ser transmitido agora, com o leitor aberto ou só com a barra (null = nada). */
+function transmissaoAtual() {
+  if (cast.ativo) return { aparelho: cast.aparelho, caminho: cast.caminho, estado: cast.estado, aviso: cast.aviso };
+  return barraCast.r;
+}
+/** Todos os botões 📺 acendem durante uma transmissão; o do topo diz também para onde. */
+function marcarBotoesTransmitir() {
+  const r = transmissaoAtual();
+  document.querySelectorAll('[data-cast-btn]').forEach((b) => b.classList.toggle('cast-on', !!r));
+  const topo = document.getElementById('btnCastTopo');
+  if (topo) topo.title = r && r.aparelho ? tx('A transmitir para') + ' ' + r.aparelho.nome : tx('Transmitir para a TV (Chromecast ou DLNA)');
 }
 /** Minileitor: «📺 Nome da TV» e ⏹ enquanto transmite (o ✕ fecha o leitor e a TV continua). */
 function marcarMiniTransmitir() {
@@ -188,7 +322,7 @@ function marcarMiniTransmitir() {
   if (info) info.textContent = on && cast.aparelho ? '📺 ' + cast.aparelho.nome : '';
 }
 
-/** Faixa de som e legendas da TV, à vista na capa (as mesmas do leitor: mudar recarrega na TV no mesmo ponto). */
+/** Faixa de som e legendas da TV, à vista na capa (as mesmas do leitor). */
 function htmlEscolhasTransmitir() {
   const faixas = player.audioTracks || [];
   let h = '<div class="cast-escolhas">';
@@ -198,7 +332,7 @@ function htmlEscolhasTransmitir() {
         return '<option value="' + a.audioIndex + '"' + (on ? ' selected' : '') + '>' + (a.default ? '★ ' : '') + esc(a.label) + '</option>';
       }).join('')}</select></label>`;
   }
-  const sel = document.getElementById('subSelect');
+  const sel = elLeitor('subSelect');
   if (sel && sel.options.length > 1) {
     h += `<label>${txH('💬 Legendas')} <select class="vid-ov-sel" onchange="rememberSubChoice(this.value);selectSubtitle(this.value)">${sel.innerHTML}</select></label>`;
   }
@@ -208,6 +342,12 @@ function htmlEscolhasTransmitir() {
 }
 function marcarEscolhasTransmitir() {
   const s = document.querySelector('select[data-sub-cast]');
+  const menu = elLeitor('subSelect');
+  // Uma legenda escolhida do PC entra depois de o ecrã estar desenhado: a cópia do menu tem de a receber
+  if (cast.ativo && cast.tipo === 'video' && menu) {
+    if (!s && menu.options.length > 1 && document.querySelector('.cast-escolhas')) return desenharCapaTransmitir();
+    if (s && s.innerHTML !== menu.innerHTML) s.innerHTML = menu.innerHTML;
+  }
   if (s && [...s.options].some((o) => o.value === (player.activeSubPath || ''))) s.value = player.activeSubPath || '';
 }
 
@@ -220,6 +360,7 @@ function aplicarEstadoTransmitir(r) {
   cast.duracao = Number(r.duracao) || 0;
   cast.volume = typeof r.volume === 'number' && !isNaN(r.volume) ? r.volume : cast.volume;
   cast.mudo = !!r.mudo;
+  cast.aviso = r.aviso || '';
   if (cast.tipo === 'image') return;
   const a_tocar = r.estado === 'a-tocar' || r.estado === 'a-carregar' || r.estado === 'a-preparar';
   const set = (id, v) => { const x = document.getElementById(id); if (x) x.textContent = v; };
@@ -241,6 +382,14 @@ function aplicarEstadoTransmitir(r) {
   }
 }
 
+/** A transmissão acabou sem ser por aqui: desligada no próprio aparelho (só um aviso) ou por um erro (janela). */
+async function fimDaTransmissao(r) {
+  api('/_api/transmitir/comando', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ acao: 'parar' }) }).catch(() => {});
+  const msg = r.erro ? tx(r.erro) : tx('A ligação à TV foi perdida.');
+  if (r.terminadaNaTv) { toast(msg, 5000); return; }
+  await janelaEscolha({ titulo: tx('Transmissão parada'), texto: esc(msg), botoes: [{ id: 'ok', texto: 'OK', principal: true }] });
+}
+
 async function vigiarTransmitir() {
   if (!cast.ativo) { clearInterval(cast.timer); return; }
   let r;
@@ -248,10 +397,8 @@ async function vigiarTransmitir() {
   if (!cast.ativo) return;
   if (!r.ativo) { sairModoTransmitir(false); return; }
   if (r.estado === 'desligado' || (r.erro && r.estado !== 'a-preparar')) {
-    const msg = r.erro || tx('A ligação à TV foi perdida.');
     sairModoTransmitir(true);
-    api('/_api/transmitir/comando', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ acao: 'parar' }) }).catch(() => {});
-    await janelaEscolha({ titulo: tx('Transmissão parada'), texto: esc(msg), botoes: [{ id: 'ok', texto: 'OK', principal: true }] });
+    await fimDaTransmissao(r);
     return;
   }
   aplicarEstadoTransmitir(r);
@@ -302,7 +449,8 @@ async function transmitirItem(it, inicio) {
   try {
     const r = await emCurso(tx('A passar «{}» para a TV', it.name), () => api('/_api/transmitir/iniciar', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpoTransmitir(cast.aparelho.id, alvo, inicio || 0)),
-    }), 'transmitir');
+    }), 'transmitir:' + it.path); // outro ficheiro a seguir não espera por este: o servidor larga o anterior
+    if (!cast.ativo || !r.ativo) return;
     cast.seq = r.seq || cast.seq;
     aplicarEstadoTransmitir(r);
     desenharCapaTransmitir();
@@ -321,14 +469,19 @@ async function transmitirItemAtual(it) {
     try { await discoverSubtitles(it.path); } finally { cast.aEscolherLegendas = false; }
   }
   if (retomar) {
-    try { aplicarEstadoTransmitir(await api('/_api/transmitir/estado')); } catch {}
+    try {
+      const r = await api('/_api/transmitir/estado');
+      // A legenda à vista é a que a TV tem, não a que o leitor escolheria ao abrir
+      if (typeof r.legenda === 'string') { player.activeSubPath = r.legenda; sincronizarMenuLegendas(r.legenda); }
+      aplicarEstadoTransmitir(r);
+    } catch {}
     desenharCapaTransmitir();
     return;
   }
   if (player.playlist[player.index] === it) await transmitirItem(it, 0);
 }
 
-// ---- Menu CC → TV: tamanho, cor e fundo mudam na hora; posição e atraso recarregam no mesmo ponto ----
+// ---- Menu CC → TV: no Chromecast tudo muda na hora; na DLNA a legenda e o atraso recarregam no mesmo ponto ----
 function estiloLegendasTv() {
   return { tamanho: player.subSizeRem, cor: player.subColor, fundo: player.subBg, linha: player.subLine };
 }
@@ -340,10 +493,22 @@ function transmitirEstiloLegendas() {
 function transmitirLegendasRecarregar() {
   if (!cast.ativo || cast.tipo !== 'video' || !player.activeSubPath) return;
   clearTimeout(cast.recarregarTimer);
-  cast.recarregarTimer = setTimeout(transmitirRecarregar, 900); // espera que se acabe de carregar em +/−
+  cast.recarregarTimer = setTimeout(transmitirTrocarLegenda, 900); // espera que se acabe de carregar em +/−
 }
 
-/** Legenda ou faixa de som trocada no leitor: recarrega na TV no mesmo ponto. */
+/** Outra legenda (ou nenhuma): o vídeo não recomeça. */
+async function transmitirTrocarLegenda() {
+  if (!cast.ativo || cast.aEscolherLegendas || cast.tipo !== 'video') return;
+  const it = player.playlist[player.index];
+  if (!it) return;
+  try {
+    const r = await emCurso(tx('A mudar a legenda na TV'), () => api('/_api/transmitir/legenda', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpoTransmitir(cast.aparelho.id, { tipo: 'video', item: it }, 0)),
+    }), 'transmitir-legenda:' + (player.activeSubPath || '') + ':' + (player.subOffset || 0));
+    if (cast.ativo && r.ativo) { aplicarEstadoTransmitir(r); marcarEscolhasTransmitir(); }
+  } catch (e) { toast(tx('TV: {}', tx(e.message || String(e))), 5000); }
+}
+/** Faixa de som trocada no leitor: recarrega na TV no mesmo ponto. */
 function transmitirRecarregar() {
   if (!cast.ativo || cast.aEscolherLegendas) return;
   const it = player.playlist[player.index];
@@ -459,6 +624,7 @@ function mostrarImagemLocal(caminho) {
 // painel mostra a barra «A transmitir para…» com Pausa, Parar e ⤢ (volta a abrir o leitor no mesmo ponto).
 // O ⏹ do leitor e o «Parar a transmissão» é que param a TV.
 function transmitirLargar() {
+  cast.fila = player.playlist.slice(); // ⤢ na barra volta à mesma lista, esteja o painel na pasta que estiver
   sairModoTransmitir();
   barraTransmitirVigiar(true);
 }
@@ -471,13 +637,18 @@ function barraTransmitirVigiar(ja) {
 async function barraTransmitirAtualizar() {
   let r = null;
   if (!cast.ativo) { try { r = await api('/_api/transmitir/estado'); } catch {} }
-  barraCast.r = !cast.ativo && r && r.ativo ? r : null;
+  if (cast.ativo) r = null;
+  // Desligada no aparelho ou com erro, e o leitor já fechado: a barra não pode ficar a dizer que transmite
+  if (r && r.ativo && (r.estado === 'desligado' || (r.erro && r.estado !== 'a-preparar'))) { fimDaTransmissao(r); r = null; }
+  barraCast.r = r && r.ativo ? r : null;
   desenharBarraTransmitir();
+  atualizarAgoraNoPop();
   barraTransmitirVigiar();
 }
 function desenharBarraTransmitir() {
   let b = document.getElementById('castBar');
   const r = barraCast.r;
+  marcarBotoesTransmitir();
   const content = document.getElementById('content');
   if (!r) { if (b) b.remove(); if (content) content.classList.remove('has-castbar'); return; }
   if (!b) { b = document.createElement('div'); b.id = 'castBar'; b.className = 'cast-bar'; document.body.appendChild(b); }
@@ -489,7 +660,8 @@ function desenharBarraTransmitir() {
   const tempo = media && r.duracao ? ' · ' + fmtTime(r.tempo) + ' / ' + fmtTime(r.duracao) : '';
   b.innerHTML = '<span class="cast-bar-ico">' + ICONE_CAST + '</span>'
     + '<div class="cast-bar-txt"><b translate="no">' + ic + ' ' + esc(nome) + '</b>'
-    + '<span>' + esc(tx('A transmitir para')) + ' <b translate="no">' + esc(r.aparelho ? r.aparelho.nome : '') + '</b>' + tempo + '</span></div>'
+    + '<span>' + esc(tx('A transmitir para')) + ' <b translate="no">' + esc(r.aparelho ? r.aparelho.nome : '') + '</b>' + tempo + '</span>'
+    + (r.aviso ? '<span class="cast-bar-aviso">' + esc(tx(r.aviso)) + '</span>' : '') + '</div>'
     + (r.carga !== null && r.carga !== undefined
       ? '<span class="cast-bar-carga">⏳ ' + esc(tx('A carregar… {}%', String(r.carga))) + '</span><button class="btn sm primary" onclick="barraTransmitirContinuarJa()">' + esc(tx('Continuar já')) + '</button>'
       : '')
@@ -532,7 +704,7 @@ async function barraTransmitirAbrir() {
     openInternalModalFallback(it);
     desenharCapaTransmitir();
   } else {
-    await startMediaPlayer(it);
+    await startMediaPlayer(it, { fila: cast.fila });
   }
 }
 // ---- Abrir outro ficheiro durante uma transmissão: vai para a TV ----

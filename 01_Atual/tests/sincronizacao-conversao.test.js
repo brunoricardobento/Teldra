@@ -10,6 +10,8 @@ const { IndexStore } = require('../src/index-store');
 const conversao = require('../src/conversao-video');
 const { Sincronizacao, aplicarConvertidos, normConversao, nomeMp4Livre, lerPastaLocal, criarFiltro } = require('../src/sincronizacao');
 const { encontrarFerramentaMedia } = require('../src/media-subs');
+// Os vídeos têm 2 s: um PC com menos de 20 GB livres não pode pôr em pausa os casos que não são sobre o espaço.
+const MIN_LIVRE_TESTE = 1;
 
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 async function ateTerminar(s, ms = 60000) {
@@ -112,7 +114,7 @@ async function run() {
   const s = new Sincronizacao({ ficheiro, servidorDe: (c) => ({ srv, caminho: c }) });
   s.esperaOrigemMs = 30;
   const par = s.guardarPar({ nome: 'Vídeos', local: pc, destino: '/Telegram/V', modo: 'espelho' });
-  s.definirConversao(par.id, { ativo: true, guardarAoLado: true, original: 'manter' });
+  s.definirConversao(par.id, { ativo: true, minLivreGB: MIN_LIVRE_TESTE, guardarAoLado: true, original: 'manter' });
   let plano = s.comparar(par.id);
   const analise = await s.analisarVideos(s._par(par.id), plano);
   assert.strictEqual(analise.videos, 3);
@@ -142,7 +144,7 @@ async function run() {
   const pc2 = path.join(dir, 'pc2');
   fs.mkdirSync(pc2);
   video(path.join(pc2, 'velho.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
-  const par2 = s.guardarPar({ nome: 'Só disco', local: pc2, destino: '/Telegram/W', modo: 'espelho', conversao: { ativo: true, guardarAoLado: false } });
+  const par2 = s.guardarPar({ nome: 'Só disco', local: pc2, destino: '/Telegram/W', modo: 'espelho', conversao: { ativo: true, minLivreGB: MIN_LIVRE_TESTE, guardarAoLado: false } });
   s.iniciar(par2.id);
   t = await ateTerminar(s);
   assert.strictEqual(t.fase, 'concluída', JSON.stringify(t.erros));
@@ -168,7 +170,7 @@ async function run() {
   const original = conversao.paraReciclagemDoPc;
   conversao.paraReciclagemDoPc = async (f) => { assert.ok(index.get('/Telegram/R/r.mp4'), 'o MP4 já estava enviado'); reciclados.push(f); fs.rmSync(f); };
   try {
-    const par3 = s.guardarPar({ nome: 'Reciclar', local: pc3, destino: '/Telegram/R', modo: 'espelho', conversao: { ativo: true, guardarAoLado: true, original: 'reciclar' } });
+    const par3 = s.guardarPar({ nome: 'Reciclar', local: pc3, destino: '/Telegram/R', modo: 'espelho', conversao: { ativo: true, minLivreGB: MIN_LIVRE_TESTE, guardarAoLado: true, original: 'reciclar' } });
     s.iniciar(par3.id);
     t = await ateTerminar(s);
     assert.strictEqual(t.fase, 'concluída', JSON.stringify(t.erros));
@@ -185,7 +187,7 @@ async function run() {
   const movidos = path.join(conversao.raizDoDisco(path.join(pc5, 'p.avi')), conversao.PASTA_ORIGINAIS);
   conversao.paraReciclagemDoPc = async () => { throw Object.assign(new Error('este disco não tem Reciclagem'), { code: 'ESEMRECICLAGEM' }); };
   try {
-    const par5 = s.guardarPar({ nome: 'Pen', local: pc5, destino: '/Telegram/P', modo: 'espelho', conversao: { ativo: true, guardarAoLado: true, original: 'reciclar' } });
+    const par5 = s.guardarPar({ nome: 'Pen', local: pc5, destino: '/Telegram/P', modo: 'espelho', conversao: { ativo: true, minLivreGB: MIN_LIVRE_TESTE, guardarAoLado: true, original: 'reciclar' } });
     s.iniciar(par5.id);
     t = await ateTerminar(s);
     assert.deepStrictEqual(fs.readdirSync(pc5), ['p.mp4']);
@@ -199,7 +201,7 @@ async function run() {
   fs.mkdirSync(pc6);
   video(path.join(pc6, 'Q.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
   const rec6 = [];
-  const par6 = s.guardarPar({ nome: 'Depois', local: pc6, destino: '/Telegram/Q', modo: 'atualizar', conversao: { ativo: true, guardarAoLado: true, original: 'reciclar' } });
+  const par6 = s.guardarPar({ nome: 'Depois', local: pc6, destino: '/Telegram/Q', modo: 'atualizar', conversao: { ativo: true, minLivreGB: MIN_LIVRE_TESTE, guardarAoLado: true, original: 'reciclar' } });
   // Simula a sincronização anterior: MP4 já ao lado e registado na tabela, mas nunca enviado.
   video(path.join(pc6, 'Q.mp4'), ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac']);
   const stQ = fs.statSync(path.join(pc6, 'Q.avi')), stM = fs.statSync(path.join(pc6, 'Q.mp4'));
@@ -227,7 +229,7 @@ async function run() {
     return subirOriginal.call(this, o);
   };
   try {
-    const par7 = s.guardarPar({ nome: 'Indep', local: pc7, destino: '/Telegram/I', modo: 'atualizar', conversao: { ativo: true, guardarAoLado: true } });
+    const par7 = s.guardarPar({ nome: 'Indep', local: pc7, destino: '/Telegram/I', modo: 'atualizar', conversao: { ativo: true, minLivreGB: MIN_LIVRE_TESTE, guardarAoLado: true } });
     s.iniciar(par7.id);
     t = await ateTerminar(s);
     assert.strictEqual(todosAntes, true, 'os 3 vídeos converteram antes de o primeiro MP4 subir');
@@ -257,7 +259,7 @@ async function run() {
   const rec9 = [];
   conversao.paraReciclagemDoPc = async (f) => { rec9.push(f); fs.rmSync(f); };
   try {
-    const par9 = s.guardarPar({ nome: 'Só', local: pc9, destino: '/Telegram/S', modo: 'espelho', conversao: { ativo: true, guardarAoLado: true, original: 'reciclar', soConverter: true } });
+    const par9 = s.guardarPar({ nome: 'Só', local: pc9, destino: '/Telegram/S', modo: 'espelho', conversao: { ativo: true, minLivreGB: MIN_LIVRE_TESTE, guardarAoLado: true, original: 'reciclar', soConverter: true } });
     const pl9 = s.comparar(par9.id);
     const an9 = await s.analisarVideos(s._par(par9.id), pl9);
     assert.strictEqual(an9.soConverter, true);
@@ -271,7 +273,7 @@ async function run() {
     assert.strictEqual(reg.enviados.length, antes, 'só converter não envia nada');
     assert.deepStrictEqual(fs.readdirSync(pc9).sort(), ['nota.txt', 's.mp4']);
     assert.deepStrictEqual(rec9, [path.join(pc9, 's.avi')], 'o original vai para a Reciclagem depois de o MP4 ser verificado');
-    s.definirConversao(par9.id, { ativo: true, guardarAoLado: true, original: 'reciclar', soConverter: false });
+    s.definirConversao(par9.id, { ativo: true, minLivreGB: MIN_LIVRE_TESTE, guardarAoLado: true, original: 'reciclar', soConverter: false });
     s.iniciar(par9.id);
     t = await ateTerminar(s);
     assert.deepStrictEqual(reg.enviados.slice(antes).sort(), ['/Telegram/S/nota.txt', '/Telegram/S/s.mp4']);
@@ -285,7 +287,7 @@ async function run() {
   const verOrig = conversao.verificarMp4;
   conversao.verificarMp4 = async () => ({ ok: false, motivo: 'duração diferente (1 s em vez de 2 s)' });
   try {
-    const par10 = s.guardarPar({ nome: 'Estragado', local: pc10, destino: '/Telegram/X', modo: 'atualizar', conversao: { ativo: true, guardarAoLado: true } });
+    const par10 = s.guardarPar({ nome: 'Estragado', local: pc10, destino: '/Telegram/X', modo: 'atualizar', conversao: { ativo: true, minLivreGB: MIN_LIVRE_TESTE, guardarAoLado: true } });
     s.iniciar(par10.id);
     t = await ateTerminar(s);
     assert.strictEqual(t.fase, 'concluída', JSON.stringify(t.erros));
@@ -302,7 +304,7 @@ async function run() {
     s.tentarComErro(par10.id, 'mau.avi');
     const ce10 = path.join(raiz10, conversao.PASTA_COM_ERRO);
     assert.ok(!fs.existsSync(ce10) || !fs.readdirSync(ce10, { recursive: true }).some((f) => /mau\.mp4$/.test(f)), '«Tentar de novo» apaga o MP4 com erro (e a pasta, se ficar vazia)');
-    s.definirConversao(par10.id, { ativo: true, guardarAoLado: true, seFalhar: 'enviar' });
+    s.definirConversao(par10.id, { ativo: true, minLivreGB: MIN_LIVRE_TESTE, guardarAoLado: true, seFalhar: 'enviar' });
     s.iniciar(par10.id);
     t = await ateTerminar(s);
     assert.ok(index.get('/Telegram/X/mau.avi'), 'com «enviar como está» sobe');
@@ -314,7 +316,7 @@ async function run() {
   fs.mkdirSync(pc11);
   video(path.join(pc11, 'a1.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
   video(path.join(pc11, 'a2.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
-  const par11 = s.guardarPar({ nome: 'Cancelar', local: pc11, destino: '/Telegram/C', modo: 'atualizar', conversao: { ativo: true, guardarAoLado: true } });
+  const par11 = s.guardarPar({ nome: 'Cancelar', local: pc11, destino: '/Telegram/C', modo: 'atualizar', conversao: { ativo: true, minLivreGB: MIN_LIVRE_TESTE, guardarAoLado: true } });
   const antes11 = reg.enviados.length;
   s.iniciar(par11.id);
   let st11 = null;
@@ -332,7 +334,7 @@ async function run() {
   fs.mkdirSync(path.join(pc12, 'a'), { recursive: true }); fs.mkdirSync(path.join(pc12, 'z'), { recursive: true });
   video(path.join(pc12, 'a', 'lento.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
   video(path.join(pc12, 'z', 'pronto.mp4'), ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac']);
-  const par12 = s.guardarPar({ nome: 'Ordem', local: pc12, destino: '/Telegram/O', modo: 'atualizar', conversao: { ativo: true, guardarAoLado: true } });
+  const par12 = s.guardarPar({ nome: 'Ordem', local: pc12, destino: '/Telegram/O', modo: 'atualizar', conversao: { ativo: true, minLivreGB: MIN_LIVRE_TESTE, guardarAoLado: true } });
   const antes12 = reg.enviados.length;
   const convOrig = conversao.converter;
   let soltarConv; const travao = new Promise((r) => { soltarConv = r; });
@@ -350,7 +352,7 @@ async function run() {
   const pc13 = path.join(dir, 'pc13'), pc13fora = path.join(dir, 'pc13-fora');
   fs.mkdirSync(pc13);
   video(path.join(pc13, 'v1.avi'), ['-c:v', 'mpeg4', '-c:a', 'libmp3lame']);
-  const par13 = s.guardarPar({ nome: 'Disco cai', local: pc13, destino: '/Telegram/D', modo: 'atualizar', conversao: { ativo: true, guardarAoLado: true } });
+  const par13 = s.guardarPar({ nome: 'Disco cai', local: pc13, destino: '/Telegram/D', modo: 'atualizar', conversao: { ativo: true, minLivreGB: MIN_LIVRE_TESTE, guardarAoLado: true } });
   const conv13 = conversao.converter;
   let caiu = false;
   conversao.converter = async (...a) => {
@@ -376,7 +378,7 @@ async function run() {
     const r14 = spawnSync(encontrarFerramentaMedia('ffmpeg'), ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=d=120:s=640x480:r=25',
       '-f', 'lavfi', '-i', 'sine=d=120', '-shortest', '-c:v', 'mpeg4', '-q:v', '2', '-c:a', 'libmp3lame', path.join(pc14, 'longo.avi')]);
     assert.strictEqual(r14.status, 0);
-    const par14 = s.guardarPar({ nome: 'Pausa', local: pc14, destino: '/Telegram/P', modo: 'atualizar', conversao: { ativo: true, guardarAoLado: true } });
+    const par14 = s.guardarPar({ nome: 'Pausa', local: pc14, destino: '/Telegram/P', modo: 'atualizar', conversao: { ativo: true, minLivreGB: MIN_LIVRE_TESTE, guardarAoLado: true } });
     s.iniciar(par14.id);
     const tt = s.tarefas.get(par14.id);
     for (let i = 0; i < 1000 && !(tt.conv.proc.cp && tt.conv.atual && tt.conv.atual.pct > 0); i++) await esperar(10);

@@ -64,6 +64,8 @@ async function lerDocumento(buffer, nome) {
     const wb = XLSX.read(buf, { type: 'buffer' });
     const sheets = (wb.SheetNames || ['Folha1']).map((name) => {
       const ws = wb.Sheets[name];
+      // Sem o formato, as datas (.ods) ficam no número da célula em vez de virarem Date (texto ISO em UTC no painel).
+      for (const ref in ws) if (ws[ref] && ws[ref].t === 'n') delete ws[ref].z;
       const rows = ws ? XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' }) : [];
       return { name, rows: rows.length ? rows : [['', '', '', '']] };
     });

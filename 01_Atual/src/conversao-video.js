@@ -580,18 +580,21 @@ async function converter(entrada, info, { onProgresso, sinal, pastaTmp, leve = f
   const saida = path.join(pastaTmp || path.dirname(entrada), 'conv-' + crypto.randomBytes(6).toString('hex') + '.mp4');
   const duracao = (info && info.duracao) || 0;
   let ultimoErro = null;
-  const montar = (cod, legendas) => ['-hide_banner', '-nostdin', '-y', '-i', entrada,
+  const montar = (cod, legendas, copiarSom) => ['-hide_banner', '-nostdin', '-y', '-i', entrada,
     '-map', '0:v:0', '-map', '0:a?', ...(legendas ? ['-map', '0:s?'] : []),
     ...(remux ? ['-c:v', 'copy'] : leve ? argsVideoLeve(cod) : argsVideo(cod)),
-    ...(info && info.copiarAudio && !leve ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', leve ? '160k' : '192k', '-ac', '2']),
+    ...(copiarSom ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', leve ? '160k' : '192k', '-ac', '2']),
     ...(legendas ? ['-c:s', 'mov_text'] : ['-sn']),
     '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', saida];
   for (const cod of (remux ? ['copy'] : codificadores())) {
     // Primeiro com as legendas de texto embutidas; se não passarem para mov_text (imagens), sem elas.
     if (onCodificador) try { onCodificador(cod); } catch {}
-    for (const legendas of [true, false]) {
+    // Som copiado que o MP4 não aceita (caso real de 22/12: MP3 a 11025 Hz num .avi antigo): repete com o som em AAC.
+    const tentativas = [[true, false], [false, false]];
+    if (info && info.copiarAudio && !leve) tentativas.unshift([true, true], [false, true]);
+    for (const [legendas, copiarSom] of tentativas) {
       try {
-        await correrFfmpeg(montar(cod, legendas), duracao, onProgresso, sinal, controlo);
+        await correrFfmpeg(montar(cod, legendas, copiarSom), duracao, onProgresso, sinal, controlo);
         return saida;
       } catch (e) {
         try { fs.rmSync(saida, { force: true }); } catch {}

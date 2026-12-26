@@ -129,6 +129,7 @@
         <button class="btn" id="btnDetails" onclick="toggleDetails()" title="Painel de Detalhes">ⓘ</button>
         <button class="btn" id="btnPauseSync" onclick="togglePauseSync()" title="Sincronização automática em segundo plano: clique para desligar ou ligar (ao ligar, sincroniza logo)">⇅ Sync</button>
         <button class="btn" id="btnSincronizarAgora" onclick="sincronizarAgora()" title="Traz já as novidades do Telegram e do Google Drive e verifica em segundo plano o que foi apagado ou mudado noutro aparelho">⟳ Sincronizar agora</button>
+        <button class="btn ico-discreto" id="btnCastTopo" data-cast-btn onclick="abrirTransmitir(event)" title="Transmitir para a TV (Chromecast ou DLNA)" aria-label="Transmitir para a TV (Chromecast ou DLNA)"><svg class="ico-cast" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M21 3H3c-1.1 0-2 .9-2 2v3h2V5h18v14h-7v2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM1 18v3h3c0-1.66-1.34-3-3-3zm0-4v2c2.76 0 5 2.24 5 5h2c0-3.87-3.13-7-7-7zm0-4v2c4.97 0 9 4.03 9 9h2c0-6.08-4.93-11-11-11z"/><path class="ico-cast-on" fill="currentColor" d="M19 7H5v1.63c3.96 1.28 7.09 4.41 8.37 8.37H19V7z"/></svg></button>
         <button class="btn ico-discreto" id="btnReiniciar" onclick="reiniciarTeldra()" title="Reiniciar o servidor {{APP_NOME}}" aria-label="Reiniciar o servidor {{APP_NOME}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg></button>
         <button class="btn ico-discreto" id="btnSair" onclick="sairDaTeldra()" title="Sair do {{APP_NOME}}: desmonta os discos virtuais, fecha o painel e desliga o servidor" aria-label="Sair do {{APP_NOME}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></button>
         <button class="btn primary" onclick="openSettings('drive')" title="Definições, Discos Virtuais e Contas">⚙️ Definições</button>
@@ -230,7 +231,7 @@
   </div>
   <div class="p-btns">
     <button class="p-btn" id="mpCastBtn" data-cast-btn onclick="abrirTransmitir(event)" title="Transmitir para a TV (Chromecast ou DLNA)"><svg class="ico-cast" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M21 3H3c-1.1 0-2 .9-2 2v3h2V5h18v14h-7v2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM1 18v3h3c0-1.66-1.34-3-3-3zm0-4v2c2.76 0 5 2.24 5 5h2c0-3.87-3.13-7-7-7zm0-4v2c4.97 0 9 4.03 9 9h2c0-6.08-4.93-11-11-11z"/><path class="ico-cast-on" fill="currentColor" d="M19 7H5v1.63c3.96 1.28 7.09 4.41 8.37 8.37H19V7z"/></svg></button>
-    <button class="p-btn mini-cast-parar" onclick="transmitirParar(false)" title="Parar a transmissão">⏹</button>
+    <button class="p-btn mini-cast-parar" onclick="playerStopVideo()" title="Parar a transmissão">⏹</button>
     <button class="p-btn" onclick="restoreMediaModal()" title="Abrir leitor">⤢</button>
     <button class="p-btn" onclick="stopPlayer()" title="Fechar leitor">✕</button>
   </div>
@@ -246,7 +247,7 @@
     <div class="modal-hd">
       <h3 id="pvTitle">Pré-visualização</h3>
       <div style="display:flex;gap:6px;align-items:center">
-        <button class="btn sm" id="pvMinBtn" style="display:none" onclick="minimizeMediaModal()" title="Minimizar para continuar a navegar">🗕 Minimizar</button>
+        <button class="btn sm" id="pvMinBtn" style="display:none" onclick="minimizarLeitor()" title="Minimizar para continuar a navegar">🗕 Minimizar</button>
         <button class="btn sm" id="pvMaxBtn" style="display:none" onclick="toggleModalMaximize('previewModal')" title="Maximizar / Restaurar janela">🗖</button>
         <button class="btn sm" id="pvCast" data-cast-btn style="display:none" onclick="abrirTransmitir(event)" title="Transmitir para a TV (Chromecast ou DLNA)"><svg class="ico-cast" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M21 3H3c-1.1 0-2 .9-2 2v3h2V5h18v14h-7v2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM1 18v3h3c0-1.66-1.34-3-3-3zm0-4v2c2.76 0 5 2.24 5 5h2c0-3.87-3.13-7-7-7zm0-4v2c4.97 0 9 4.03 9 9h2c0-6.08-4.93-11-11-11z"/><path class="ico-cast-on" fill="currentColor" d="M19 7H5v1.63c3.96 1.28 7.09 4.41 8.37 8.37H19V7z"/></svg> <span>Transmitir</span></button>
         <button class="btn sm" id="pvSistema" style="display:none" onclick="abrirAtualNoSistema()" title="Abrir no VLC, se houver; senão pelo disco montado, com o programa do sistema">↗ Programa do sistema</button>

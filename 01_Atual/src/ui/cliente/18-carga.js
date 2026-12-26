@@ -57,7 +57,7 @@ function htmlCarga(pct, aoContinuar) {
 function fmtMBs(x) { return (Math.round(Number(x) * 10) / 10).toLocaleString(undefined, { maximumFractionDigits: 1 }); }
 
 // ---- Leitor do painel (vídeo e música a tocar neste PC) ----
-function palcoCarga() { return document.getElementById('videoStage') || document.querySelector('#pvBody .player-stage') || document.getElementById('pvBody'); }
+function palcoCarga() { return elLeitor('videoStage') || document.querySelector('#pvBody .player-stage') || document.getElementById('pvBody'); }
 function bufferAFrente(el) {
   const t = el.currentTime, b = el.buffered;
   for (let i = 0; i < b.length; i++) if (b.start(i) <= t + 0.5 && b.end(i) >= t) return b.end(i) - t;

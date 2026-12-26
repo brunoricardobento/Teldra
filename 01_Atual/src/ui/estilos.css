@@ -337,6 +337,7 @@
   .vid-ov-btn:hover{background:rgba(59,158,255,.45)}
   .vid-ov-btn.on{background:rgba(59,158,255,.35);border-color:var(--accent);color:#dbeafe}
   .p-btn.stop-red,.vid-ov-btn.stop-red{background:rgba(220,38,38,.86);border-color:rgba(248,113,113,.9);color:#fff;font-weight:600}
+  #previewModal:not(.a-transmitir) .stop-tv{display:none}
   .p-btn.stop-red:hover,.vid-ov-btn.stop-red:hover{background:#dc2626}
   .vid-ov-sel{background:rgba(20,27,36,.88);border:1px solid rgba(255,255,255,.18);color:#fff;border-radius:8px;padding:4px 7px;font-size:12px;outline:none;cursor:pointer;max-width:210px}
   .vid-ov-hud{position:absolute;top:14px;right:16px;z-index:6;background:rgba(0,0,0,.72);color:#fff;padding:6px 12px;border-radius:8px;font-size:13px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .18s}
@@ -412,7 +413,7 @@
   .preview-iframe{width:100%;height:66vh;border:none;border-radius:10px;background:#fff}
   .preview-text{background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:12px;max-height:60vh;overflow:auto;white-space:pre-wrap;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;user-select:text}
 
-  .tray{position:fixed;right:18px;bottom:82px;width:340px;max-width:calc(100vw - 36px);background:var(--bg2);border:1px solid var(--border);border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,.55);padding:12px;z-index:80;display:none;flex-direction:column;gap:8px}
+  .tray{position:fixed;right:18px;bottom:max(82px,var(--topo-canto,0px));width:340px;max-width:calc(100vw - 36px);background:var(--bg2);border:1px solid var(--border);border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,.55);padding:12px;z-index:80;display:none;flex-direction:column;gap:8px}
   .tray.show{display:flex}
   .bar{height:6px;background:var(--bg3);border-radius:999px;overflow:hidden}
   .bar > div{height:100%;background:linear-gradient(90deg,#3b9eff,#22c55e);transition:width .2s}
@@ -520,7 +521,7 @@
 
 .cifra-barra{height:10px;border-radius:5px;background:var(--bg3);overflow:hidden;margin:8px 0 4px}
 .cifra-barra>div{height:100%;background:var(--accent,#2563eb);transition:width .4s}
-  .tray{max-height:min(70vh,560px)}
+  .tray{max-height:min(70vh,560px,calc(100vh - max(82px,var(--topo-canto,0px)) - 12px))}
   .tray-pano{cursor:pointer;display:flex;flex-direction:column;gap:3px}
   .tray-pano:hover .tray-seta{color:var(--text)}
   .tray-seta{color:var(--muted);font-size:12px}
@@ -637,6 +638,17 @@
 .cast-dev{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:8px;border-radius:9px;border:1px solid transparent;background:transparent;color:var(--text);cursor:pointer}
 .cast-dev:hover{background:var(--hover)}
 .cast-dev.on{border-color:var(--accent)}
+.cast-linha{display:flex;align-items:center;gap:6px}
+.cast-linha .cast-dev{flex:1;min-width:0}
+.cast-dev.cast-off{opacity:.6}
+.cast-erro{color:var(--danger,#e5484d)!important}
+.cast-aviso{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:8px;margin-bottom:4px;border:1px solid #d9a400;border-radius:9px;font-size:12.5px;line-height:1.45}
+.cast-aviso small{color:var(--muted)}
+.cast-add{align-self:flex-start;margin:6px 4px 2px}
+.cast-form{display:flex;flex-direction:column;gap:8px;padding:8px;font-size:12.5px}
+.cast-form label{display:flex;flex-direction:column;gap:4px;color:var(--muted)}
+.cast-form input{width:100%;box-sizing:border-box;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 9px;font:inherit}
+.cast-form-bt{display:flex;gap:6px}
 .cast-ico{font-size:20px}
 .cast-nm{flex:1;display:flex;flex-direction:column;min-width:0}
 .cast-nm small{color:var(--muted);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -677,6 +689,7 @@
   .cast-bar-txt>b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .cast-bar-txt>span{font-size:12px;color:var(--muted,#9aa7b5)}
   .cast-bar-parar{color:#ff6b6b}
+  .cast-bar-txt>.cast-bar-aviso{color:var(--accent,#5aa9ff)}
   /* Visor de imagens: ‹ › por cima da imagem e contador */
   .img-visor{position:relative;display:flex;align-items:center;justify-content:center;width:100%;height:100%;min-height:200px}
   .img-nav{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:64px;border:0;border-radius:10px;background:rgba(0,0,0,.35);color:#fff;font-size:34px;line-height:1;cursor:pointer;opacity:.55;transition:opacity .15s}

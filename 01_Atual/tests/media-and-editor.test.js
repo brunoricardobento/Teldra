@@ -41,6 +41,19 @@ async function run() {
       assert.strictEqual(xlsxRead.sheets[0].rows[1][0], 'Disco');
       assert.strictEqual(Number(xlsxRead.sheets[0].rows[1][1]), 42);
 
+      // Datas: o painel recebe o número da célula em .xlsx, .xls e .ods (a xlsx 0.20 dava Date nos .ods).
+      const XLSX = require('xlsx');
+      const [maior, menor] = XLSX.version.split('.').map(Number);
+      assert.ok(maior > 0 || menor > 20 || XLSX.version === '0.20.2' || XLSX.version === '0.20.3', 'xlsx com falhas conhecidas: ' + XLSX.version);
+      const wbData = XLSX.utils.book_new();
+      const wsData = XLSX.utils.aoa_to_sheet([['Data', 'Valor'], [45000, 1.25]]);
+      wsData.A2.z = 'dd/mm/yyyy';
+      XLSX.utils.book_append_sheet(wbData, wsData, 'Datas');
+      for (const [bookType, ext] of [['xlsx', '.xlsx'], ['biff8', '.xls'], ['ods', '.ods']]) {
+        const lido = await lerDocumento(XLSX.write(wbData, { type: 'buffer', bookType }), 'datas' + ext);
+        assert.deepStrictEqual(lido.sheets[0].rows, [['Data', 'Valor'], [45000, 1.25]], 'datas em ' + ext);
+      }
+
       const pptxBuf = await gerarDocumento({ slides: [{ title: 'Capa', text: 'Linha 1\nLinha 2' }, { title: 'Fim', text: 'Obrigado!' }] }, 'slides.pptx');
       const pptxRead = await lerDocumento(pptxBuf, 'slides.pptx');
       assert.strictEqual(pptxRead.kind, 'pptx');
@@ -304,8 +317,21 @@ async function run() {
       console.log('  [PASS] Vídeo não lido: escolha guardada sem aviso, texto neutro e medição da conversão');
       const leitor = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'cliente', '05-leitor.js'), 'utf8');
       assert.ok(leitor.includes("if (item.category === 'audio' && player.kind === 'audio' && player.minimized)"), 'música nova com o leitor minimizado fica minimizada');
-      assert.ok(leitor.includes('function playerStopVideo() { if (transmitirAtivo()) return stopPlayer({ pararTv: true }); closePreview(); }'), 'o Stop fecha o leitor (e, a transmitir, para a TV)');
-      console.log('  [PASS] Leitor: Stop fecha; música nova com o leitor minimizado não o maximiza');
+      assert.ok(leitor.includes('function playerStopVideo() { stopPlayer({ pararTv: true }); }'), 'o Stop fecha o leitor (e, a transmitir, para a TV)');
+      assert.ok(leitor.includes('function closePreview() { stopPlayer(); }'), 'o ✕ fecha e para: nunca encolhe');
+      assert.ok(require('../src/ui').renderUi().includes('id="pvMinBtn" style="display:none" onclick="minimizarLeitor()"') && leitor.includes("document.getElementById('pvMinBtn').style.display = '';"), 'Minimizar no vídeo e na música');
+      const css = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'estilos.css'), 'utf8');
+      assert.ok(leitor.includes('new ResizeObserver(empilharTransferencias)') && css.includes('bottom:max(82px,var(--topo-canto,0px))'), 'as transferências ficam por cima da janela pequena do vídeo, sem se taparem');
+      const pip = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'cliente', '23-pip-sistema.js'), 'utf8');
+      const ordem = ['await abrirPipSistema()', 'await el.requestPictureInPicture()', 'encolherVideoCanto()'].map((x) => pip.indexOf(x));
+      assert.ok(ordem[0] > 0 && ordem[0] < ordem[1] && ordem[1] < ordem[2], 'Minimizar um vídeo: janela do sistema, depois o PiP simples, e só no fim o canto do painel');
+      assert.ok(/addEventListener\('pagehide'.*recolherPipSistema\(\); restoreMediaModal\(\)/.test(pip), 'fechar a janela do sistema traz o vídeo de volta ao leitor');
+      assert.ok(/function stopPlayer\([\s\S]*?recolherPipSistema\(\);/.test(leitor), 'fechar o leitor fecha também a janela do sistema');
+      for (const f of fs.readdirSync(path.join(__dirname, '..', 'src', 'ui', 'cliente')).filter((n) => n !== '23-pip-sistema.js')) {
+        const js2 = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'cliente', f), 'utf8');
+        assert.ok(!/document\.getElementById\('(vidEl|videoStage|vidHud|subSelect|ccPopover|vidAviso)'\)/.test(js2), f + ': os elementos do vídeo procuram-se com elLeitor(), porque podem estar na janela do sistema');
+      }
+      console.log('  [PASS] Leitor: ✕ fecha, Minimizar encolhe, Stop só a transmitir; música nova com o leitor minimizado não o maximiza');
       assert.ok(leitor.includes('function videoSoNoSistema(') && leitor.includes('if (videoSoNoSistema(it)) return abrirNoSistema(it.path, { media: true });'), '.rmvb abre logo no programa do sistema');
       const wd = fs.readFileSync(path.join(__dirname, '..', 'src', 'webdav.js'), 'utf8');
       assert.ok(/'\.rmvb', '\.rm'\]\.includes\(ext\)\) return 'video'/.test(wd), '.rmvb é vídeo (ícone e filtro)');

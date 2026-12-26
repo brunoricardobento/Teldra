@@ -233,7 +233,7 @@ async function iniciarServidor(cfg, opts) {
   historico.iniciar(DIR);
   offline.iniciar(DIR);
   // Fotogramas dos vídeos nas Miniaturas: só com ffmpeg; guardados para sempre em dados/miniaturas
-  transmitir.configurar({ log });
+  transmitir.configurar({ log, tvs: cfg.transmitirTvs || [], aoMudarTvs: (l) => { cfg.transmitirTvs = l; gravarConfig(cfg); } });
   conversaoVideo.configurar({ preferencia: cfg.conversaoVideo || 'perguntar', aoMudar: (p) => { cfg.conversaoVideo = p; gravarConfig(cfg); } });
   conversaoVideo.configurarGuardar({ modo: cfg.conversaoGuardar || 'apagar', pasta: cfg.conversaoPasta || '', aoMudar: (g) => { cfg.conversaoGuardar = g.modo; cfg.conversaoPasta = g.pasta; gravarConfig(cfg); } });
   miniaturas.configurarVideo({ ligado: cfg.miniaturasVideo !== false, dir: path.join(DIR, 'miniaturas'), ffmpeg: () => encontrarFerramentaMedia('ffmpeg') });
@@ -254,6 +254,8 @@ async function iniciarServidor(cfg, opts) {
   if (!trinco.ok) {
     throw new Error(`O ${TELDRA_NOME} já está a correr (processo ${trinco.pid}). Não arranco um segundo servidor; use o ícone na bandeja ou o atalho Iniciar-Teldra.`);
   }
+  // Se o servidor ficar preso, o registo diz há quanto tempo e em que função (src/vigia-bloqueio.js)
+  require('./src/vigia-bloqueio').iniciarVigiaBloqueio();
   const tokenReinicio = process.env.TELDRA_TOKEN_REINICIO || '';
   delete process.env.TELDRA_TOKEN_REINICIO;
   // Limpeza automática de temporários órfãos no arranque (evita acumulação em disco!)

@@ -228,7 +228,13 @@
       + bt('reciclar', tx('🗑 Original para a Reciclagem e apagar o MP4 com erro'), conta(function (x) { return x.existe; }), 'danger', tx('O original vai para a Reciclagem do PC, o MP4 com erro é apagado e o vídeo sai da lista'))
       + bt('apagar', tx('☁️ Apagar do Telegram'), conta(function (x) { return x.enviado; }), 'danger', tx('Manda para a Reciclagem do Teldra os que já tinham subido'))
       + '</div>';
+    // Marcar uma caixa redesenha a lista: guarda e repõe a posição e a caixa em foco (saltava sempre para o topo).
+    var lista = c.querySelector('.sync-comerro'), topo = lista ? lista.scrollTop : 0, topoJanela = c.scrollTop;
+    var foco = [].indexOf.call(c.querySelectorAll('input[type=checkbox]'), document.activeElement);
     c.innerHTML = h;
+    if (foco >= 0) { var cx = c.querySelectorAll('input[type=checkbox]')[foco]; if (cx) cx.focus({ preventScroll: true }); }
+    lista = c.querySelector('.sync-comerro'); if (lista) lista.scrollTop = topo;
+    c.scrollTop = topoJanela;
   }
   async function recarregarComErro() {
     var id = S.comErroPar; if (!id) return;

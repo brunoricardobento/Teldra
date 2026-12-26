@@ -11,6 +11,7 @@ $ErrorActionPreference = 'Continue'
 trap { [Console]::Error.WriteLine('Erro: ' + $_.Exception.Message + ' (linha ' + $_.InvocationInfo.ScriptLineNumber + ')'); continue }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Net.Http
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 if (-not $Dados) { $Dados = Join-Path $Raiz 'dados' }
@@ -36,11 +37,31 @@ if (-not $srv) { Write-Output 'Servidor nao encontrado em dados\servidor.json; o
 $base = 'http://127.0.0.1:' + $srv.port
 $cab = @{ Authorization = ('Bearer ' + $srv.token) }
 
-function Api([string]$caminho, [string]$metodo = 'POST') {
-  try {
-    if ($metodo -eq 'GET') { return Invoke-RestMethod -Uri ($base + $caminho) -Headers $cab -Method Get -TimeoutSec 5 }
-    return Invoke-RestMethod -Uri ($base + $caminho) -Headers $cab -Method Post -Body '{"origem":"menu da bandeja"}' -ContentType 'application/json' -TimeoutSec 10
-  } catch { return $null }
+# Os pedidos nunca esperam aqui: este programa tem um so fio, e com o servidor preso o menu ficava preso tambem.
+$http = New-Object System.Net.Http.HttpClient
+$http.Timeout = [TimeSpan]::FromSeconds(30)
+$http.DefaultRequestHeaders.Add('Authorization', $cab.Authorization)
+function Pedir([string]$caminho) {
+  $corpo = New-Object System.Net.Http.StringContent('{"origem":"menu da bandeja"}', [Text.Encoding]::UTF8, 'application/json')
+  return $http.PostAsync($base + $caminho, $corpo)
+}
+$script:Estado = $null          # ultima resposta de /_api/janela/estado
+$script:PedidoEstado = $null    # o pedido a espera de resposta
+$script:UltimaResposta = [DateTime]::UtcNow
+$script:Acao = $null            # Sair ou Reiniciar a espera de resposta
+
+# O servidor nao responde ao Sair/Reiniciar: termina-o pelo Parar-Teldra (servidor, discos, painel e este icone).
+function Forcar([string]$tipo) {
+  Write-Output ('O servidor nao respondeu ao pedido de ' + $tipo + '; a terminar os processos do Teldra.')
+  $env:TELDRA_DIR = $Dados
+  $s = $PSScriptRoot -replace "'", "''"
+  $cmd = "& '$s\parar-windows.ps1'"
+  if ($tipo -eq 'reiniciar') { $cmd += "; & '$s\iniciar-windows.ps1'" }
+  Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ('"' + $cmd + '"')
+}
+function Pedir-Acao([string]$tipo) {
+  if ($script:Acao) { return }
+  $script:Acao = @{ tipo = $tipo; tarefa = (Pedir ('/_api/servidor/' + $tipo)); desde = [DateTime]::UtcNow }
 }
 
 # Icone desenhado aqui: quadrado azul arredondado com um T branco, como o da lateral.
@@ -102,12 +123,10 @@ $script:UltimoAbrir = [DateTime]::MinValue
 function Abrir-Painel {
   if (([DateTime]::UtcNow - $script:UltimoAbrir).TotalSeconds -lt 2) { return }
   $script:UltimoAbrir = [DateTime]::UtcNow
-  $e = Api '/_api/janela/estado' 'GET'
-  if ($e -and $e.abertas -gt 0) {
+  if ($script:Estado -and $script:Estado.abertas -gt 0) {
     try { (New-Object -ComObject WScript.Shell).AppActivate('Teldra') | Out-Null } catch {}
   }
-  Api '/_api/janela/abrir' | Out-Null
-  $script:UltimoAbrir = [DateTime]::UtcNow
+  Pedir '/_api/janela/abrir' | Out-Null
 }
 
 # Idioma: o servidor passa TELDRA_IDIOMA (pt, pt-BR, en, zh, es, it, id ou ru); sem ele segue o idioma do Windows.
@@ -124,6 +143,7 @@ $TX = @{
   'Unmounts the virtual disks, closes the panel and shuts down the server' = @{ 'es' = 'Desmonta los discos virtuales, cierra el panel y apaga el servidor'; 'it' = 'Smonta i dischi virtuali, chiude il pannello e spegne il server'; 'id' = 'Melepas disk virtual, menutup panel, dan mematikan server'; 'ru' = '\u041e\u0442\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u0432\u0438\u0440\u0442\u0443\u0430\u043b\u044c\u043d\u044b\u0435 \u0434\u0438\u0441\u043a\u0438, \u0437\u0430\u043a\u0440\u044b\u0432\u0430\u0435\u0442 \u043f\u0430\u043d\u0435\u043b\u044c \u0438 \u043e\u0441\u0442\u0430\u043d\u0430\u0432\u043b\u0438\u0432\u0430\u0435\u0442 \u0441\u0435\u0440\u0432\u0435\u0440' }
   'Teldra (restarting...)' = @{ 'es' = 'Teldra (reiniciando...)'; 'it' = 'Teldra (riavvio...)'; 'id' = 'Teldra (memulai ulang...)'; 'ru' = 'Teldra (\u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a...)'; 'pt-BR' = 'Teldra (reiniciando...)' }
   'Teldra (quitting...)' = @{ 'es' = 'Teldra (saliendo...)'; 'it' = 'Teldra (uscita...)'; 'id' = 'Teldra (keluar...)'; 'ru' = 'Teldra (\u0432\u044b\u0445\u043e\u0434...)'; 'pt-BR' = 'Teldra (saindo...)' }
+  'Teldra (not responding...)' = @{ 'es' = 'Teldra (no responde...)'; 'it' = 'Teldra (non risponde...)'; 'id' = 'Teldra (tidak merespons...)'; 'ru' = 'Teldra (\u043d\u0435 \u043e\u0442\u0432\u0435\u0447\u0430\u0435\u0442...)'; 'pt-BR' = 'Teldra (n\u00e3o est\u00e1 respondendo...)' }
   'Teldra keeps running here. Right-click to quit or to open the panel again.' = @{ 'es' = 'Teldra sigue funcionando aqu\u00ed. Haz clic derecho para salir o volver a abrir el panel.'; 'it' = 'Teldra continua a funzionare qui. Fai clic destro per uscire o riaprire il pannello.'; 'id' = 'Teldra tetap berjalan di sini. Klik kanan untuk keluar atau membuka panel lagi.'; 'ru' = 'Teldra \u043f\u0440\u043e\u0434\u043e\u043b\u0436\u0430\u0435\u0442 \u0440\u0430\u0431\u043e\u0442\u0430\u0442\u044c \u0437\u0434\u0435\u0441\u044c. \u0429\u0451\u043b\u043a\u043d\u0438\u0442\u0435 \u043f\u0440\u0430\u0432\u043e\u0439 \u043a\u043d\u043e\u043f\u043a\u043e\u0439, \u0447\u0442\u043e\u0431\u044b \u0432\u044b\u0439\u0442\u0438 \u0438\u043b\u0438 \u0441\u043d\u043e\u0432\u0430 \u043e\u0442\u043a\u0440\u044b\u0442\u044c \u043f\u0430\u043d\u0435\u043b\u044c.'; 'pt-BR' = 'O Teldra continua funcionando aqui. Clique com o bot\u00e3o direito para sair ou abrir o painel de novo.' }
 }
 function Txt([string]$pt, [string]$en, [string]$zh) {
@@ -206,12 +226,11 @@ $itSair = $menu.Items.Add((Txt 'Sair do Teldra' 'Quit Teldra' '\u9000\u51fa Teld
 $itSair.ToolTipText = (Txt 'Desmonta os discos virtuais, fecha o painel e desliga o servidor' 'Unmounts the virtual disks, closes the panel and shuts down the server' '\u5378\u8f7d\u865a\u62df\u78c1\u76d8\u3001\u5173\u95ed\u9762\u677f\u5e76\u5173\u95ed\u670d\u52a1\u5668')
 
 $itAbrir.add_Click({ Abrir-Painel })
-$itFechar.add_Click({ Api '/_api/janela/fechar' | Out-Null })
-$itReiniciar.add_Click({ $icone.Text = (Txt 'Teldra (a reiniciar...)' 'Teldra (restarting...)' 'Teldra\uff08\u6b63\u5728\u91cd\u542f...\uff09'); Api '/_api/servidor/reiniciar' | Out-Null })
-$itSair.add_Click({ $icone.Text = (Txt 'Teldra (a sair...)' 'Teldra (quitting...)' 'Teldra\uff08\u6b63\u5728\u9000\u51fa...\uff09'); Api '/_api/servidor/sair' | Out-Null })
+$itFechar.add_Click({ Pedir '/_api/janela/fechar' | Out-Null })
+$itReiniciar.add_Click({ $icone.Text = (Txt 'Teldra (a reiniciar...)' 'Teldra (restarting...)' 'Teldra\uff08\u6b63\u5728\u91cd\u542f...\uff09'); Pedir-Acao 'reiniciar' })
+$itSair.add_Click({ $icone.Text = (Txt 'Teldra (a sair...)' 'Teldra (quitting...)' 'Teldra\uff08\u6b63\u5728\u9000\u51fa...\uff09'); Pedir-Acao 'sair' })
 $menu.add_Opening({
-  $e = Api '/_api/janela/estado' 'GET'
-  $itFechar.Enabled = [bool]($e -and $e.abertas -gt 0)
+  $itFechar.Enabled = [bool]($script:Estado -and $script:Estado.abertas -gt 0)
 })
 $icone.ContextMenuStrip = $menu
 $icone.add_MouseClick({ param($s, $ev) if ($ev.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Abrir-Painel } })
@@ -228,7 +247,23 @@ $vigia.add_Tick({
     [System.Windows.Forms.Application]::Exit()
     return
   }
-  $e = Api '/_api/janela/estado' 'GET'
+  $ac = $script:Acao
+  if ($ac) {
+    if ($ac.tarefa.Status -eq 'RanToCompletion') { $script:Acao = $null }
+    elseif (([DateTime]::UtcNow - $ac.desde).TotalSeconds -gt 10) { $script:Acao = $null; $vigia.Stop(); Forcar $ac.tipo; return }
+  }
+  $e = $null
+  $pe = $script:PedidoEstado
+  if ($pe -and $pe.IsCompleted) {
+    $script:PedidoEstado = $null
+    if ($pe.Status -eq 'RanToCompletion') { try { $e = $pe.Result | ConvertFrom-Json } catch {} }
+    if ($e) { $script:Estado = $e; $script:UltimaResposta = [DateTime]::UtcNow }
+  }
+  if (-not $script:PedidoEstado) { $script:PedidoEstado = $http.GetStringAsync($base + '/_api/janela/estado') }
+  if (-not $script:Acao -and -not ($script:Estado -and $script:Estado.aSair) -and ([DateTime]::UtcNow - $script:UltimaResposta).TotalSeconds -gt 10) {
+    $t = (Txt ('Teldra (n' + $a + 'o responde...)') 'Teldra (not responding...)' 'Teldra\uff08\u6ca1\u6709\u54cd\u5e94...\uff09')
+    if ($script:DicaAtual -ne $t) { $script:DicaAtual = $t; Por-Dica $t }
+  }
   if ($e) {
     $aberta = $e.abertas -gt 0
     # Nao avisa quando o Teldra esta a sair ou a reiniciar, nem quando fechar o painel faz sair (so ao fechar o painel e ficar aqui)

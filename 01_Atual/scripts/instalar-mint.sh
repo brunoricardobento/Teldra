@@ -6,16 +6,22 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 echo "=== Teldra — Instalador Linux ==="
 echo "Pasta: $DIR"
 
+# O Teldra precisa do Node 20.19 (ou 22.12) para cima: as bibliotecas atuais são módulos ES e o
+# Node mais antigo não as consegue abrir. O pacote «nodejs» de algumas versões do Ubuntu e do Mint é o 18.
+verificar_node() {
+  if ! node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=12)||(a===20&&b>=19)?0:1)'; then
+    echo "[ERRO] O Node.js instalado é o $(node -v); é necessário o 20.19, o 22.12 ou mais recente."
+    echo "       Instale uma versão LTS (https://nodejs.org ou NodeSource) e volte a correr ./Instalar-Linux.sh"
+    exit 1
+  fi
+}
+
 # 1. Verificar dependências do sistema
 FALTA=()
 if ! command -v node >/dev/null 2>&1; then
   FALTA+=("nodejs" "npm")
 else
-  NVER=$(node -v | sed 's/^v//' | cut -d. -f1)
-  if [[ "$NVER" -lt 18 ]]; then
-    echo "[AVISO] Node.js atual é v$(node -v); é necessário Node.js 18 ou superior."
-    echo "        Recomendado instalar Node 20 LTS (NodeSource ou nvm) antes de continuar."
-  fi
+  verificar_node
 fi
 command -v rclone >/dev/null 2>&1 || FALTA+=("rclone")
 command -v fusermount3 >/dev/null 2>&1 || command -v fusermount >/dev/null 2>&1 || FALTA+=("fuse3")
@@ -49,6 +55,7 @@ for f in "$DIR"/*.sh "$DIR/scripts"/*.sh; do
   chmod +x "$f"
 done
 cd "$DIR"
+verificar_node   # outra vez: o Node pode ter acabado de ser instalado pelo apt
 echo "A instalar dependências Node.js..."
 npm install
 

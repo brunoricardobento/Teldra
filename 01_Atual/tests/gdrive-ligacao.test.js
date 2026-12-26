@@ -181,4 +181,6 @@ async function run() {
   console.log(`\nLigação ao Google Drive: ${feitos} testes OK`);
 }
 
-run().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });
+// A pequena espera evita um erro do Node 24 no Windows ao sair com ligações ainda a fechar (async.c, UV_HANDLE_CLOSING).
+const sair = (codigo) => setTimeout(() => process.exit(codigo), 300);
+run().then(() => sair(0), (e) => { console.error(e); sair(1); });

@@ -91,6 +91,24 @@ const a = (codec) => ({ codec_type: 'audio', codec_name: codec });
     assert.ok(!x.maior && x.bytes < 700 * 2 ** 20);
     assert.strictEqual(conv.estimarTamanho({ codec: 'hevc', duracao: 0, tamanho: 10 }), null);
   });
+  // Caso real de 22/12 (The Outer Limits 5x08): MP3 a 11025 Hz não se pode copiar para MP4; converte o som para AAC.
+  if (conv.disponivel()) await caso('Som MP3 que o MP4 não aceita: converte na mesma, com o som em AAC', async () => {
+    const fs = require('fs'), path = require('path');
+    const { spawnSync } = require('child_process');
+    const ffmpeg = require('../src/media-subs').encontrarFerramentaMedia('ffmpeg');
+    const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'teldra-mp3-'));
+    try {
+      const avi = path.join(dir, 'antigo.avi');
+      const r = spawnSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=25:duration=2', '-f', 'lavfi', '-i', 'sine=duration=2:sample_rate=11025',
+        '-c:v', 'mpeg4', '-c:a', 'libmp3lame', '-ar', '11025', avi], { windowsHide: true });
+      if (r.status !== 0) return; // este ffmpeg não sabe criar o vídeo de teste
+      const info = await conv.analisarParaMp4(avi, 'antigo.avi');
+      assert.strictEqual(info.copiarAudio, true);
+      const mp4 = await conv.converter(avi, info, { pastaTmp: dir });
+      assert.strictEqual((await conv.verificarMp4(mp4, info.duracao)).ok, true);
+      assert.deepStrictEqual((await conv.analisarParaMp4(mp4, 'novo.mp4')).audio, ['aac']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
   if (falhas) { console.log('✗ ' + falhas + ' falha(s)'); process.exit(1); }
   console.log('✓ Conversão de vídeos: todas as verificações passaram!');
 })();

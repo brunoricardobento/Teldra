@@ -20,6 +20,7 @@ const crypto = require('crypto');
 const BLOCO_LEITURA = 256 * 1024;
 const MAX_DISCO = 6 * 1024 * 1024 * 1024; // acima disto larga as zonas já vistas
 const FRENTE_SEG = 600;                    // lê no máximo 10 min à frente do ponto da TV
+const VEZ_MS = 1500; // dois pedidos à espera de zonas diferentes: a leitura serve cada um pelo menos este tempo
 const FRENTE_SEM_DURACAO = 512 * 1024 * 1024;
 
 class Tampao {
@@ -35,7 +36,10 @@ class Tampao {
     this.bps = 0;            // bytes por segundo do vídeo (tamanho / duração), se se souber
     this.fechado = false;
     this.pedidoAtual = null; // { req, pos }
-    this.esperas = new Set();
+    this.esperas = new Set();        // pedidos da TV à espera de bytes
+    this.esperasLeitura = new Set(); // a leitura, à espera de ter que fazer
+    this.dono = null;                // o pedido que escolheu o cursor: { vivo() }
+    this.donoEm = 0;
     this.amostras = [];      // { t, n }: velocidade da leitura
     this.velocidade = 0;     // MB/s das leituras recentes
   }
@@ -78,18 +82,20 @@ class Tampao {
   bytesEmDisco() { return this.segs.reduce((a, s) => a + (s.fim - s.inicio), 0); }
 
   // ---- leitura do Telegram (pela origem do painel) ----
-  _acordar() { for (const f of this.esperas) f(); this.esperas.clear(); }
-  _esperar(ms) { return new Promise((r) => { const t = setTimeout(() => { this.esperas.delete(fim); r(); }, ms); const fim = () => { clearTimeout(t); r(); }; this.esperas.add(fim); }); }
+  // Duas filas à parte: chegar bytes acorda os pedidos; mudar o cursor acorda só a leitura. Com uma fila só, dois
+  // pedidos à espera de zonas diferentes acordavam-se um ao outro sem fim e o servidor inteiro ficava preso.
+  _acordar(fila = this.esperas) { const l = [...fila]; fila.clear(); for (const f of l) f(); }
+  _esperar(ms, fila = this.esperas) { return new Promise((r) => { const t = setTimeout(() => { fila.delete(fim); r(); }, ms); const fim = () => { clearTimeout(t); r(); }; fila.add(fim); }); }
   _limiteFrente() { return this.bps ? this.bps * FRENTE_SEG : FRENTE_SEM_DURACAO; }
 
   async _trabalhar() {
     while (!this.fechado) {
       const inicio = this.fimContiguo(this.cursor);
-      if (inicio >= this.tamanho) { await this._esperar(1000); continue; }
+      if (inicio >= this.tamanho) { await this._esperar(1000, this.esperasLeitura); continue; }
       // Já há bastante guardado à frente da TV: espera que ela ande
-      if (inicio - Math.max(this.posReproducao, this.cursor) > this._limiteFrente()) { await this._esperar(1000); continue; }
+      if (inicio - Math.max(this.posReproducao, this.cursor) > this._limiteFrente()) { await this._esperar(1000, this.esperasLeitura); continue; }
       await this._lerDesde(inicio).catch((e) => { if (!this.fechado) this.log(`[Transmitir] Leitura antecipada: ${e.message}`); });
-      if (!this.fechado) await this._esperar(150);
+      if (!this.fechado) await this._esperar(150, this.esperasLeitura);
     }
   }
 
@@ -154,10 +160,14 @@ class Tampao {
   }
 
   // ---- entrega à TV / ao ffmpeg ----
-  /** Lê [a, b] (inclusivo): o que está guardado sai logo, o resto espera pela leitura. */
-  async *ler(a, b) {
+  /** Lê [a, b] (inclusivo): o que está guardado sai logo, o resto espera pela leitura. Acaba quando vivo() der false. */
+  async *ler(a, b, vivo = () => true) {
+    const eu = { vivo };
+    try { yield* this._ler(a, b, eu); } finally { if (this.dono === eu) this.dono = null; }
+  }
+  async *_ler(a, b, eu) {
     let pos = a;
-    while (pos <= b && !this.fechado) {
+    while (pos <= b && !this.fechado && eu.vivo()) {
       const s = this._segDe(pos);
       if (s && s.fd !== null) {
         const n = Math.min(BLOCO_LEITURA, s.fim - pos, b + 1 - pos);
@@ -169,12 +179,14 @@ class Tampao {
         continue;
       }
       // Em falta: a leitura vai para aqui (se ainda não estiver a caminho)
-      if (this.cursor !== pos) {
+      const outro = this.dono && this.dono !== eu && this.dono.vivo() && Date.now() - this.donoEm < VEZ_MS;
+      if (this.cursor !== pos && !outro) {
+        if (this.dono !== eu) { this.dono = eu; this.donoEm = Date.now(); }
         const sa = this.segAtual;
         const aCaminho = !!(sa && this.pedidoAtual && sa.inicio <= pos && pos <= sa.fim + 8 * 1024 * 1024);
         this.cursor = pos;
         if (!aCaminho && this.pedidoAtual) { try { this.pedidoAtual.destroy(); } catch {} }
-        this._acordar();
+        this._acordar(this.esperasLeitura);
       }
       await this._esperar(200);
     }
@@ -197,7 +209,7 @@ class Tampao {
     if (req.method === 'HEAD') return res.end();
     let fechou = false;
     res.on('close', () => { fechou = true; });
-    for await (const buf of this.ler(a, b)) {
+    for await (const buf of this.ler(a, b, () => !fechou)) {
       if (fechou) return;
       if (!res.write(buf)) await new Promise((r) => { const f = () => { res.off('drain', f); res.off('close', f); r(); }; res.on('drain', f); res.on('close', f); });
     }
@@ -208,6 +220,7 @@ class Tampao {
     this.fechado = true;
     try { if (this.pedidoAtual) this.pedidoAtual.destroy(); } catch {}
     this._acordar();
+    this._acordar(this.esperasLeitura);
     for (const s of this.segs) { try { if (s.fd !== null) fs.closeSync(s.fd); } catch {} s.fd = null; }
     this.segs = [];
     try { fs.rmSync(this.pasta, { recursive: true, force: true }); } catch {}

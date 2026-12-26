@@ -548,7 +548,13 @@ class Sincronizacao {
    * pedida (`nuvem`: 'teledrive' | 'gdrive'), ou o Telegram.
    */
   static caminhoReal(srv, caminho, nuvem) {
-    const c = norm(caminho);
+    let c = norm(caminho);
+    // Destino guardado com as duas nuvens ligadas (/Telegram/Music), mas agora só há uma e ela está na raiz: tira
+    // o prefixo. Sem isto criava-se uma pasta «Telegram» dentro do próprio disco e enviava-se tudo outra vez.
+    for (const [nome, nuvemDoNome] of [['/Telegram', srv.ponte], ['/GoogleDrive', srv.gdrive]]) {
+      if (!nuvemDoNome || nuvemDoNome.subRaiz !== '/' || srv.index.get(nome)) continue;
+      if (c.toLowerCase() === nome.toLowerCase() || c.toLowerCase().startsWith(nome.toLowerCase() + '/')) c = norm(c.slice(nome.length) || '/');
+    }
     if (srv._backendDe(c)) return c;
     const cands = [];
     if (srv._temTelegram && srv._temTelegram() && srv.ponte.subRaiz && srv.ponte.subRaiz !== '/') cands.push({ kind: 'teledrive', p: norm(srv.ponte.subRaiz + c) });
@@ -1247,7 +1253,20 @@ class Sincronizacao {
   }
 
   async _correr(par, plano, t) {
-    const { srv, caminho, b } = this._resolver(par);
+    let { srv, caminho, b } = this._resolver(par);
+    // Com a sincronização a meio, o disco pode mudar de sítio no índice: ligar ou desligar o Google Drive, ou trocar
+    // o disco ativo, passa a raiz de «/» para «/Telegram» (ou o contrário). O destino volta a calcular-se antes de cada
+    // ficheiro (caso real de 22/12: todos os envios seguintes davam «Escrita permitida apenas dentro de /Telegram»).
+    // É uma cópia do par: editar a sincronização a meio não muda o destino da que está a correr.
+    const parFixo = { ...par };
+    const atualizarAlvo = () => {
+      let novo;
+      try { novo = this._resolver(parFixo); } catch { return false; } // disco fechado entretanto: fica o destino que havia
+      if (novo.b.b === b.b && novo.caminho === caminho && novo.srv === srv) return false;
+      this.log(`[Sincronizar] «${par.nome}»: o disco mudou de sítio no painel; o destino passa de ${caminho} para ${novo.caminho}.`);
+      ({ srv, caminho, b } = novo);
+      return true;
+    };
     const memoria = this.dados.memoria[par.id] || (this.dados.memoria[par.id] = {});
     const destinoDe = (rel) => norm(caminho + '/' + rel);
     const pastasACriar = t.soConverter ? [] : (plano.destinoExiste ? [] : [caminho]).concat(plano.pastas.map(destinoDe));
@@ -1314,7 +1333,9 @@ class Sincronizacao {
       if (st.size !== item.bytes) { t.bytesTotal += st.size - item.bytes; item.bytes = st.size; }
       t.atual = { rel: relDestino, bytes: item.bytes, feitos: 0 };
       const base = t.bytesFeitos;
-      const tr = srv._track(rotulo, baseOf(relDestino), item.bytes);
+      atualizarAlvo();
+      const srvTr = srv; // a linha de progresso fecha no mesmo servidor onde abriu
+      const tr = srvTr._track(rotulo, baseOf(relDestino), item.bytes);
       let ok = false, interrompido = false;
       for (let tentativa = 1; tentativa <= MAX_TENTATIVAS_FLOOD && !t.cancelada; tentativa++) {
         try {
@@ -1337,6 +1358,8 @@ class Sincronizacao {
           break;
         } catch (e) {
           if (e.code === 'ECANCELED' || t.interromper) { interrompido = true; break; }
+          // O disco mudou de sítio enquanto este envio esperava a vez: repete com o destino certo.
+          if (e.code === 'EPERM' && tentativa < MAX_TENTATIVAS_FLOOD && atualizarAlvo()) { t.bytesFeitos = base; continue; }
           // Envio parado (ligação ao Telegram presa): tenta outra vez, até ao limite de tentativas.
           if (e.code === 'ETIMEDOUT' && tentativa < MAX_TENTATIVAS_FLOOD) { this.log(`[Sincronizar] ${item.rel}: ${e.message}; tento outra vez.`); t.bytesFeitos = base; continue; }
           if (ehErroFlood(e) && tentativa < MAX_TENTATIVAS_FLOOD) {
@@ -1358,7 +1381,7 @@ class Sincronizacao {
       // Paused or the PC drive went away: it starts again later, so it is not a failure in the history.
       if (interrompido) tr.semHistorico = true;
       else if (t.cancelada && !ok) tr.cancelado = true;
-      srv._untrack(tr);
+      srvTr._untrack(tr);
       t.atual = null;
       if (t.cancelada && !ok) { t.bytesFeitos = base; break; }
       if (interrompido) {
@@ -1427,6 +1450,7 @@ class Sincronizacao {
       for (const it of plano.apagar) {
         await this._esperarSePausada(t, par);
         if (t.cancelada) break;
+        atualizarAlvo();
         try { await b.b.apagar(destinoDe(it.rel), { lixo: true, index: srv.index }); t.apagados++; }
         catch (e) { if (e.code !== 'ENOENT') t.erros.push({ rel: it.rel, erro: e.message }); else t.apagados++; }
         const k = chave(it.rel);

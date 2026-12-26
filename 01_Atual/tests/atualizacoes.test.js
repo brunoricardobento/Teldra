@@ -156,6 +156,8 @@ const ANEXOS = [
       descarregar: async (url, destino) => { await new Promise((r) => setTimeout(r, 15)); fs.writeFileSync(destino, 'x'); return destino; },
       lancar: async (f, o) => { lanc.push([path.basename(f), o.relancar]); return { ok: true }; },
     });
+    // Espera pelo fim da descarga (até 5 s): um tempo fixo falhava com o PC carregado
+    const pronta = async (x) => { for (let i = 0; i < 500 && x.estado().descarga.fase !== 'pronto'; i++) await new Promise((r) => setTimeout(r, 10)); };
     const v = mk();
     let e = await v.procurar();
     await new Promise((r) => setTimeout(r, 5));
@@ -164,7 +166,7 @@ const ANEXOS = [
     assert.strictEqual(e.descarga.auto, true);
     assert.strictEqual(e.perguntar, false, 'Espera pela descarga para perguntar');
     assert.strictEqual(e.descarregarAuto, true);
-    await new Promise((r) => setTimeout(r, 40));
+    await pronta(v);
     e = v.estado();
     assert.strictEqual(e.descarga.fase, 'pronto');
     assert.strictEqual(e.perguntar, true, 'Pronta: pergunta «Instalar agora / Instalar ao sair»');
@@ -177,7 +179,7 @@ const ANEXOS = [
     lanc.length = 0;
     const v2 = mk();
     await v2.procurar();
-    await new Promise((r) => setTimeout(r, 40));
+    await pronta(v2);
     await v2.responder('depois');
     assert.strictEqual(lanc.length, 0);
     assert.strictEqual(await v2.instalarAoSair({ esperaMs: 50 }), true);
