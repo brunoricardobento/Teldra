@@ -48,7 +48,7 @@ function escolherDegrau(info, audioIndex = 0) {
 
 function urlCompat(path, d, start, audioIndex, vc) {
   return '/_api/video-compat?path=' + encodeURIComponent(path) + '&fmt=' + d.fmt + '&v=' + d.v + '&a=' + d.a
-    + '&audio=' + (audioIndex || 0) + '&start=' + Math.floor(start || 0) + '&vc=' + encodeURIComponent(vc || '');
+    + '&audio=' + (audioIndex || 0) + '&start=' + (start || 0).toFixed(3) + '&vc=' + encodeURIComponent(vc || '');
 }
 
 function mostrarAvisoVideo(texto) {
@@ -65,7 +65,25 @@ function mostrarAvisoVideo(texto) {
     st.appendChild(box);
   }
   box.innerHTML = texto;
+  descongelarImagem();
 }
+function limparAvisoVideo() { const b = elLeitor('vidAviso'); if (b) b.remove(); }
+
+/** Ao recomeçar o vídeo noutro ponto, a última imagem fica à vista até haver uma nova (senão parecia fechar e abrir). */
+function congelarImagem(v) {
+  const st = elLeitor('videoStage');
+  if (!st || !v.videoWidth || v.readyState < 2) return; // já há uma congelada, ou ainda não há imagem
+  descongelarImagem();
+  try {
+    const c = document.createElement('canvas');
+    c.id = 'vidCongelado';
+    c.width = v.videoWidth; c.height = v.videoHeight;
+    c.getContext('2d').drawImage(v, 0, 0);
+    c.style.cssText = 'position:absolute;left:' + v.offsetLeft + 'px;top:' + v.offsetTop + 'px;width:' + v.offsetWidth + 'px;height:' + v.offsetHeight + 'px;object-fit:contain;pointer-events:none;z-index:1';
+    v.insertAdjacentElement('afterend', c);
+  } catch {}
+}
+function descongelarImagem() { const c = elLeitor('vidCongelado'); if (c) c.remove(); }
 function limparAvisoVideo() { const b = elLeitor('vidAviso'); if (b) b.remove(); }
 
 /** Chamado ao abrir um vídeo: sonda em paralelo com o arranque direto e troca de degrau se for preciso. */
@@ -73,6 +91,7 @@ async function videoCompatIniciar(it, el) {
   player.compat = null;
   player.mediaInfo = null;
   limparAvisoVideo();
+  descongelarImagem();
   const caminho = it.path;
   let info = null;
   try { info = await api('/_api/media-info?path=' + encodeURIComponent(caminho)); } catch {}
@@ -82,10 +101,19 @@ async function videoCompatIniciar(it, el) {
   if (!d || !info.ffmpeg) return;
   // Se o navegador já está a tocar bem (só o contentor é estranho, ex.: MKV), não interrompe
   if (d.tipo === 'remux' && d.a === 'copy' && el.readyState >= 2 && el.videoWidth > 0 && !el.error) return;
+  if (tocaDiretoNoutraFaixa(caminho, d, info)) return;
   videoCompatAplicar(d, el.currentTime || 0, true);
 }
 
-function videoCompatAplicar(d, start, autoplay, audioIndex) {
+/**
+ * Disco secundário do painel: se o navegador lê outra faixa de som, o vídeo toca direto com ela, como sempre tocou
+ * (saltos imediatos). As outras faixas escolhem-se no menu do áudio e passam pelo vídeo adaptado.
+ */
+function tocaDiretoNoutraFaixa(caminho, d, info) {
+  return /^\/_disco\//.test(caminho) && !!d && d.tipo === 'remux' && ((info && info.audio) || []).some((a) => COMPAT_CODEC_A[a.codec] && podeTocar(COMPAT_CODEC_A[a.codec][d.fmt]));
+}
+
+async function videoCompatAplicar(d, start, autoplay, audioIndex) {
   const v = elLeitor('vidEl');
   const it = player.playlist[player.index];
   if (!v || !it) return;
@@ -95,9 +123,26 @@ function videoCompatAplicar(d, start, autoplay, audioIndex) {
     return videoCompatPerguntar(d, start, autoplay, audioIndex);
   }
   const ai = audioIndex != null ? audioIndex : (player.compat ? player.compat.audioIndex : 0);
-  player.compat = { ...d, inicio: start || 0, duracao: info.duration || 0, audioIndex: ai };
+  const duracao = info.duration || (player.compat ? player.compat.duracao : (isFinite(v.duration) ? v.duration : 0)) || 0;
+  const meu = player.compat = { ...d, inicio: start || 0, duracao, audioIndex: ai, espera: true, tocar: !!autoplay };
   limparAvisoVideo();
+  congelarImagem(v);
+  // Sem converter a imagem, o vídeo só pode recomeçar numa imagem completa, que pode estar segundos antes do ponto
+  // pedido. Pergunta-se onde é, para o relógio e as legendas contarem daí.
+  if (d.v === 'copy' && start > 0.5) {
+    try { v.pause(); } catch {}
+    try { const r = await api('/_api/video-ponto?path=' + encodeURIComponent(it.path) + '&start=' + start.toFixed(3)); if (r.inicio >= 0 && r.inicio <= start) meu.inicio = r.inicio; } catch {}
+    if (player.compat !== meu || player.playlist[player.index] !== it) return; // entretanto saltou outra vez ou mudou de vídeo
+    if (!v.paused) autoplay = true; // carregou em Play durante a espera
+  }
+  start = meu.inicio;
+  meu.espera = false;
+  limparAvisoVideo();
+  soltarFalas();
   v.src = urlCompat(it.path, d, start, ai, info.video && info.video.codec);
+  v.addEventListener('loadeddata', descongelarImagem, { once: true });
+  posicionarLegendas();
+  acompanharSaltoLegendas();
   v.playbackRate = player.speed || 1;
   if (autoplay) v.play().catch(() => {});
   videoCompatMedir(v, it); // vê se a reprodução acompanha (conversão, ligação ou descodificação)
@@ -116,7 +161,16 @@ async function videoCompatErro(el) {
   const it = player.playlist[player.index];
   if (!it) return;
   let info = player.mediaInfo;
-  if (!info) { try { info = await api('/_api/media-info?path=' + encodeURIComponent(it.path)); player.mediaInfo = info; } catch {} }
+  if (!info) {
+    try { info = await api('/_api/media-info?path=' + encodeURIComponent(it.path)); player.mediaInfo = info; }
+    catch (e) {
+      // Sem resposta (Teldra parado) ou com um erro do servidor, o problema não é o codec: não o culpar.
+      if (player.playlist[player.index] !== it) return;
+      return mostrarAvisoVideo(e && e.data
+        ? `${txH('⚠️ Não foi possível abrir este vídeo.')}<br><small>${esc(tx(e.message))}</small>`
+        : `${txH('⚠️ O Teldra não está a responder.')}<br><small>${txH('O problema não é do vídeo. Feche esta janela e abra o Teldra outra vez pelo atalho.')}</small>`);
+    }
+  }
   const cod = info && info.video ? info.video.codec.toUpperCase() : tx('deste vídeo');
   if (player.compat) {
     if (player.compat.tipo === 'remux' && info && info.ffmpeg) {
@@ -200,7 +254,7 @@ function videoCompatContinuarLento() {
   videoCompatAplicar({ tipo: c.tipo, fmt: c.fmt, v: c.v, a: c.a, confirmado: true }, p.t, true, c.audioIndex);
 }
 
-function videoCompatTempo(el) { return (player.compat ? player.compat.inicio : 0) + ((el && el.currentTime) || 0); }
+function videoCompatTempo(el) { return player.compat && player.compat.espera ? player.compat.inicio : (player.compat ? player.compat.inicio : 0) + ((el && el.currentTime) || 0); }
 function videoCompatDuracao(el) {
   if (player.compat && player.compat.duracao) return player.compat.duracao;
   return (el && isFinite(el.duration)) ? el.duration : 0;
@@ -213,7 +267,7 @@ function videoCompatSaltar(alvo) {
   const t = Math.max(0, Math.min(dur - 1, alvo));
   // Ao arrastar a barra chegam muitos pedidos: só recomeça o stream quando o utilizador para
   clearTimeout(videoCompatSaltar._t);
-  const tocar = !v.paused;
+  const tocar = player.compat.espera ? player.compat.tocar : !v.paused;
   videoCompatSaltar._t = setTimeout(() => {
     if (!player.compat) return;
     videoCompatAplicar({ tipo: player.compat.tipo, fmt: player.compat.fmt, v: player.compat.v, a: player.compat.a }, t, tocar);

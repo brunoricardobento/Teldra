@@ -119,6 +119,7 @@ const { PonteGoogleDrive } = require('./src/gdrive');
 const canais = require('./src/canais');
 const { Sincronizacao } = require('./src/sincronizacao');
 const { FilaReleitura, lerAoAbrir } = require('./src/releitura');
+const { FilaDiscos, PrimeiraLeitura } = require('./src/fila-discos');
 const velocimetro = require('./src/velocimetro');
 const envios = require('./src/envios');
 const historico = require('./src/historico');
@@ -137,6 +138,7 @@ const conversaoVideo = require('./src/conversao-video');
 const transmitir = require('./src/transmitir');
 const miniaturas = require('./src/miniaturas');
 const atualizacoes = require('./src/atualizacoes');
+const { ehPrograma } = require('./src/programas');
 const EXT_MEDIA_SISTEMA = /\.(mp4|m4v|mkv|webm|avi|mov|wmv|flv|mpg|mpeg|ts|m2ts|3gp|ogv|vob|rmvb|rm|mp3|m4a|aac|flac|ogg|oga|opus|wav|wma|mka)$/i;
 const { listarLetrasWindows, estadoArranqueAutomatico, definirArranqueAutomatico } = require('./src/system-settings');
 const { migrarArranqueAntigo, traduzirPontoAntigo } = require('./src/migracao-nome');
@@ -515,11 +517,33 @@ async function iniciarServidor(cfg, opts) {
   // Operações de discos (abrir, montar, desmontar, painel, apagar) uma de cada vez. Dois cliques seguidos
   // enquanto um disco demorava a montar corriam em paralelo e deixavam o mesmo disco montado em duas letras
   // (N: como disco extra e T: como disco ativo), com a lateral a mostrar OFF.
-  let filaDiscos = Promise.resolve();
-  function naFilaDiscos(fn) {
-    const r = filaDiscos.then(fn, fn);
-    filaDiscos = r.catch(() => {});
-    return r;
+  // A primeira leitura de um disco pode levar minutos: corre antes de entrar na fila (src/fila-discos.js).
+  const filaDiscos = new FilaDiscos();
+  function naFilaDiscos(fn, antes = null) { return filaDiscos.correr(fn, antes); }
+  const primeiraLeitura = new PrimeiraLeitura({
+    criar: (d) => new PonteTeleDrive({ storage: tg, dadosDir: DIR, tmpDir, log: logCanal(d), canal: d }),
+    log: (...m) => log(...m),
+  });
+  const anulacoes = new Map(); // 'montar:<id>' / 'painel:<id>' -> quantas vezes se pediu o contrário
+  let ultimoAtivar = '';       // o último disco escolhido como destino: durante uma leitura, ganha o mais recente
+  function anularPedido(tipo, id) { const k = tipo + ':' + String(id || ''); anulacoes.set(k, (anulacoes.get(k) || 0) + 1); }
+  /** Lê o disco se este PC nunca o leu (null = não é preciso). Depois confirma que o pedido ainda faz sentido. */
+  function lerDiscoNovo(id, tipo = '') {
+    const chave = String(id || '');
+    const d = listaCanais.discos.find((x) => x.id === chave);
+    if (!tg || !d || chave === idAtivo() || painel.has(chave) || extras.has(chave)) return null;
+    const leitura = primeiraLeitura.ler(d);
+    if (!leitura) return null;
+    const k = tipo + ':' + chave, antes = anulacoes.get(k) || 0;
+    return leitura.then(() => {
+      if (!listaCanais.discos.some((x) => x.id === chave)) {
+        try { fs.rmSync(PonteTeleDrive.arquivoDoCanal(DIR, chave), { force: true }); } catch {} // apagado entretanto
+        throw erroCanal('Disco não encontrado. Atualiza a lista de discos.', 'ENOENT');
+      }
+      if ((anulacoes.get(k) || 0) !== antes || (tipo === 'ativar' && ultimoAtivar !== chave)) {
+        throw erroCanal('O disco já foi lido, mas entretanto escolheste outra ação.', 'ECANCELED');
+      }
+    });
   }
 
   async function desmontarDisco(target) {
@@ -909,6 +933,7 @@ async function iniciarServidor(cfg, opts) {
       metaInfo: { account: metaInfo.account, mount: '', mounts: { telegram: '', gdrive: '' }, syncPaused: false },
     });
     srv.setBackends({ storage: tg, ponte: p, gdrive: null, ganchos: { aoListar: (arqs) => tg.preaquecer(arqs) } });
+    srv.noPainel = { id: d.id, servidor: () => server }; // o ffmpeg e a TV leem os ficheiros deste disco pelo servidor principal
     painel.set(d.id, { disco: d, ponte: p, index: idx, srv });
     // Este servidor não escuta numa porta (só o painel o usa), por isso regista-se aqui: sem isto, os envios
     // para este disco (sincronização, envio do painel) não apareciam na dica da bandeja nem no ✕ da caixa.
@@ -1028,6 +1053,8 @@ async function iniciarServidor(cfg, opts) {
   }
 
   const ctrlCanais = {
+    /** Discos a serem lidos pela primeira vez neste PC, para o aviso do painel. */
+    leiturasEmCurso() { return primeiraLeitura.resumo(); },
     /** Resumo leve para a barra lateral (sem perguntar nada ao Telegram). */
     discosResumo() {
       const ativo = idAtivo();
@@ -1102,7 +1129,7 @@ async function iniciarServidor(cfg, opts) {
     canalAtivar(body = {}) { return naFilaDiscos(async () => {
       await ativarCanal(body.id, { manterAnterior: !!body.manterAnterior });
       return { ok: true, ...(await descreverCanais({ atualizar: false })) };
-    }); },
+    }, () => { ultimoAtivar = String(body.id || ''); return lerDiscoNovo(body.id, 'ativar'); }); },
     /** Liga ou desliga um disco no painel. Desligar o disco de destino passa o destino ao próximo do painel. */
     canalPainel(body = {}) { return naFilaDiscos(async () => {
       if (!tg || !ponte) throw erroCanal('Liga primeiro a conta Telegram.');
@@ -1117,7 +1144,7 @@ async function iniciarServidor(cfg, opts) {
         desligarPainel(d.id);
       }
       return { ok: true, discos: ctrlCanais.discosResumo() };
-    }); },
+    }, () => (body.ligar ? lerDiscoNovo(body.id, 'painel') : anularPedido('painel', body.id))); },
     async canalRenomear(body = {}) {
       const d = acharDisco(body.id);
       const r = await canais.renomearCanal(tg, d, body.nome, { compativel: d.compativel !== false });
@@ -1152,6 +1179,11 @@ async function iniciarServidor(cfg, opts) {
       if (cfg.canaisUltimoPonto && cfg.canaisUltimoPonto[d.id]) { delete cfg.canaisUltimoPonto[d.id]; gravarConfig(cfg); }
       log(`[Telegram] Disco "${d.title}" APAGADO no Telegram, a pedido do utilizador.`);
       return { ok: true, ...(await descreverCanais()) };
+    }, () => {
+      // Apagar o disco de destino passa o destino a outro, que pode nunca ter sido lido.
+      if (!canais.confirmacaoValida(body.confirmacao) || String(body.id || '') !== idAtivo()) return null;
+      const outro = listaCanais.discos.find((x) => x.id !== idAtivo());
+      return outro ? lerDiscoNovo(outro.id) : null;
     }); },
     canalMontar(body = {}) { return naFilaDiscos(async () => {
       const id = String(body.id || '');
@@ -1169,13 +1201,13 @@ async function iniciarServidor(cfg, opts) {
       }
       const r = await montarCanalExtra(id, body.point || body.ponto);
       return { ok: true, ...r, ...(await descreverCanais({ atualizar: false })) };
-    }); },
+    }, () => lerDiscoNovo(body.id, 'montar')); },
     canalDesmontar(body = {}) { return naFilaDiscos(async () => {
       const id = String(body.id || '');
       if (id && id === idAtivo()) await desmontarDisco('telegram');
       else await desmontarCanalExtra(id);
       return { ok: true, ...(await descreverCanais({ atualizar: false })) };
-    }); },
+    }, () => anularPedido('montar', body.id)); },
     async canalReconstruir(body = {}) {
       const d = acharDisco(body.id);
       if (d.id === idAtivo()) {
@@ -1277,6 +1309,7 @@ async function iniciarServidor(cfg, opts) {
           return { ok: true, via: 'vlc', programa: vlc.nome };
         }
       }
+      if (ehPrograma(caminho)) throw erroCanal('Por segurança, o painel não abre programas nem scripts. Se confias neste ficheiro, abre-o pelo disco montado, no explorador de ficheiros.', 'EINVAL');
       const alvo = ficheiroNoDisco(caminho);
       if (!alvo.ficheiro) return { ok: false, precisaMontar: true, montar: alvo.montar, nome: alvo.nome };
       const cmd = process.platform === 'win32' ? 'explorer.exe' : (process.platform === 'darwin' ? 'open' : 'xdg-open');
@@ -2755,7 +2788,7 @@ async function iniciarServidor(cfg, opts) {
     async pendentesEnviar(sub) {
       if (aEnviarPendentes.has(sub)) return { ok: true };
       let d = discoDoPendente(sub);
-      if (!d.montado) { await naFilaDiscos(() => montarPendente(sub)); d = discoDoPendente(sub); }
+      if (!d.montado) { await naFilaDiscos(() => montarPendente(sub), () => (d.id ? lerDiscoNovo(d.id, 'montar') : null)); d = discoDoPendente(sub); }
       if (!d.montado || !d.ponto) throw new Error('O disco não ficou montado.');
       const p = pendentesAgora(true).find((x) => x.sub === sub);
       const lista = p ? p.ficheiros.filter((f) => f.retido) : [];
@@ -3429,6 +3462,11 @@ async function iniciarServidor(cfg, opts) {
     for (const id of idsArranque) {
       if (!ponte || id === String(idAtivo() || '') || !arranqueDisco(id)) continue;
       const pt = ultimoPontoCanal(id, false) || 'auto';
+      const leitura = lerDiscoNovo(id, 'montar');
+      if (leitura) { // nunca lido neste PC: o painel abre já e o disco monta quando a leitura acabar
+        leitura.then(() => naFilaDiscos(() => (id === idAtivo() ? null : montarCanalExtra(id, pt)))).catch((e) => log(`[Telegram] Montagem automática do disco ${id} falhou:`, e.message));
+        continue;
+      }
       try { await montarCanalExtra(id, pt); }
       catch (e) { log(`[Telegram] Montagem automática do disco ${id} falhou:`, e.message); }
     }

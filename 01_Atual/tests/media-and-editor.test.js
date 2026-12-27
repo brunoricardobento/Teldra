@@ -321,6 +321,8 @@ async function run() {
       assert.ok(leitor.includes('function closePreview() { stopPlayer(); }'), 'o ✕ fecha e para: nunca encolhe');
       assert.ok(require('../src/ui').renderUi().includes('id="pvMinBtn" style="display:none" onclick="minimizarLeitor()"') && leitor.includes("document.getElementById('pvMinBtn').style.display = '';"), 'Minimizar no vídeo e na música');
       const css = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'estilos.css'), 'utf8');
+      const largura = /#previewModal \.modal\.wide:has\(\.p-row\)\{max-width:(\d+)px\}/.exec(css);
+      assert.ok(largura && Number(largura[1]) >= 1130, 'leitor: os botões cabem numa linha nas 8 línguas (medido no Edge: 1067 px + 60 de margens)');
       assert.ok(leitor.includes('new ResizeObserver(empilharTransferencias)') && css.includes('bottom:max(82px,var(--topo-canto,0px))'), 'as transferências ficam por cima da janela pequena do vídeo, sem se taparem');
       const pip = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'cliente', '23-pip-sistema.js'), 'utf8');
       const ordem = ['await abrirPipSistema()', 'await el.requestPictureInPicture()', 'encolherVideoCanto()'].map((x) => pip.indexOf(x));

@@ -1841,6 +1841,7 @@
  "Não foi possível transmitir": "Could not cast",
  "Transmissão parada": "Casting stopped",
  "A ligação à TV foi perdida.": "The connection to the TV was lost.",
+ "A ligação à TV caiu. A ligar de novo…": "The connection to the TV dropped. Reconnecting…",
  "TV: {}": "TV: {}",
  "◀ Anterior": "◀ Previous",
  "Seguinte ▶": "Next ▶",
@@ -2830,5 +2831,14 @@
  "A preparar as legendas embutidas (o Teldra lê o vídeo uma vez); aparecem na TV quando estiverem prontas.": "Preparing the embedded subtitles (Teldra reads the video once); they appear on the TV when they are ready.",
  "A mudar a legenda na TV": "Changing the subtitles on the TV",
  "Abre um vídeo, uma música ou uma foto e escolhe aqui a TV.": "Open a video, a song or a photo and choose the TV here.",
- "Abre primeiro um vídeo, uma música ou uma foto.": "Open a video, a song or a photo first."
+ "Abre primeiro um vídeo, uma música ou uma foto.": "Open a video, a song or a photo first.",
+ "A ler o disco «{}» pela primeira vez ({} mensagens). Os outros discos continuam a funcionar.": "Reading disk «{}» for the first time ({} messages). The other disks keep working.",
+ "A pôr o disco «{}» no painel…": "Adding disk «{}» to the panel…",
+ "A tirar o disco «{}» do painel…": "Removing disk «{}» from the panel…",
+ "O disco já foi lido, mas entretanto escolheste outra ação.": "The disk has been read, but you chose another action in the meantime.",
+ "Não consegui ler o disco \"{}\".": "Could not read disk \"{}\".",
+ "⚠️ Não foi possível abrir este vídeo.": "⚠️ This video could not be opened.",
+ "⚠️ O Teldra não está a responder.": "⚠️ Teldra is not responding.",
+ "O problema não é do vídeo. Feche esta janela e abra o Teldra outra vez pelo atalho.": "The video is not the problem. Close this window and open Teldra again from the shortcut.",
+ "Por segurança, o painel não abre programas nem scripts. Se confias neste ficheiro, abre-o pelo disco montado, no explorador de ficheiros.": "For safety, the panel does not open programs or scripts. If you trust this file, open it from the mounted disk, in the file explorer."
 }

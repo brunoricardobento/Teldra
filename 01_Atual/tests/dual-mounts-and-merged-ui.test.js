@@ -327,6 +327,12 @@ async function run() {
       assert.ok(nv > fb && nv > fimLat, 'Botão Novo dentro da barra dos filtros');
       // Três vistas e colunas da vista Detalhes, sem botões de ação por linha
       for (const v of ['detalhes', 'miniaturas', 'icones']) assert.ok(html.includes('data-vista="' + v + '"'), 'Vista ' + v);
+      // Sem vista escolhida abre em Detalhes (pedido do Bruno, 26/12); a que já foi escolhida mantém-se
+      const nv0 = /function normalizarVista[\s\S]*?\n}\n/.exec(m[1]);
+      const vistaInicial = /view: (normalizarVista\(.*\)),\n/.exec(m[1]);
+      assert.ok(nv0 && vistaInicial, 'Vista inicial do painel');
+      const abrirCom = (guardada) => new Function('localStorage', nv0[0] + 'return ' + vistaInicial[1] + ';')({ getItem: (k) => (k === 'tdd_view' ? guardada : null) });
+      for (const [guardada, abre] of [[null, 'detalhes'], ['', 'detalhes'], ['xpto', 'detalhes'], ['miniaturas', 'miniaturas'], ['icones', 'icones'], ['detalhes', 'detalhes'], ['grid', 'miniaturas'], ['list', 'detalhes']]) assert.strictEqual(abrirCom(guardada), abre, 'Vista guardada ' + guardada);
       const det = /function renderDetalhes[\s\S]*?\n}\n/.exec(m[1]);
       const cols = /function colunasDetalhes[\s\S]*?\n}\n/.exec(m[1]);
       assert.ok(det && cols && ['Nome', 'Data de modificação', 'Tipo', 'Tamanho'].every(t => cols[0].includes("'" + t + "'")), 'Colunas da vista Detalhes');

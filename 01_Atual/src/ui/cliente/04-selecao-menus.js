@@ -468,7 +468,7 @@ function openInternalModalFallback(it) {
     body.innerHTML = htmlVisorImagem(it.path, 'preview-media');
     setTimeout(() => { atualizarContadorImagens(); preCarregarVizinhas(); }, 0);
   } else if (ext === 'pdf' || ext === 'html' || ext === 'htm') {
-    body.innerHTML = '<iframe class="preview-iframe" src="' + url + '"></iframe>';
+    body.innerHTML = '<iframe class="preview-iframe"' + (ext === 'pdf' ? '' : ' sandbox=""') + ' src="' + url + '"></iframe>';
   } else if (it.isGoogleDoc) {
     body.innerHTML = `<div class="empty"><div style="font-size:44px">📝</div><h3 translate="no">${esc(it.name)}</h3><p>${txH('Documento nativo do Google Drive.')}</p><div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">${(it.webViewLink ? `<button class="btn primary" data-url="${esc(it.webViewLink)}" onclick="abrirNoGoogle(this.dataset.url)">${txH('🌐 Abrir no Google Docs')}</button>` : '')}<a class="btn" href="${url}?download=1" download>${txH('↓ Exportar para o PC')}</a></div></div>`;
   } else {

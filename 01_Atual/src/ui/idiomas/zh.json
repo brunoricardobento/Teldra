@@ -1841,6 +1841,7 @@
  "Não foi possível transmitir": "无法投屏",
  "Transmissão parada": "投屏已停止",
  "A ligação à TV foi perdida.": "与电视的连接已断开。",
+ "A ligação à TV caiu. A ligar de novo…": "与电视的连接已断开，正在重新连接…",
  "TV: {}": "电视：{}",
  "◀ Anterior": "◀ 上一个",
  "Seguinte ▶": "下一个 ▶",
@@ -2830,5 +2831,14 @@
  "A preparar as legendas embutidas (o Teldra lê o vídeo uma vez); aparecem na TV quando estiverem prontas.": "正在准备内嵌字幕（Teldra 会读取一次视频）；准备好后会显示在电视上。",
  "A mudar a legenda na TV": "正在切换电视上的字幕",
  "Abre um vídeo, uma música ou uma foto e escolhe aqui a TV.": "打开视频、歌曲或照片，然后在这里选择电视。",
- "Abre primeiro um vídeo, uma música ou uma foto.": "请先打开视频、歌曲或照片。"
+ "Abre primeiro um vídeo, uma música ou uma foto.": "请先打开视频、歌曲或照片。",
+ "A ler o disco «{}» pela primeira vez ({} mensagens). Os outros discos continuam a funcionar.": "正在首次读取磁盘“{}”（{} 条消息）。其他磁盘可继续使用。",
+ "A pôr o disco «{}» no painel…": "正在将磁盘“{}”添加到面板…",
+ "A tirar o disco «{}» do painel…": "正在从面板移除磁盘“{}”…",
+ "O disco já foi lido, mas entretanto escolheste outra ação.": "磁盘已读取，但在此期间你选择了其他操作。",
+ "Não consegui ler o disco \"{}\".": "无法读取磁盘“{}”。",
+ "⚠️ Não foi possível abrir este vídeo.": "⚠️ 无法打开此视频。",
+ "⚠️ O Teldra não está a responder.": "⚠️ Teldra 没有响应。",
+ "O problema não é do vídeo. Feche esta janela e abra o Teldra outra vez pelo atalho.": "问题不在视频。请关闭此窗口，然后通过快捷方式重新打开 Teldra。",
+ "Por segurança, o painel não abre programas nem scripts. Se confias neste ficheiro, abre-o pelo disco montado, no explorador de ficheiros.": "出于安全考虑，面板不会打开程序或脚本。如果你信任此文件，请在文件资源管理器中从已挂载的磁盘打开。"
 }

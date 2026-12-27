@@ -788,11 +788,12 @@ class PonteTeleDrive {
       delete this.estado.copiaTeldraMsgId;
     }
     let maxId = antes, lidas = 0;
+    this.lidasAgora = 0; // para o painel mostrar o andamento da primeira leitura (src/fila-discos.js)
     const contagem = {};
     const nota = (k) => (contagem[k] = (contagem[k] || 0) + 1);
     const pastaMsgs = [];
     for await (const { msg, info } of this.storage.varrerCanal(ref, total ? 0 : antes, this._lerDevagar ? ESPERA_RELEITURA_SEG : 1)) {
-      lidas++;
+      this.lidasAgora = ++lidas;
       if (msg.id > maxId) maxId = msg.id;
       const tipo = this.processarMensagem({ id: msg.id, legenda: msg.message || msg.caption || '', info });
       nota(tipo);
@@ -1928,25 +1929,33 @@ class PonteTeleDrive {
       entry.ca = now;
       await this._publicarEstadoPastas();
 
-      // Atualiza também o campo `p` nas legendas td1: dos ficheiros desta subárvore
+      // Files are found by their folder id (`fid`), here and in the Android app, and that id does not
+      // change when a folder moves: publishing folders.json is enough. Editing every caption just to
+      // refresh the `p` text cost one request per file and made Telegram ask for pauses (FloodWait).
+      // Only files without a known folder id are found by `p`: those captions do need the new path.
       const mapaDepois = construirMapaPastas(this.estado.pastaEstado);
+      const dirAntes = mapaAntes.idParaCaminho.get(folderId);
+      const dirDepois = mapaDepois.idParaCaminho.get(folderId);
       for (const [id, f] of Object.entries(this.estado.ficheiros)) {
-        const novoDir = this._pastaDoFicheiro(f, mapaDepois);
-        if (novoDir !== f.p) {
-          const ordem = Object.keys(f.partes || {}).map(Number).sort((a, b) => a - b);
-          for (const pi of ordem) {
-            const pt = f.partes[pi];
-            const cap = this._legenda(f, {
-              id, name: f.n, folderPath: caminhoRelativoTd(novoDir), folderId: f.fid || null,
-              mime: f.m || mimePorNome(f.n), size: f.s || 0, createdAt: f.ct, modifiedAt: now,
-              partCount: f.pc || ordem.length, partIndex: pi,
-              partOffset: pt.offset ?? (pi * PARTE_512), partSize: pt.size || 0,
-            });
-            await this.storage.editCaption(pt.msgId, cap, ref).catch(() => {});
-          }
-          f.p = novoDir;
-          f.mt = now;
+        if (f.fid && mapaDepois.idParaCaminho.has(f.fid)) { f.p = mapaDepois.idParaCaminho.get(f.fid); continue; }
+        const dir = pastaComBarra(f.p);
+        if (!(dir.toLowerCase() + '/').startsWith(dirAntes.toLowerCase() + '/')) continue;
+        const novoDir = dirDepois + dir.slice(dirAntes.length);
+        const novoFid = f.fid || mapaDepois.caminhoParaId.get(novoDir.toLowerCase()) || null;
+        const ordem = Object.keys(f.partes || {}).map(Number).sort((a, b) => a - b);
+        for (const pi of ordem) {
+          const pt = f.partes[pi];
+          const cap = this._legenda(f, {
+            id, name: f.n, folderPath: caminhoRelativoTd(novoDir), folderId: novoFid,
+            mime: f.m || mimePorNome(f.n), size: f.s || 0, createdAt: f.ct, modifiedAt: now,
+            favorite: !!f.fv, partCount: f.pc || ordem.length, partIndex: pi,
+            partOffset: pt.offset ?? (pi * PARTE_512), partSize: pt.size || 0,
+          });
+          await this.storage.editCaption(pt.msgId, cap, ref).catch((e) => this.log(`Mover: não atualizei a legenda de "${f.n}": ${e.message}`));
         }
+        f.p = novoDir;
+        f.fid = novoFid;
+        f.mt = now;
       }
       this.guardar();
       if (index) this.aplicar(index);

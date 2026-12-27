@@ -6,6 +6,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { StringDecoder } = require('string_decoder');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 
@@ -190,7 +191,7 @@ async function listarFaixasEmbutidas(videoUrl, authHeader, cacheKey = '') {
     };
   });
 
-  if (cacheKey) _probeCache.set(cacheKey, { tracks, audioTracks });
+  if (cacheKey && allStreams.length) _probeCache.set(cacheKey, { tracks, audioTracks });
   return { available: true, tracks, audioTracks };
 }
 
@@ -202,7 +203,7 @@ function criarStreamAudioFfmpeg({ videoUrl, authHeader, audioIndex = 0, startSec
   const args = ['-v', 'error'];
   if (authHeader) args.push('-headers', `Authorization: ${authHeader}\r\n`);
   const ss = Number(startSec || 0);
-  if (ss > 0.5) args.push('-ss', ss.toFixed(2));
+  if (ss > 0.5) args.push('-noaccurate_seek', '-ss', ss.toFixed(2)); // som e imagem a partir do mesmo ponto
   args.push(
     '-i', videoUrl,
     '-map', '0:v:0',
@@ -230,6 +231,7 @@ async function extrairFaixaEmbutidaVtt({
   sinal = null,       // AbortSignal: quem pediu desistiu (leitor fechado, transmissão parada) → mata o ffmpeg
   tempoMax = 180000,  // 0 = sem limite (a faixa inteira de um filme pode demorar minutos)
   rotulo = '',        // 'tv': a leitura aparece como «a transmitir» na caixa das transferências
+  aoLer = null,       // só em janelas: recebe as falas mal são lidas, e «NOTE lido N» (já leu o filme até ao segundo N)
 }) {
   const ffmpeg = encontrarFerramentaMedia('ffmpeg');
   if (!ffmpeg) {
@@ -246,17 +248,23 @@ async function extrairFaixaEmbutidaVtt({
     cacheFile = path.join(cacheDir, `sub-${h}.vtt`);
     if (fs.existsSync(cacheFile)) {
       const cached = fs.readFileSync(cacheFile, 'utf8');
-      return deslocarVtt(cached, ss + Number(offsetSec || 0));
+      return deslocarVtt(cached, Number(offsetSec || 0));
     }
   }
 
   const args = ['-v', 'error'];
-  const cab = (authHeader ? `Authorization: ${authHeader}\r\n` : '') + (rotulo ? `X-Teldra-Rotulo: ${rotulo}\r\n` : '');
+  const cab = (authHeader ? `Authorization: ${authHeader}\r\n` : '') + (rotulo ? `X-Teldra-Rotulo: ${rotulo}\r\n` : '')
+    + (durSec > 0 && /^http/i.test(videoUrl) ? 'X-Teldra-Calma: 1\r\n' : ''); // um bocado, com o vídeo a dar: a leitura dele passa à frente
   if (cab) args.push('-headers', cab);
+  // -copyts: as falas ficam com a hora verdadeira do filme. Sem ele, o ffmpeg punha a zero a primeira fala depois do
+  // ponto de imagem anterior a -ss, e a seguir a um salto as legendas apareciam segundos fora do sítio.
   if (ss > 0) args.push('-ss', String(ss));
-  args.push('-i', videoUrl, '-vn', '-an', '-dn', '-map', `0:s:${Number(subIndex) || 0}`);
-  if (dur > 0) args.push('-t', String(dur));
+  args.push('-copyts', '-start_at_zero', '-i', videoUrl, '-map', `0:s:${Number(subIndex) || 0}`);
+  if (dur > 0) args.push('-to', String(ss + dur), '-flush_packets', '1');
   args.push('-f', 'webvtt', 'pipe:1');
+  // Janela: o ffmpeg só para quando encontra uma fala depois do fim, e com poucas falas lia o filme quase todo.
+  // As horas da imagem (framecrc, no stderr) dizem quando a leitura já passou do fim da janela.
+  if (dur > 0) args.push('-map', '0:v:0', '-c:v', 'copy', '-to', String(ss + dur + 5), '-flush_packets', '1', '-f', 'framecrc', 'pipe:2');
 
   const { code, stdout, stderr } = await new Promise((resolve) => {
     const cp = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
@@ -265,9 +273,33 @@ async function extrairFaixaEmbutidaVtt({
     t?.unref?.();
     const parar = () => { try { cp.kill('SIGKILL'); } catch {} };
     if (sinal) { if (sinal.aborted) parar(); else sinal.addEventListener('abort', parar, { once: true }); }
-    cp.stdout.on('data', (d) => { out += d.toString('utf8'); });
-    cp.stderr.on('data', (d) => { err += d.toString('utf8'); });
-    cp.on('exit', (c) => { clearTimeout(t); if (sinal) sinal.removeEventListener('abort', parar); resolve({ code: sinal && sinal.aborted ? -2 : c, stdout: out, stderr: sinal && sinal.aborted ? 'Cancelado' : err }); });
+    let porDar = '', lidoAte = -1;
+    const letras = new StringDecoder('utf8');
+    cp.stdout.on('data', (d) => {
+      const s = letras.write(d);
+      out += s;
+      if (!aoLer || !dur) return;
+      porDar += s;
+      // O ffmpeg escreve uma fala de cada vez, sempre acabada em mudança de linha
+      if (porDar.endsWith('\n')) { aoLer(deslocarVtt(porDar, Number(offsetSec || 0)) + '\n'); porDar = ''; }
+    });
+    let resto = '', base = 0, passou = false;
+    cp.stderr.on('data', (d) => {
+      if (!dur) { err += d.toString('utf8'); return; }
+      const linhas = (resto + d.toString('utf8')).split(/\r?\n/);
+      resto = linhas.pop();
+      for (const l of linhas) {
+        const tb = /^#tb 0: (\d+)\/(\d+)/.exec(l);
+        if (tb) { base = Number(tb[1]) / Number(tb[2]); continue; }
+        const q = /^0,\s*(-?\d+),\s*(-?\d+),/.exec(l);
+        if (!q) { if (l && l[0] !== '#') err += l + '\n'; continue; }
+        const seg = Math.floor(Number(q[1]) * base) - 1; // 1 s de folga: a fala pode vir logo a seguir à imagem
+        if (aoLer && !passou && seg > ss && seg > lidoAte) { lidoAte = seg; aoLer(`\nNOTE lido ${Math.min(seg, ss + dur)}\n\n`); }
+        if (!passou && base && Number(q[1]) * base >= ss + dur + 1) { passou = true; setTimeout(parar, 200); } // deixa sair as últimas falas
+      }
+    });
+    // «close» e não «exit»: só aí já chegou tudo o que o ffmpeg escreveu
+    cp.on('close', (c) => { clearTimeout(t); if (sinal) sinal.removeEventListener('abort', parar); const des = sinal && sinal.aborted; resolve({ code: des ? -2 : (passou ? 0 : c), stdout: out, stderr: des ? 'Cancelado' : err + resto }); });
     cp.on('error', (e) => { clearTimeout(t); resolve({ code: -1, stdout: '', stderr: e.message }); });
   });
 
@@ -281,7 +313,7 @@ async function extrairFaixaEmbutidaVtt({
       fs.writeFileSync(cacheFile, stdout, 'utf8');
     } catch {}
   }
-  return deslocarVtt(stdout, ss + Number(offsetSec || 0));
+  return deslocarVtt(stdout, Number(offsetSec || 0));
 }
 
 // ---------- Vídeos que o navegador não lê: sondar e adaptar (remux ou conversão) ----------
@@ -309,6 +341,8 @@ async function sondarFormato(videoUrl, authHeader, cacheKey = '') {
   try { j = JSON.parse(out); } catch {}
   if (!j) return { available: true, ffmpeg, ok: false };
   const streams = Array.isArray(j.streams) ? j.streams : [];
+  // Sem ler o ficheiro, o ffprobe responde «{}»: é uma falha, e não fica guardada (senão valia até fechar o Teldra)
+  if (!streams.length) return { available: true, ffmpeg, ok: false };
   const v = streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
   const r = {
     available: true,
@@ -323,6 +357,26 @@ async function sondarFormato(videoUrl, authHeader, cacheKey = '') {
   return r;
 }
 
+/** Onde começa a imagem completa (keyframe) igual ou anterior a este ponto do filme, em segundos; null se não souber. */
+async function pontoDeImagem(videoUrl, authHeader, sec) {
+  const ffprobe = encontrarFerramentaMedia('ffprobe');
+  if (!ffprobe) return null;
+  const args = ['-v', 'quiet', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0'];
+  if (authHeader) args.push('-headers', `Authorization: ${authHeader}\r\n`);
+  args.push('-read_intervals', `${Number(sec).toFixed(3)}%+#1`, videoUrl);
+  const out = await new Promise((resolve) => {
+    const cp = spawn(ffprobe, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    let buf = '';
+    const t = setTimeout(() => { try { cp.kill(); } catch {} resolve(''); }, 15000);
+    t.unref?.();
+    cp.stdout.on('data', (d) => { buf += d.toString('utf8'); });
+    cp.on('close', () => { clearTimeout(t); resolve(buf); });
+    cp.on('error', () => { clearTimeout(t); resolve(''); });
+  });
+  const n = parseFloat(out);
+  return Number.isFinite(n) ? Math.max(0, n) : null;
+}
+
 /**
  * Stream adaptado ao navegador. fmt: mp4 (fragmentado) ou webm.
  * v: copy | h264 | vp8   a: copy | aac | opus | none   start: segundos.
@@ -334,7 +388,9 @@ function criarStreamCompat({ videoUrl, authHeader, fmt = 'mp4', v = 'copy', a = 
   const args = ['-v', 'error', '-nostdin'];
   if (authHeader) args.push('-headers', `Authorization: ${authHeader}\r\n`);
   const ss = Number(startSec || 0);
-  if (ss > 0.5) args.push('-ss', ss.toFixed(2));
+  // Com a imagem copiada, o vídeo começa na imagem completa anterior ao ponto pedido; sem -noaccurate_seek, o som
+  // começava no ponto exato e o navegador tocava-o adiantado. O 0,2 compensa a folga que o ffmpeg desconta ao procurar.
+  if (ss > 0.5) args.push(...(v === 'copy' ? ['-noaccurate_seek', '-ss', (ss + 0.2).toFixed(3)] : ['-ss', ss.toFixed(3)]));
   args.push('-i', videoUrl, '-map', '0:v:0');
   if (a !== 'none') args.push('-map', `0:a:${Number(audioIndex) || 0}?`);
   args.push('-sn', '-dn', '-map_metadata', '-1');
@@ -418,5 +474,6 @@ module.exports = {
   deslocarVtt,
   listarFaixasEmbutidas,
   extrairFaixaEmbutidaVtt,
+  pontoDeImagem,
   criarStreamAudioFfmpeg,
 };

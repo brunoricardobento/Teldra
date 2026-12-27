@@ -1365,5 +1365,13 @@
  "A preparar as legendas embutidas (o Teldra lê o vídeo uma vez); aparecem na TV quando estiverem prontas.": "Preparando as legendas embutidas (o Teldra lê o vídeo uma vez); elas aparecem na TV quando estiverem prontas.",
  "A mudar a legenda na TV": "Mudando a legenda na TV",
  "Abre um vídeo, uma música ou uma foto e escolhe aqui a TV.": "Abra um vídeo, uma música ou uma foto e escolha a TV aqui.",
- "Abre primeiro um vídeo, uma música ou uma foto.": "Abra primeiro um vídeo, uma música ou uma foto."
+ "Abre primeiro um vídeo, uma música ou uma foto.": "Abra primeiro um vídeo, uma música ou uma foto.",
+ "A ligação à TV caiu. A ligar de novo…": "A conexão com a TV caiu. Reconectando…",
+ "A ler o disco «{}» pela primeira vez ({} mensagens). Os outros discos continuam a funcionar.": "Lendo o disco «{}» pela primeira vez ({} mensagens). Os outros discos continuam funcionando.",
+ "A pôr o disco «{}» no painel…": "Colocando o disco «{}» no painel…",
+ "A tirar o disco «{}» do painel…": "Tirando o disco «{}» do painel…",
+ "O disco já foi lido, mas entretanto escolheste outra ação.": "O disco já foi lido, mas nesse meio-tempo você escolheu outra ação.",
+ "⚠️ O Teldra não está a responder.": "⚠️ O Teldra não está respondendo.",
+ "O problema não é do vídeo. Feche esta janela e abra o Teldra outra vez pelo atalho.": "O problema não é o vídeo. Feche esta janela e abra o Teldra de novo pelo atalho.",
+ "Por segurança, o painel não abre programas nem scripts. Se confias neste ficheiro, abre-o pelo disco montado, no explorador de ficheiros.": "Por segurança, o painel não abre programas nem scripts. Se você confia neste arquivo, abra-o pelo disco montado, no explorador de arquivos."
 }

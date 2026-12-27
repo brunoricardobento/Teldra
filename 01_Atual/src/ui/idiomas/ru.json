@@ -1841,6 +1841,7 @@
  "Não foi possível transmitir": "Не удалось транслировать",
  "Transmissão parada": "Трансляция остановлена",
  "A ligação à TV foi perdida.": "Связь с телевизором потеряна.",
+ "A ligação à TV caiu. A ligar de novo…": "Соединение с телевизором прервалось. Подключаемся снова…",
  "TV: {}": "ТВ: {}",
  "◀ Anterior": "◀ Предыдущий",
  "Seguinte ▶": "Следующий ▶",
@@ -2830,5 +2831,14 @@
  "A preparar as legendas embutidas (o Teldra lê o vídeo uma vez); aparecem na TV quando estiverem prontas.": "Подготовка встроенных субтитров (Teldra читает видео один раз); они появятся на телевизоре, когда будут готовы.",
  "A mudar a legenda na TV": "Смена субтитров на телевизоре",
  "Abre um vídeo, uma música ou uma foto e escolhe aqui a TV.": "Откройте видео, песню или фото и выберите здесь телевизор.",
- "Abre primeiro um vídeo, uma música ou uma foto.": "Сначала откройте видео, песню или фото."
+ "Abre primeiro um vídeo, uma música ou uma foto.": "Сначала откройте видео, песню или фото.",
+ "A ler o disco «{}» pela primeira vez ({} mensagens). Os outros discos continuam a funcionar.": "Первое чтение диска «{}» (сообщений: {}). Остальные диски продолжают работать.",
+ "A pôr o disco «{}» no painel…": "Добавление диска «{}» на панель…",
+ "A tirar o disco «{}» do painel…": "Удаление диска «{}» с панели…",
+ "O disco já foi lido, mas entretanto escolheste outra ação.": "Диск прочитан, но тем временем вы выбрали другое действие.",
+ "Não consegui ler o disco \"{}\".": "Не удалось прочитать диск \"{}\".",
+ "⚠️ Não foi possível abrir este vídeo.": "⚠️ Не удалось открыть это видео.",
+ "⚠️ O Teldra não está a responder.": "⚠️ Teldra не отвечает.",
+ "O problema não é do vídeo. Feche esta janela e abra o Teldra outra vez pelo atalho.": "Дело не в видео. Закройте это окно и снова откройте Teldra ярлыком.",
+ "Por segurança, o painel não abre programas nem scripts. Se confias neste ficheiro, abre-o pelo disco montado, no explorador de ficheiros.": "В целях безопасности панель не открывает программы и скрипты. Если вы доверяете этому файлу, откройте его с подключённого диска в проводнике."
 }

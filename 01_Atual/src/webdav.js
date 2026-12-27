@@ -12,8 +12,9 @@ const path = require('path');
 const crypto = require('crypto');
 const { norm, parentOf, baseOf } = require('./index-store');
 const { ehProtegido, mimePorNome, construirMapaPastas } = require('./teledrive');
+const { cabecalhosDoFicheiro, CSP_FICHEIRO } = require('./tipos-seguros');
 const { ehLegenda, converterParaVtt } = require('./subtitles');
-const { encontrarFerramentaMedia, listarFaixasEmbutidas, extrairFaixaEmbutidaVtt, criarStreamAudioFfmpeg, sondarFormato, criarStreamCompat, deslocarVtt } = require('./media-subs');
+const { encontrarFerramentaMedia, listarFaixasEmbutidas, extrairFaixaEmbutidaVtt, criarStreamAudioFfmpeg, sondarFormato, criarStreamCompat, pontoDeImagem, deslocarVtt } = require('./media-subs');
 const { lerEtiquetasAudio, capaDaPasta } = require('./capas-audio');
 const { gerarMiniatura, videoLigado, miniaturaVideo, miniaturaVideoEmCache } = require('./miniaturas');
 const filaMini = require('./fila-miniaturas');
@@ -131,6 +132,7 @@ class DriveServer {
     this.ctrl = ctrl || null;
     this.server = null;
     this.port = 0;
+    this.noPainel = null; // disco secundário do painel: { id, servidor: () => o servidor que escuta } (server.js, ligarPainel)
     this.active = new Map();
     fs.mkdirSync(tmpDir, { recursive: true });
   }
@@ -286,7 +288,8 @@ class DriveServer {
     return false;
   }
 
-  async *_readPartRange(part, start, end) {
+  /** vivo(): false quando quem pediu já se foi embora (ex.: salto no vídeo); deixa de pedir mais ao Telegram. */
+  async *_readPartRange(part, start, end, vivo = null, calma = false) {
     if (part.backend === 'gdrive') {
       if (!this.gdrive) throw Object.assign(new Error('Google Drive desligado'), { code: 'ENOENT' });
       yield* this.gdrive.readRange(part, start, end);
@@ -303,7 +306,7 @@ class DriveServer {
       const bruta = { ...part, enc: false, size: part.guardado };
       yield* decifrarIntervalo({
         chaves, guardado: part.guardado, inicio: start, fim: end,
-        lerGuardado: (a, b) => this.storage.readRange(bruta, a, b),
+        lerGuardado: (a, b) => this.storage.readRange(bruta, a, b, vivo, calma),
         chaveCache: tagParte(part), cacheSal: chaveiro.cacheSal, cacheChave: chaveiro.cacheChave,
         // Abriu com outra chave: o índice fica a saber (selo «chave antiga» e «Atualizar cifra»).
         aoChave: (k) => {
@@ -316,7 +319,7 @@ class DriveServer {
       });
       return;
     }
-    yield* this.storage.readRange(part, start, end);
+    yield* this.storage.readRange(part, start, end, vivo, calma);
   }
 
   /**
@@ -325,6 +328,8 @@ class DriveServer {
    */
   criarBilhete(caminho) {
     const c = norm(caminho || '/');
+    const pai = this.noPainel && this.noPainel.servidor();
+    if (pai) return pai.criarBilhete('/_disco/' + this.noPainel.id + c);
     const m = /^\/_disco\/(-?[0-9]+)(\/.*)?$/.exec(c);
     let no = null;
     if (m) { const sub = this.subServidor && this.subServidor(m[1]); no = sub ? sub.index.get(norm(m[2] || '/')) : null; }
@@ -336,6 +341,20 @@ class DriveServer {
     const t = crypto.randomBytes(18).toString('hex');
     this.bilhetes.set(t, { caminho: c, expira: agora + 24 * 3600 * 1000 });
     return `http://127.0.0.1:${this.port}/_abrir/${t}/${encodeURIComponent(baseOf(c))}`;
+  }
+
+  /**
+   * Endereço local de um ficheiro, para o ffprobe e o ffmpeg. O servidor de um disco secundário do painel não
+   * escuta numa porta: lê-se pelo servidor principal, em /_disco/<id>/... (senão pediam à porta 0 e falhava tudo).
+   */
+  _enderecoMedia(caminho) {
+    const pai = this.noPainel && this.noPainel.servidor();
+    const srv = pai || this;
+    return {
+      url: `http://127.0.0.1:${srv.port}${pai ? '/_disco/' + this.noPainel.id : ''}${hrefOf(caminho, false)}`,
+      auth: srv.token ? `Bearer ${srv.token}` : '',
+      pronto: !!srv.port,
+    };
   }
 
   _cookieAuthed(req) {
@@ -405,6 +424,7 @@ class DriveServer {
   async _handle(req, res) {
     const u = this._urlOf(req);
     const p = this._pathOf(req);
+    res.setHeader('X-Content-Type-Options', 'nosniff'); // o navegador respeita o tipo, em vez de adivinhar HTML pelo conteúdo
 
     // Pedidos do painel (e de programas, como o explorador de ficheiros) passam à frente das miniaturas:
     // enquanto decorrem, não começa nenhuma miniatura nova (src/fila-miniaturas.js).
@@ -660,7 +680,7 @@ class DriveServer {
     const chave = `${node.path}:${node.size || 0}:${node.mtime || 0}`;
     const enviar = (mime, dados) => {
       if (res.writableEnded || res.destroyed) return;
-      res.writeHead(200, { 'Content-Type': mime, 'Content-Length': dados.length, 'Cache-Control': 'private, max-age=604800' });
+      res.writeHead(200, { 'Content-Type': mime, 'Content-Length': dados.length, 'Cache-Control': 'private, max-age=604800', 'Content-Security-Policy': CSP_FICHEIRO });
       res.end(dados);
     };
     const semMiniatura = () => { if (!res.writableEnded && !res.destroyed) { res.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'private, max-age=600' }); res.end(); } };
@@ -720,7 +740,7 @@ class DriveServer {
           await new Promise((resolve) => {
             const rq = http.get({ host: '127.0.0.1', port: this.port, path: hrefOf(node.path, false), headers: Object.assign({ 'X-Teldra-Interno': '1' }, this.token ? { Authorization: `Bearer ${this.token}` } : {}) }, (rr) => {
               if (rr.statusCode !== 200) { rr.resume(); semMiniatura(); return resolve(); }
-              res.writeHead(200, Object.assign({ 'Content-Type': g.mime, 'Cache-Control': 'private, max-age=604800' }, rr.headers['content-length'] ? { 'Content-Length': rr.headers['content-length'] } : {}));
+              res.writeHead(200, Object.assign({ 'Content-Type': g.mime, 'Cache-Control': 'private, max-age=604800', 'Content-Security-Policy': CSP_FICHEIRO }, rr.headers['content-length'] ? { 'Content-Length': rr.headers['content-length'] } : {}));
               rr.pipe(res);
               rr.on('end', resolve); rr.on('error', resolve); rr.on('close', resolve);
             });
@@ -1177,6 +1197,8 @@ class DriveServer {
         r.legendaNome = String(leg.nome || 'Legendas');
         const indice = leg.embutida;
         r.legendaEmbutida = {
+          // Só um bocado do filme, com os tempos do filme (o Chromecast recebe-as aos poucos)
+          janela: (sinal, de, dur) => extrairFaixaEmbutidaVtt({ videoUrl: origem, authHeader: '', subIndex: indice, startSec: de, durSec: dur, sinal, tempoMax: 0, rotulo: 'tv' }),
           chave: `${node.path}:${node.size || 0}:${node.mtime || 0}#${indice}`,
           atraso: desvio,
           extrair: (sinal) => extrairFaixaEmbutidaVtt({
@@ -1882,21 +1904,24 @@ class DriveServer {
       const vidBase = baseOf(videoPath);
       const vidStem = vidBase.slice(0, vidBase.length - path.extname(vidBase).length).toLowerCase();
       const sibs = this.index.list(dir).filter((n) => n.type === 'file' && ehLegenda(n.path));
+      // Num disco secundário, o caminho leva o disco: o painel e a TV pedem depois a legenda por ele
+      const noPainel = this.noPainel ? '/_disco/' + this.noPainel.id : '';
       const subs = sibs.map((n) => {
         const name = baseOf(n.path);
         const ext = path.extname(name).toLowerCase();
         const stem = name.slice(0, name.length - ext.length).toLowerCase();
         const exact = stem === vidStem || stem.startsWith(vidStem + '.') || stem.startsWith(vidStem + '_') || stem.startsWith(vidStem + '-');
-        return { path: n.path, name, ext, match: exact, size: n.size || 0 };
+        return { path: noPainel + n.path, name, ext, match: exact, size: n.size || 0 };
       }).sort((a, b) => (b.match ? 1 : 0) - (a.match ? 1 : 0) || a.name.localeCompare(b.name, 'pt'));
 
       let embedded = [];
       let audioTracks = [];
       let ffmpegAvailable = !!encontrarFerramentaMedia('ffmpeg');
       const vidNode = this.index.get(videoPath);
-      if (vidNode && vidNode.type === 'file' && this.port) {
-        const videoUrl = `http://127.0.0.1:${this.port}${hrefOf(vidNode.path, false)}`;
-        const authHdr = this.token ? `Bearer ${this.token}` : '';
+      const media = vidNode && vidNode.type === 'file' ? this._enderecoMedia(vidNode.path) : null;
+      if (media && media.pronto) {
+        const videoUrl = media.url;
+        const authHdr = media.auth;
         const cacheKey = `${vidNode.path}:${vidNode.size || 0}:${vidNode.mtime || 0}`;
         try {
           const emb = await listarFaixasEmbutidas(videoUrl, authHdr, cacheKey);
@@ -1922,7 +1947,7 @@ class DriveServer {
       const info = await this._etiquetasAudio(node);
       if (p === '/_api/audio-capa') {
         if (!info.capa) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end(); }
-        res.writeHead(200, { 'Content-Type': info.capa.mime, 'Content-Length': info.capa.dados.length, 'Cache-Control': 'private, max-age=86400' });
+        res.writeHead(200, { 'Content-Type': info.capa.mime, 'Content-Length': info.capa.dados.length, 'Cache-Control': 'private, max-age=86400', 'Content-Security-Policy': CSP_FICHEIRO });
         return res.end(info.capa.dados);
       }
       let pasta = null;
@@ -1935,9 +1960,18 @@ class DriveServer {
     if (p === '/_api/media-info' && req.method === 'GET') {
       const vidNode = this.index.get(norm(u.searchParams.get('path') || ''));
       if (!vidNode || vidNode.type !== 'file') return this._json(res, 404, { error: 'Vídeo não encontrado' });
-      const videoUrl = `http://127.0.0.1:${this.port}${hrefOf(vidNode.path, false)}`;
-      const info = await sondarFormato(videoUrl, this.token ? `Bearer ${this.token}` : '', `${vidNode.path}:${vidNode.size || 0}:${vidNode.mtime || 0}`);
+      const media = this._enderecoMedia(vidNode.path);
+      const info = await sondarFormato(media.url, media.auth, `${vidNode.path}:${vidNode.size || 0}:${vidNode.mtime || 0}`);
       return this._json(res, 200, info);
+    }
+
+    if (p === '/_api/video-ponto' && req.method === 'GET') {
+      const vidNode = this.index.get(norm(u.searchParams.get('path') || ''));
+      if (!vidNode || vidNode.type !== 'file') return this._json(res, 404, { error: 'Vídeo não encontrado' });
+      const start = Math.max(0, Number(u.searchParams.get('start')) || 0);
+      const media = this._enderecoMedia(vidNode.path);
+      const inicio = await pontoDeImagem(media.url, media.auth, start);
+      return this._json(res, 200, { inicio: inicio == null ? start : inicio });
     }
 
     if (p === '/_api/video-compat' && req.method === 'GET') {
@@ -1945,11 +1979,12 @@ class DriveServer {
       if (!vidNode || vidNode.type !== 'file') return this._json(res, 404, { error: 'Vídeo não encontrado' });
       const pick = (k, ok, def) => { const x = u.searchParams.get(k); return ok.includes(x) ? x : def; };
       const fmt = pick('fmt', ['mp4', 'webm'], 'mp4');
+      const media = this._enderecoMedia(vidNode.path);
       let cp;
       try {
         cp = criarStreamCompat({
-          videoUrl: `http://127.0.0.1:${this.port}${hrefOf(vidNode.path, false)}`,
-          authHeader: this.token ? `Bearer ${this.token}` : '',
+          videoUrl: media.url,
+          authHeader: media.auth,
           fmt,
           v: pick('v', ['copy', 'h264', 'vp8'], 'copy'),
           a: pick('a', ['copy', 'aac', 'opus', 'none'], 'copy'),
@@ -1975,8 +2010,7 @@ class DriveServer {
       const startSec = Number(u.searchParams.get('start') || 0);
       const vidNode = this.index.get(videoPath);
       if (!vidNode || vidNode.type !== 'file') return this._json(res, 404, { error: 'Vídeo não encontrado' });
-      const videoUrl = `http://127.0.0.1:${this.port}${hrefOf(vidNode.path, false)}`;
-      const authHdr = this.token ? `Bearer ${this.token}` : '';
+      const { url: videoUrl, auth: authHdr } = this._enderecoMedia(vidNode.path);
       const cp = criarStreamAudioFfmpeg({ videoUrl, authHeader: authHdr, audioIndex, startSec });
       res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
       const cleanup = () => { try { cp.kill('SIGKILL'); } catch {} };
@@ -1994,13 +2028,13 @@ class DriveServer {
       const durSec = Number(u.searchParams.get('dur') || 0);
       const vidNode = this.index.get(videoPath);
       if (!vidNode || vidNode.type !== 'file') return this._json(res, 404, { error: 'Vídeo não encontrado' });
-      const videoUrl = `http://127.0.0.1:${this.port}${hrefOf(vidNode.path, false)}`;
-      const authHdr = this.token ? `Bearer ${this.token}` : '';
+      const { url: videoUrl, auth: authHdr } = this._enderecoMedia(vidNode.path);
       const cacheKey = `${vidNode.path}:${vidNode.size || 0}:${vidNode.mtime || 0}`;
       // O leitor desistiu (fechado, saltou para outro ponto): o ffmpeg para logo e a leitura sai da caixa das transferências
       const ac = new AbortController();
       let acabou = false;
       res.on('close', () => { if (!acabou) ac.abort(); });
+      const cabecalho = { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-store' };
       const vtt = await extrairFaixaEmbutidaVtt({
         sinal: ac.signal,
         videoUrl,
@@ -2011,9 +2045,21 @@ class DriveServer {
         durSec,
         cacheKey,
         cacheDir: path.join(this.tmpDir, '..', 'previas'),
+        // parcial=1: cada fala segue para o leitor mal é lida, sem esperar pelo resto do bocado
+        aoLer: u.searchParams.get('parcial') === '1' ? (texto) => {
+          if (ac.signal.aborted) return;
+          if (!res.headersSent) res.writeHead(200, cabecalho);
+          res.write(texto);
+        } : null,
+      }).catch((e) => {
+        if (!res.headersSent) throw e;
+        res.destroy(); // já tinha começado a responder: o leitor vê a leitura cortada e tenta outra vez
+        return null;
       });
       acabou = true;
-      res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-store' });
+      if (vtt === null) return;
+      if (res.headersSent) return res.end();
+      res.writeHead(200, cabecalho);
       return res.end(vtt);
     }
 
@@ -2311,6 +2357,7 @@ class DriveServer {
         versaoIndice: this.metaInfo.versaoIndice || 0,
         gdriveLigacao: this._estadoGoogle(),
         releitura: !!this.metaInfo.releituraEmCurso,
+        leiturasDiscos: this.ctrl && this.ctrl.leiturasEmCurso ? this.ctrl.leiturasEmCurso() : [],
         perguntasConversao: conversao.listaPerguntas(),
         envioDoPc: this._envioDoPc ? this._envioDoPc.estado() : null,
         pendentesRclone: this.ctrl && this.ctrl.pendentesResumo ? (() => { try { return this.ctrl.pendentesResumo(); } catch { return []; } })() : [],
@@ -2348,8 +2395,8 @@ class DriveServer {
       const node = this.index.get(norm(u.searchParams.get('path') || ''));
       if (!node || node.type !== 'file') return this._json(res, 404, { error: 'Vídeo não encontrado' });
       if (!conversao.disponivel()) return this._json(res, 200, { ok: false });
-      const videoUrl = `http://127.0.0.1:${this.port}${hrefOf(node.path, false)}`;
-      const f = await sondarFormato(videoUrl, this.token ? `Bearer ${this.token}` : '', `${node.path}:${node.size || 0}:${node.mtime || 0}`);
+      const media = this._enderecoMedia(node.path);
+      const f = await sondarFormato(media.url, media.auth, `${node.path}:${node.size || 0}:${node.mtime || 0}`);
       if (!f || !f.ok || !f.video) return this._json(res, 200, { ok: false });
       const streams = [{ codec_type: 'video', codec_name: f.video.codec, profile: f.video.profile, pix_fmt: f.video.pixFmt, height: f.video.height },
         ...f.audio.map((a) => ({ codec_type: 'audio', codec_name: a.codec }))];
@@ -2803,7 +2850,8 @@ class DriveServer {
       }
     }
     const headers = {
-      'Content-Type': node.mime || mimePorNome(node.path),
+      // Um documento da Google sai convertido por nós: o tipo é o da conversão, e não o que o nome sugere
+      ...cabecalhosDoFicheiro(isGdoc ? '' : node.path, node.mime),
       'Accept-Ranges': isGdoc ? 'none' : 'bytes',
       'Last-Modified': new Date(node.mtime || Date.now()).toUTCString(),
       ETag: `"${(node.parts || []).map(tagParte).join('-')}-${size}"`,
@@ -2834,6 +2882,7 @@ class DriveServer {
     let aborted = false;
     // Leituras do próprio servidor (miniaturas) não enchem a lista de transferências do painel
     const interno = req.headers['x-teldra-interno'] === '1';
+    const calma = req.headers['x-teldra-calma'] === '1'; // legendas internas: o vídeo passa à frente
     const rotuloTv = req.headers['x-teldra-rotulo'] === 'tv'; // leituras da transmissão para a TV (src/transmitir.js)
     const t = interno ? { done: 0, interno: true } : this._track(rotuloTv ? 'a transmitir' : 'a descarregar', baseOf(node.path), isGdoc ? 0 : (end - start + 1), () => {
       aborted = true;
@@ -2857,7 +2906,7 @@ class DriveServer {
         if (partEnd >= start && partStart <= end) {
           const s = Math.max(start, partStart) - partStart;
           const e = Math.min(end, partEnd) - partStart;
-          for await (const buf of this._readPartRange(part, s, e)) {
+          for await (const buf of this._readPartRange(part, s, e, () => !aborted, calma)) {
             if (aborted) break;
             t.done += buf.length;
             if (Date.now() - (t.aviso || 0) > 1000) { t.aviso = Date.now(); this.onActivity(); }
@@ -2873,7 +2922,7 @@ class DriveServer {
       }
       res.end();
     } catch (e) {
-      if (!interno) this.log('Falha ao ler', node.path, e.message);
+      if (!interno && !aborted) this.log('Falha ao ler', node.path, e.message); // quem pediu já se foi embora: não é uma falha
       res.destroy(e);
     } finally { if (!interno) this._untrack(t); }
   }

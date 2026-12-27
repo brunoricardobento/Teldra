@@ -328,6 +328,18 @@ async function descartarPendentesRclone(sub, jaPerguntado) {
 }
 
 // ---------- Vigiar as transferências sempre ----------
+/** Discos lidos pela primeira vez neste PC: um aviso por disco, com o andamento, até a leitura acabar. */
+const avisosLeituraDisco = new Map();
+function mostrarLeiturasDiscos(lista) {
+  const vivos = new Set();
+  (lista || []).forEach(function (l) {
+    vivos.add(l.id);
+    const msg = tx('A ler o disco «{}» pela primeira vez ({} mensagens). Os outros discos continuam a funcionar.', l.nome, l.lidas);
+    const a = avisosLeituraDisco.get(l.id);
+    if (a) a.texto(msg); else avisosLeituraDisco.set(l.id, avisoEspera(msg, 'leitura:' + l.id));
+  });
+  avisosLeituraDisco.forEach(function (a, id) { if (!vivos.has(id)) { a.fim(); avisosLeituraDisco.delete(id); } });
+}
 let vigiaTransf = { ocupado: false, ultimo: 0, tinhaTrabalho: false, montagens: undefined };
 async function lerTransferencias() {
   if (vigiaTransf.ocupado) return;
@@ -338,6 +350,7 @@ async function lerTransferencias() {
     state.envios = r.envios || null;
     state.flood = r.flood || null;
     state.pendentesRclone = r.pendentesRclone || [];
+    mostrarLeiturasDiscos(r.leiturasDiscos);
     await vigiarLigacaoGoogle(r.gdriveLigacao);
     try { mostrarPerguntaPendentes(); } catch (e) {}
     for (const so of (r.operacoes || [])) {
@@ -376,6 +389,7 @@ async function lerTransferencias() {
     vigiaTransf.tinhaTrabalho = temTrabalho;
     vigiaTransf.falhas = 0;
   } catch (e) {
+    mostrarLeiturasDiscos([]);
     vigiaTransf.montagens = undefined; // servidor em baixo (ex.: Reiniciar): ao voltar, o estado dos discos é relido
     // Servidor sem responder: as leituras dele já não existem; não deixar linhas «baixando» congeladas no painel
     vigiaTransf.falhas = (vigiaTransf.falhas || 0) + 1;

@@ -481,7 +481,7 @@ async function openStandalonePopup(mode, popPath) {
   const bodyHtml = isImg
     ? htmlVisorImagem(popPath)
     : (isFrame
-      ? '<iframe src="' + url + '"></iframe>'
+      ? '<iframe' + (ext === 'pdf' ? '' : ' sandbox=""') + ' src="' + url + '"></iframe>'
       : `<div class="empty"><div style="font-size:52px">📄</div><h3 translate="no">${esc(fname)}</h3><p>${txH('Este tipo de ficheiro não tem pré-visualização embutida direta.')}</p><div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap"><a class="btn primary" href="${url}" target="_blank" rel="noopener">${txH('🌐 Abrir direto')}</a><a class="btn ok" href="${url}?download=1" download="${esc(fname)}">${txH('↓ Descarregar')}</a></div></div>`);
   sv.innerHTML = `<div class="sv-hd"><b translate="no" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📄 ${esc(fname)}</b><div style="display:flex;gap:8px;align-items:center">${(isImg ? `<button class="btn sm" data-cast-btn onclick="abrirTransmitir(event)" title="${txH('Transmitir para a TV (Chromecast ou DLNA)')}">${ICONE_CAST} <span>${txH('Transmitir')}</span></button>` : '')}<a class="btn primary sm" href="${url}?download=1" download="${esc(fname)}">${txH('↓ Descarregar')}</a><button class="btn sm" onclick="window.close()">✕</button></div></div><div class="sv-bd">${bodyHtml}</div>`;
   sv.classList.add('show');

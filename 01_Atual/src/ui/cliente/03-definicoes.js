@@ -398,9 +398,13 @@ async function juntarDiscosSecundarios(data, qs) {
   data.items = items;
 }
 async function painelDisco(id, ligar) {
-  await api('/_api/canais/painel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id, ligar: !!ligar }) });
-  await loadStatus();
-  await loadList();
+  const d = (state.discos || []).find(function (x) { return x.id === id; });
+  const nome = d ? d.nome : '';
+  return emCurso(ligar ? tx('A pôr o disco «{}» no painel…', nome) : tx('A tirar o disco «{}» do painel…', nome), async function () {
+    await api('/_api/canais/painel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id, ligar: !!ligar }) });
+    await loadStatus();
+    await loadList();
+  }, 'painel:' + (ligar ? 'por:' : 'tirar:') + id);
 }
 
 // ---------- Barra lateral: todos os discos do Telegram ----------

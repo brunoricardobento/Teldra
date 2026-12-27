@@ -257,9 +257,13 @@ function pedir(port, metodo, url, corpo, { cortarAos = null } = {}) {
         });
         let t = null;
         for (let i = 0; i < 100 && !t; i++) { t = [...ctx.srv.active.values()].find((x) => x.direto); if (!t) await esperar(10); }
-        for (let i = 0; i < 100 && !ctx.est.porFluxo; i++) await esperar(10);
+        // Wait for the first part to be in the channel, not just started: before that the newest message is
+        // folders.json, the ghost below pointed at it, and nothing ever deletes that one (failed 1 in 10).
+        const primeira = () => [...ctx.msgs].find(([, m]) => /\.0\.part$/.test(m.name));
+        for (let i = 0; i < 500 && !primeira(); i++) await esperar(10);
+        assert.ok(primeira(), 'a primeira parte chegou ao canal');
         // The channel scan sees the part that went up as an incomplete file, as in Bruno's «2/6p».
-        const idSubido = Math.max(...ctx.msgs.keys());
+        const idSubido = primeira()[0];
         ctx.ponte.estado.ficheiros.fantasma = { id: 'fantasma', n: 'c.bin', p: 'X', m: 'application/octet-stream', s: 260000, pc: 3, partes: { 0: { msgId: idSubido, size: 100000, offset: 0 } } };
         ctx.ponte.aplicar(ctx.index);
         assert.ok(ctx.index.get('/X/c.bin'));

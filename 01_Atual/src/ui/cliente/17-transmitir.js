@@ -188,16 +188,17 @@ function desenharPopTransmitir() {
   h += '<div id="castAgora">' + htmlAgoraTransmitir() + '</div>';
   h += htmlFirewallTransmitir();
   if (aProcurar) h += `<div class="cast-pop-msg">${txH('A procurar aparelhos na rede…')}</div>`;
+  // O id vai em data-cast-id e nunca dentro do onclick: o navegador desfaz o &#39; e o texto da TV passava a código
   for (const a of lista) {
     const atual = agora && agora.aparelho && agora.aparelho.id === a.id;
-    h += '<div class="cast-linha"><button class="cast-dev' + (atual ? ' on' : '') + (a.semResposta ? ' cast-off' : '') + '" onclick="transmitirPara(\'' + esc(a.id).replace(/'/g, '&#39;') + '\')">'
+    h += '<div class="cast-linha"><button class="cast-dev' + (atual ? ' on' : '') + (a.semResposta ? ' cast-off' : '') + '" data-cast-id="' + esc(a.id) + '" onclick="transmitirPara(this.dataset.castId)">'
       + '<span class="cast-ico">' + (a.tipo === 'chromecast' ? (a.video ? '📺' : '🔊') : '🖥️') + '</span>'
       + '<span class="cast-nm"><span translate="no">' + esc(a.nome) + '</span><small>' + (a.tipo === 'chromecast' ? 'Chromecast' : 'DLNA') + (a.modelo ? ' · <span translate="no">' + esc(a.modelo) + '</span>' : '') + '</small></span>'
       + (atual ? '<span class="cast-ok">✓</span>' : '') + '</button>'
-      + (a.guardada ? `<button class="btn sm" onclick="removerTvGuardada('${esc(a.id).replace(/'/g, '&#39;')}')" title="${txH('Remover esta TV da lista')}">✕</button>` : '') + '</div>';
+      + (a.guardada ? `<button class="btn sm" data-cast-id="${esc(a.id)}" onclick="removerTvGuardada(this.dataset.castId)" title="${txH('Remover esta TV da lista')}">✕</button>` : '') + '</div>';
     if (a.semResposta) h += `<div class="cast-pop-msg small cast-erro">${esc(tx(a.semResposta))}</div>`;
   }
-  if (cast.erroProcura) h += `<div class="cast-pop-msg cast-erro">${txH('A procura falhou: {}', tx(cast.erroProcura))}</div>`;
+  if (cast.erroProcura) h += `<div class="cast-pop-msg cast-erro">${txH('A procura falhou: {}', esc(tx(cast.erroProcura)))}</div>`;
   else if (!aProcurar && !lista.length) {
     h += `<div class="cast-pop-msg">${txH('Não encontrei nenhum aparelho.')}<br>${txH('Confirma que a TV (ou o Chromecast) está ligada e na mesma rede que este PC.')}</div>`;
   }
@@ -211,13 +212,27 @@ function desenharPopTransmitir() {
   if (campo && !campo.disabled) { campo.focus(); campo.setSelectionRange(cursor.a, cursor.b); }
 }
 
+/**
+ * Numa TV DLNA (Samsung…), a legenda interna obriga a ler o filme todo e a recarregar o vídeo a meio: só vai se for
+ * escolhida. A que o Teldra ligou sozinho fica no PC.
+ */
+function legendaFicaNoPc(aparelhoId) {
+  const ap = cast.lista.find((a) => a.id === aparelhoId) || cast.aparelho;
+  return !!ap && ap.tipo === 'dlna' && !!player.subPorOmissao && (player.activeSubPath || '').startsWith('embedded:');
+}
+function largarLegendaPorOmissao(aparelhoId) {
+  if (!legendaFicaNoPc(aparelhoId)) return;
+  player.activeSubPath = ''; player.subPorOmissao = false;
+  sincronizarMenuLegendas(''); // o menu mostra o que a TV tem: desligadas
+}
+
 /** Monta o pedido para o servidor com o item atual (tempo, faixa de som e legendas do leitor). */
 function corpoTransmitir(aparelhoId, alvo, inicio) {
   // «painel»: o caminho tal como o painel o conhece (com o disco), para a barra reabrir o ficheiro certo
-  const corpo = { aparelho: aparelhoId, caminho: alvo.item.path, tipo: alvo.tipo, inicio: Math.max(0, inicio || 0), painel: { caminho: alvo.item.path, legenda: alvo.tipo === 'video' ? player.activeSubPath || '' : '' } };
+  const sp = legendaFicaNoPc(aparelhoId) ? '' : player.activeSubPath || '';
+  const corpo = { aparelho: aparelhoId, caminho: alvo.item.path, tipo: alvo.tipo, inicio: Math.max(0, inicio || 0), painel: { caminho: alvo.item.path, legenda: alvo.tipo === 'video' ? sp : '' } };
   if (alvo.tipo === 'video') {
     if (player.activeAudio !== '' && player.activeAudio != null) corpo.faixaAudio = Number(player.activeAudio) || 0;
-    const sp = player.activeSubPath || '';
     if (sp.startsWith('embedded:')) {
       const idx = Number(sp.slice('embedded:'.length));
       const meta = (player.embeddedSubs || []).find((e) => e.subIndex === idx);
@@ -250,6 +265,7 @@ async function transmitirPara(aparelhoId) {
     const r = await emCurso(tx('A ligar a «{}»', ap.nome), () => api('/_api/transmitir/iniciar', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpoTransmitir(ap.id, alvo, inicio)),
     }), 'transmitir');
+    if (r.ativo) largarLegendaPorOmissao(ap.id);
     if (r.ativo) entrarModoTransmitir(ap, alvo, r); // senão, foi cancelado a meio
   } catch (e) {
     await janelaEscolha({ titulo: tx('Não foi possível transmitir'), texto: esc(e.message || String(e)), botoes: [{ id: 'ok', texto: 'OK', principal: true }] });
@@ -266,9 +282,9 @@ function entrarModoTransmitir(ap, alvo, r) {
   if (alvo.tipo !== 'image') {
     // O PC deixa de tocar (e de converter) enquanto a TV toca
     if (typeof videoCompatPararMedicao === 'function') videoCompatPararMedicao();
+    clearVideoTracks(); // antes de largar o vídeo: a fala à vista ficava presa no ecrã ao voltar ao PC
     const el = player.el;
     if (el) { el.pause(); el.removeAttribute('src'); el.load?.(); }
-    clearVideoTracks();
   }
   aplicarEstadoTransmitir(r);
   desenharCapaTransmitir();
@@ -451,6 +467,7 @@ async function transmitirItem(it, inicio) {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpoTransmitir(cast.aparelho.id, alvo, inicio || 0)),
     }), 'transmitir:' + it.path); // outro ficheiro a seguir não espera por este: o servidor larga o anterior
     if (!cast.ativo || !r.ativo) return;
+    largarLegendaPorOmissao(cast.aparelho.id);
     cast.seq = r.seq || cast.seq;
     aplicarEstadoTransmitir(r);
     desenharCapaTransmitir();

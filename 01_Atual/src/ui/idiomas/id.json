@@ -1841,6 +1841,7 @@
  "Não foi possível transmitir": "Tidak bisa mentransmisikan",
  "Transmissão parada": "Transmisi dihentikan",
  "A ligação à TV foi perdida.": "Koneksi ke TV terputus.",
+ "A ligação à TV caiu. A ligar de novo…": "Koneksi ke TV terputus. Menyambungkan kembali…",
  "TV: {}": "TV: {}",
  "◀ Anterior": "◀ Sebelumnya",
  "Seguinte ▶": "Berikutnya ▶",
@@ -2830,5 +2831,14 @@
  "A preparar as legendas embutidas (o Teldra lê o vídeo uma vez); aparecem na TV quando estiverem prontas.": "Menyiapkan subtitle bawaan (Teldra membaca video satu kali); subtitle muncul di TV setelah siap.",
  "A mudar a legenda na TV": "Mengganti subtitle di TV",
  "Abre um vídeo, uma música ou uma foto e escolhe aqui a TV.": "Buka video, lagu, atau foto lalu pilih TV di sini.",
- "Abre primeiro um vídeo, uma música ou uma foto.": "Buka video, lagu, atau foto terlebih dahulu."
+ "Abre primeiro um vídeo, uma música ou uma foto.": "Buka video, lagu, atau foto terlebih dahulu.",
+ "A ler o disco «{}» pela primeira vez ({} mensagens). Os outros discos continuam a funcionar.": "Membaca disk «{}» untuk pertama kali ({} pesan). Disk lain tetap berfungsi.",
+ "A pôr o disco «{}» no painel…": "Menambahkan disk «{}» ke panel…",
+ "A tirar o disco «{}» do painel…": "Menghapus disk «{}» dari panel…",
+ "O disco já foi lido, mas entretanto escolheste outra ação.": "Disk sudah dibaca, tetapi sementara itu Anda memilih tindakan lain.",
+ "Não consegui ler o disco \"{}\".": "Tidak dapat membaca disk \"{}\".",
+ "⚠️ Não foi possível abrir este vídeo.": "⚠️ Video ini tidak dapat dibuka.",
+ "⚠️ O Teldra não está a responder.": "⚠️ Teldra tidak merespons.",
+ "O problema não é do vídeo. Feche esta janela e abra o Teldra outra vez pelo atalho.": "Masalahnya bukan pada video. Tutup jendela ini lalu buka lagi Teldra dari pintasan.",
+ "Por segurança, o painel não abre programas nem scripts. Se confias neste ficheiro, abre-o pelo disco montado, no explorador de ficheiros.": "Demi keamanan, panel tidak membuka program atau skrip. Jika Anda memercayai file ini, buka dari disk yang terpasang, di penjelajah file."
 }

@@ -54,6 +54,9 @@ const CHANNEL_MARK = '#teledisco-v1';
 const INDEX_FILE_NAME = 'teledisco-indice.json';
 const CHUNK = 1024 * 1024; // 1 MiB por requisição (máximo do upload.GetFile)
 const PARALLEL = 4;
+const RECENTES = 32; // pedaços de 1 MiB em memória
+const PEDACOS_URGENTES = 8; // os primeiros MB de uma leitura são os que põem o vídeo a andar; o resto é avanço
+const ESPERA_CALMA_MS = 6000;
 // Depois de um FloodWait, os workers dobram a cada 2 minutos sem novo FloodWait (1 → 2 → 4 → 8).
 const PASSO_RECUPERACAO_MS = 2 * 60 * 1000;
 // Criar mensagens (cada ficheiro enviado é uma): em média 1 por segundo, com folga para 5 seguidas.
@@ -1087,6 +1090,7 @@ class TelegramStorage {
         if (e.code === 'ENOENT') throw e;
         if (m.startsWith('FILE_REFERENCE')) { state.refRefresh = true; continue; }
         if (e.newDc || m.startsWith('FILE_MIGRATE')) { state.dcId = e.newDc; continue; }
+        if (e.seconds && this.floodState) this._floodLeitura(e.seconds, 'GetFile'); // esperava em silêncio: um vídeo parado não tinha explicação no registo
         if (e.seconds) { await new Promise((r) => setTimeout(r, Math.min(e.seconds, 30) * 1000)); continue; }
         if (attempt < 4) { await new Promise((r) => setTimeout(r, 500 * (attempt + 1))); continue; }
         throw e;
@@ -1150,6 +1154,27 @@ class TelegramStorage {
     if (offset === 0 && this.previas) this._anotarRegiao(part, buf);
     if (this._cacheavel(part, offset)) this.previas.gravar(this._chavePrev(part), offset, buf).catch(() => {});
     return buf;
+  }
+
+  /**
+   * Os últimos pedaços lidos ficam uns instantes em memória. Depois de um salto, a imagem, o som e as legendas são lidos
+   * por programas diferentes no mesmo sítio do filme: sem isto, cada um pedia ao Telegram os mesmos pedaços.
+   */
+  _pedaco(part, offset, state) {
+    const rec = this._recentes || (this._recentes = new Map());
+    const k = this._chavePrev(part) + '@' + offset;
+    let p = rec.get(k);
+    if (p) rec.delete(k); // volta a entrar como o mais recente
+    else {
+      p = this._trecho(part, offset, state);
+      p.catch(() => { if (rec.get(k) === p) rec.delete(k); }); // um que falhou pede-se de novo
+    }
+    rec.set(k, p);
+    while (rec.size > RECENTES) rec.delete(rec.keys().next().value);
+    clearTimeout(this._recentesFim);
+    this._recentesFim = setTimeout(() => rec.clear(), 60000); // parado há um minuto: liberta a memória
+    this._recentesFim.unref?.();
+    return p;
   }
 
   /**
@@ -1219,7 +1244,9 @@ class TelegramStorage {
   }
 
   /** Lê bytes [start, end] (inclusivo) de uma parte. Gerador assíncrono de Buffers, com downloads em paralelo. */
-  async *readRange(part, start, end) {
+  // calma: leitura que não pode atrasar as outras (legendas internas de um vídeo que está a dar). Pede menos
+  // de cada vez e espera que as outras arranquem, no máximo ESPERA_CALMA_MS por pedaço para não parar de todo.
+  async *readRange(part, start, end, vivo = null, calma = false) {
     if (end < start) return;
     const first = Math.floor(start / CHUNK) * CHUNK;
     const offsets = [];
@@ -1230,12 +1257,29 @@ class TelegramStorage {
     // O Windows lê só o começo de dezenas de arquivos para montar ícones/miniaturas: 1 pedaço por vez
     // até ficar claro que é uma leitura contínua (cópia/vídeo), aí baixa 4 em paralelo.
     let paralelo = 1, lidos = 0;
-    const launch = () => { while (pending.length < paralelo && next < offsets.length) { const o = offsets[next++]; pending.push({ o, p: this._trecho(part, o, state) }); } };
+    const pedir = async (o) => {
+      for (const t = Date.now(); this._urgentes > 0 && Date.now() - t < ESPERA_CALMA_MS && (!vivo || vivo());) await new Promise((r) => setTimeout(r, 50));
+      return vivo && !vivo() ? Buffer.alloc(0) : this._pedaco(part, o, state);
+    };
+    const launch = () => { while (pending.length < paralelo && next < offsets.length) {
+      const o = offsets[next++];
+      const p = calma ? pedir(o) : this._pedaco(part, o, state);
+      if (!calma && next <= PEDACOS_URGENTES) {
+        this._urgentes = (this._urgentes || 0) + 1;
+        const chegou = () => { this._urgentes--; };
+        p.then(chegou, chegou);
+      }
+      // Um pedaço adiantado pode falhar antes de chegar a sua vez (ou depois de o leitor fechar): sem isto o Node
+      // dava o erro por não tratado e o servidor terminava. O `await p` abaixo continua a entregá-lo a quem lê.
+      p.catch(() => {});
+      pending.push({ o, p });
+    } };
     launch();
     while (pending.length) {
       const { o, p } = pending.shift();
       let buf = await p;
-      if (++lidos >= 2) paralelo = PARALLEL;
+      if (vivo && !vivo()) return; // quem pediu já se foi embora: não pede os pedaços seguintes
+      if (++lidos >= 2) paralelo = calma ? PARALLEL / 2 : PARALLEL;
       launch();
       const s = Math.max(start - o, 0);
       const e = Math.min(end - o + 1, buf.length);

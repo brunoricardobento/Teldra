@@ -126,7 +126,7 @@ function esconderLateral(sim) {
 function normalizarVista(v) {
   if (v === 'grid') return 'miniaturas';
   if (v === 'list') return 'detalhes';
-  return ['detalhes', 'miniaturas', 'icones'].indexOf(v) >= 0 ? v : 'miniaturas';
+  return ['detalhes', 'miniaturas', 'icones'].indexOf(v) >= 0 ? v : 'detalhes'; // sem escolha guardada: Detalhes
 }
 function setView(v) {
   state.view = normalizarVista(v);

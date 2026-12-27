@@ -1841,6 +1841,7 @@
  "Não foi possível transmitir": "No se pudo enviar",
  "Transmissão parada": "Envío detenido",
  "A ligação à TV foi perdida.": "Se perdió la conexión con la TV.",
+ "A ligação à TV caiu. A ligar de novo…": "Se cortó la conexión con la TV. Volviendo a conectar…",
  "TV: {}": "TV: {}",
  "◀ Anterior": "◀ Anterior",
  "Seguinte ▶": "Siguiente ▶",
@@ -2830,5 +2831,14 @@
  "A preparar as legendas embutidas (o Teldra lê o vídeo uma vez); aparecem na TV quando estiverem prontas.": "Preparando los subtítulos incrustados (Teldra lee el vídeo una vez); aparecen en la TV cuando están listos.",
  "A mudar a legenda na TV": "Cambiando los subtítulos en la TV",
  "Abre um vídeo, uma música ou uma foto e escolhe aqui a TV.": "Abre un vídeo, una canción o una foto y elige aquí la TV.",
- "Abre primeiro um vídeo, uma música ou uma foto.": "Abre primero un vídeo, una canción o una foto."
+ "Abre primeiro um vídeo, uma música ou uma foto.": "Abre primero un vídeo, una canción o una foto.",
+ "A ler o disco «{}» pela primeira vez ({} mensagens). Os outros discos continuam a funcionar.": "Leyendo el disco «{}» por primera vez ({} mensajes). Los demás discos siguen funcionando.",
+ "A pôr o disco «{}» no painel…": "Añadiendo el disco «{}» al panel…",
+ "A tirar o disco «{}» do painel…": "Quitando el disco «{}» del panel…",
+ "O disco já foi lido, mas entretanto escolheste outra ação.": "El disco ya se leyó, pero entretanto elegiste otra acción.",
+ "Não consegui ler o disco \"{}\".": "No se pudo leer el disco \"{}\".",
+ "⚠️ Não foi possível abrir este vídeo.": "⚠️ No se pudo abrir este vídeo.",
+ "⚠️ O Teldra não está a responder.": "⚠️ Teldra no responde.",
+ "O problema não é do vídeo. Feche esta janela e abra o Teldra outra vez pelo atalho.": "El problema no es el vídeo. Cierra esta ventana y vuelve a abrir Teldra desde el acceso directo.",
+ "Por segurança, o painel não abre programas nem scripts. Se confias neste ficheiro, abre-o pelo disco montado, no explorador de ficheiros.": "Por seguridad, el panel no abre programas ni scripts. Si confías en este archivo, ábrelo desde el disco montado, en el explorador de archivos."
 }

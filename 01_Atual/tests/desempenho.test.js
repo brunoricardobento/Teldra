@@ -98,6 +98,48 @@ t('Mover/renomear uma pasta e apagá-la (Reciclagem e definitivo) não releem o 
   d.apagarDir();
 });
 
+t('Moving or renaming a folder full of files edits no captions, and another PC still finds every file', async () => {
+  const d = discoFalso();
+  await d.p.criarPasta('/Fotos/Sub', d.idx);
+  await d.p.criarPasta('/Imagens', d.idx);
+  for (let i = 0; i < 20; i++) await d.enviarFicheiro((i % 2 ? '/Fotos/Sub/' : '/Fotos/') + 'f' + i + '.jpg');
+  d.zerar();
+  await d.p.mover('/Fotos', '/Imagens/Fotos', { index: d.idx });
+  await d.p.mover('/Imagens/Fotos', '/Imagens/Album', { index: d.idx });
+  assert.strictEqual(d.c.edicoes, 0, 'moving a folder edited the caption of each file (one request per file: FloodWait)');
+  assert.strictEqual(d.c.envios, 2, 'one folders.json per operation');
+  assert.strictEqual(d.c.varrerTotal, 0, SEM_RELEITURA);
+  // Another PC reads the whole channel from scratch: the captions still carry the old path.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'teldra-outro-'));
+  const outro = new PonteTeleDrive({ storage: d.p.storage, dadosDir: dir, tmpDir: dir, canal: d.p.estado.canal, log: () => {} });
+  outro.estado.canal = d.p.estado.canal;
+  await outro.varrer(true);
+  const idx2 = new IndexStore(path.join(dir, 'indice.json'));
+  outro.aplicar(idx2, '/');
+  for (const idx of [d.idx, idx2]) {
+    const ficheiros = (p) => idx.list(p).filter((x) => x.type === 'file').length;
+    assert.strictEqual(ficheiros('/Imagens/Album'), 10);
+    assert.strictEqual(ficheiros('/Imagens/Album/Sub'), 10);
+    assert.ok(!idx.get('/Fotos') && !idx.get('/Imagens/Fotos'), 'the old folder must not come back');
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+  d.apagarDir();
+});
+
+t('Moving a folder still edits the files that have no folder id (they depend on the path)', async () => {
+  const d = discoFalso();
+  await d.p.criarPasta('/Fotos', d.idx);
+  await d.p.criarPasta('/Imagens', d.idx);
+  await d.enviarFicheiro('/Fotos/com.jpg');
+  await d.enviarFicheiro('/Fotos/sem.jpg');
+  Object.values(d.p.estado.ficheiros).find((f) => f.n === 'sem.jpg').fid = null;
+  d.zerar();
+  await d.p.mover('/Fotos', '/Imagens/Fotos', { index: d.idx });
+  assert.strictEqual(d.c.edicoes, 1);
+  assert.ok(d.idx.get('/Imagens/Fotos/sem.jpg') && d.idx.get('/Imagens/Fotos/com.jpg'), 'both files follow the folder');
+  d.apagarDir();
+});
+
 t('Mover, renomear e apagar um ficheiro: só os pedidos necessários (sem leituras do canal)', async () => {
   const d = discoFalso();
   await d.p.criarPasta('/P', d.idx);

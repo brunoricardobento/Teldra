@@ -77,6 +77,8 @@ function renderUi() {
 <title>{{APP_NOME}}</title>
 <style>
 ${ler('estilos.css')}</style>
+<script id="janela-arranque">
+${ler('janela-arranque.js')}</script>
 <script id="idioma-arranque">
 ${ler('idioma-arranque.js')}</script>${ler('pagina.html')}<script>
 const I18N_EN = ${dicionario('idiomas/en.json')};

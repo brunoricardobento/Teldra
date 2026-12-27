@@ -143,7 +143,7 @@
   .sheet-tbl td{border:1px solid var(--border);padding:0;min-width:95px}
   .sheet-tbl td input{width:100%;background:transparent;border:none;padding:6px 8px;color:var(--text);outline:none;user-select:text;font-size:13px}
   .sheet-tbl td input:focus{background:rgba(59,158,255,.14)}
-  body.standalone-win .app,body.standalone-win .miniplayer,body.standalone-win .vid-mini-dock,body.standalone-win .tray{display:none !important}
+  html.janela-ficheiro .app,body.standalone-win .app,body.standalone-win .miniplayer,body.standalone-win .vid-mini-dock,body.standalone-win .tray{display:none !important}
   body.standalone-win #docEditorModal{padding:0;background:var(--bg)}
   body.standalone-win #docEditorModal .modal{width:100vw;height:100vh;max-width:none;max-height:none;border-radius:0;border:none}
   body.standalone-win #docEditorModal .modal-bd{flex:1;min-height:0}
@@ -291,6 +291,9 @@
   .modal{background:var(--bg2);border:1px solid var(--border);border-radius:14px;width:100%;max-width:580px;max-height:92vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,.62)}
   #settingsModal .modal{max-width:800px}
   .modal.wide{max-width:980px}
+  /* Leitor: largo que chegue para os botões ficarem numa linha nas 8 línguas (o russo pede 1067 px), também a transmitir (mais o Stop) */
+  #previewModal .modal.wide:has(.p-row){max-width:1160px}
+  @media (max-width:1190px){#previewModal .p-row,#previewModal .p-btns{gap:4px}#previewModal .p-btn{padding:0 6px}}
   #docEditorModal .modal.wide{max-width:min(1320px,95vw);height:90vh}
   #docEditorModal .modal-bd{flex:1;min-height:0}
   .modal.maximized{width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;border-radius:0!important}
@@ -709,6 +712,7 @@
   .carga-faixa.carga-carga{top:42%}
   .carga-faixa.carga-pesado{top:10px}
   .carga-faixa.carga-leve{top:56px}
+  .carga-faixa.carga-legendas{top:10px}
   .cast-capa .carga-faixa{position:static;transform:none;margin-top:6px}
   #pvBody{position:relative}
   .cast-bar-carga{font-size:12px;color:var(--accent,#5aa9ff);white-space:nowrap}

@@ -286,6 +286,17 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
 
   // ---- Chromecast falso (TLS na porta do aparelho) ----
   const recebidas = [];
+  let faixasCc = [], ccLe = 'ativa'; // 'ativa', 'tudo' (lê todas ao carregar) ou 'nada' (diz que sim e não vem buscar)
+  // Cada faixa lê-se uma vez só: fica o que lá estava nesse momento
+  const lidoCc = new Map();
+  const buscarFaixa = (t) => { if (lidoCc.has(t.trackContentId)) return; lidoCc.set(t.trackContentId, ''); obter(t.trackContentId.replace(/^http:\/\/[\d.]+:/, 'http://127.0.0.1:')).then((r) => lidoCc.set(t.trackContentId, r.dados.toString()), () => {}); };
+  /** O texto da legenda que a TV está mesmo a mostrar. */
+  const legendaNoEcra = () => {
+    const pedidos = recebidas.map((m) => m.dados).filter((d) => d && (d.type === 'LOAD' || (d.type === 'EDIT_TRACKS_INFO' && d.activeTrackIds)));
+    const id = (pedidos.pop() || {}).activeTrackIds || [];
+    const t = faixasCc.find((x) => x.trackId === id[0]);
+    return (t && lidoCc.get(t.trackContentId)) || '';
+  };
   let socketCc = null;
   let estadoCc = 'IDLE';
   const enviarCc = (s, origemM, destino, ns, dados) => s.write(I.codificarMensagem(origemM, destino, ns, dados));
@@ -306,6 +317,9 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
         if (d2.type === 'PAUSE') { estadoCc = 'PAUSED'; enviarCc(s, 'web-5', m.origem, m.ns, { type: 'MEDIA_STATUS', requestId: d2.requestId, status: status() }); }
         if (d2.type === 'PLAY') { estadoCc = 'PLAYING'; enviarCc(s, 'web-5', m.origem, m.ns, { type: 'MEDIA_STATUS', requestId: d2.requestId, status: status() }); }
         if (d2.type === 'SEEK') enviarCc(s, 'web-5', m.origem, m.ns, { type: 'MEDIA_STATUS', requestId: d2.requestId, status: status({ currentTime: d2.currentTime }) });
+        // Como o aparelho verdadeiro: vem buscar a faixa que se ativa (ou, em alguns, todas logo ao carregar)
+        if (d2.type === 'LOAD') { faixasCc = d2.media.tracks || []; faixasCc.filter((t) => ccLe === 'tudo' || (d2.activeTrackIds || []).includes(t.trackId)).forEach((t) => buscarFaixa(t)); }
+        if (d2.type === 'EDIT_TRACKS_INFO' && ccLe !== 'nada') faixasCc.filter((t) => (d2.activeTrackIds || []).includes(t.trackId)).forEach((t) => buscarFaixa(t));
         if (d2.type === 'EDIT_TRACKS_INFO') enviarCc(s, 'web-5', m.origem, m.ns, { type: 'MEDIA_STATUS', requestId: d2.requestId, status: status() });
         if (d2.type === 'GET_STATUS') enviarCc(s, 'web-5', m.origem, m.ns, { type: 'MEDIA_STATUS', requestId: d2.requestId, status: status() });
         if (d2.type === 'SET_VOLUME' || d2.type === 'STOP') enviarCc(s, 'receiver-0', m.origem, m.ns, { type: 'RECEIVER_STATUS', requestId: d2.requestId, status: { volume: d2.volume || { level: 0.4 }, applications: d2.type === 'STOP' ? [] : [{ appId: 'CC1AD845', transportId: 'web-5', sessionId: 'sess-1' }] } });
@@ -403,7 +417,7 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
       const r = await pedir(1, 2);
       assert.match(url(), /\/duas\.ts$/);
       assert.match(ultimo(), /video\/mpeg:/);
-      assert.ok(r.tempo >= 2 && r.duracao > 5, 'o painel continua a ver o tempo do filme: ' + r.tempo + ' de ' + r.duracao);
+      assert.ok(r.tempo >= 1 && r.tempo < 3 && r.duracao > 5, 'o painel continua a ver o tempo do filme: ' + r.tempo + ' de ' + r.duracao);
       const t = await obter(url().replace(/^http:\/\/[\d.]+:/, 'http://127.0.0.1:'));
       const ts = path.join(pasta, 'recebido.ts');
       fs.writeFileSync(ts, t.dados);
@@ -413,7 +427,30 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
       assert.match(p, /Video: h264/);
       await tx.comando('saltar', 4);
       assert.match(url(), /\/duas\.ts$/);
-      assert.ok(tx.estado().tempo >= 4);
+      assert.ok(tx.estado().tempo >= 3, 'conta da imagem completa anterior: ' + tx.estado().tempo);
+      await tx.comando('parar');
+    });
+    await caso('Chromecast: a meio de um filme convertido, as legendas contam-se de onde a imagem começa mesmo (.mkv, 26/12)', async () => {
+      // Imagens completas só de 5 em 5 s: pedir aos 8 s dá um fluxo que começa nos 5
+      spawnSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=25', '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '16',
+        '-c:v', 'libx264', '-g', '125', '-keyint_min', '125', '-sc_threshold', '0', '-pix_fmt', 'yuv420p', '-c:a', 'ac3', path.join(pasta, 'longo.mkv')]);
+      const vtt = async () => 'WEBVTT\n\n00:00:10.000 --> 00:00:11.000\nAos dez\n';
+      await tx.iniciar({ aparelhoId: 'cast:cc', tipo: 'video', inicio: 8, fonte: { origem: `http://127.0.0.1:${portaOrigem}/video/longo.mkv`, nome: 'longo.mkv', caminho: '/longo.mkv', legendaVtt: vtt } });
+      const conferir = async (ponto) => {
+        const l = recebidas.filter((m) => m.dados && m.dados.type === 'LOAD').pop().dados;
+        const daqui = (u) => u.replace(/^http:\/\/[\d.]+:/, 'http://127.0.0.1:');
+        const saida = path.join(pasta, 'longo-saida.mp4');
+        fs.writeFileSync(saida, (await obter(daqui(l.media.contentId))).dados);
+        const p = spawnSync(ffmpeg.replace(/ffmpeg(\.exe)?$/, 'ffprobe$1'), ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', saida], { encoding: 'utf8' }).stdout;
+        const completas = p.split('\n').filter((x) => /,K/.test(x)).map(parseFloat);
+        const aosDez = completas[(10 - ponto) / 5]; // onde ficou, no fluxo, a imagem dos 10 s do filme
+        const fala = /([\d:.]+) -->/.exec((await obter(daqui(l.media.tracks[0].trackContentId))).dados.toString())[1].split(':').reduce((t, x) => t * 60 + Number(x), 0);
+        assert.ok(Math.abs(fala - aosDez) < 0.3, `a fala dos 10 s aparece com a imagem dos 10 s: ${fala} e ${aosDez}`);
+        assert.ok(Math.abs(I.sessaoAtual().desvio - ponto) < 0.3, 'o tempo do painel também: ' + I.sessaoAtual().desvio);
+      };
+      await conferir(5);
+      await tx.comando('saltar', 4);
+      await conferir(0);
       await tx.comando('parar');
     });
     await caso('Conversão em tempo real: o servidor dá MP4 fragmentado com H.264 legível', async () => {
@@ -508,6 +545,24 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
     assert.ok(leitor.includes("if (!(opcoes && opcoes.local) && typeof transmitirAdotarParaAbrir === 'function') await transmitirAdotarParaAbrir(item);"));
     const menus = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'cliente', '04-selecao-menus.js'), 'utf8');
     assert.ok(menus.includes('reproduzirNestePc(') && menus.includes('transmissaoEmCurso()'));
+  });
+
+  await caso('Legenda interna ligada por omissão: vai para o Chromecast; na DLNA só vai se for escolhida', () => {
+    const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'cliente', '17-transmitir.js'), 'utf8').replace(/\r/g, '');
+    const tirar = (n) => { const i = cli.indexOf('function ' + n + '('); assert.ok(i > 0, n); return cli.slice(i, cli.indexOf('\n}\n', i) + 3); };
+    const player = { activeSubPath: 'embedded:0', subPorOmissao: true, embeddedSubs: [{ subIndex: 0, label: 'PT' }], activeAudio: '', subOffset: 0 };
+    const cast = { lista: [{ id: 'd', tipo: 'dlna' }, { id: 'c', tipo: 'chromecast' }], aparelho: null };
+    const f = new Function('player', 'cast', 'tx', 'estiloLegendasTv', 'sincronizarMenuLegendas', ['legendaFicaNoPc', 'largarLegendaPorOmissao', 'corpoTransmitir'].map(tirar).join('') + ';return { corpoTransmitir, largarLegendaPorOmissao };')(player, cast, (s) => s, () => ({}), () => {});
+    const corpo = (id) => f.corpoTransmitir(id, { tipo: 'video', item: { path: '/F.mkv' } }, 0);
+    assert.strictEqual(corpo('c').legenda.embutida, 0);
+    assert.strictEqual(corpo('d').legenda, undefined, 'a TV DLNA não a recebe sem ser escolhida');
+    assert.strictEqual(corpo('d').painel.legenda, '');
+    f.largarLegendaPorOmissao('c'); assert.strictEqual(player.activeSubPath, 'embedded:0');
+    f.largarLegendaPorOmissao('d'); assert.strictEqual(player.activeSubPath, '', 'o menu mostra que a TV não a tem');
+    Object.assign(player, { activeSubPath: 'embedded:0', subPorOmissao: false });
+    assert.strictEqual(corpo('d').legenda.embutida, 0, 'escolhida pelo utilizador: vai');
+    Object.assign(player, { activeSubPath: '/F.srt', subPorOmissao: false });
+    assert.strictEqual(corpo('d').legendaCaminho, '/F.srt', 'o .srt vai como sempre');
   });
 
   await caso('Visor de imagens: abre (janela própria e interna) e anda pela lista com ◀/▶', () => {
@@ -785,6 +840,156 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
     assert.match(await ler(faixa(edita().activeTrackIds[0])), /Tres/);
     assert.strictEqual(tx.estado().aviso, '');
     assert.strictEqual(loads().length, n, 'nunca recarregou');
+  });
+
+  for (const modo of ['tudo', 'nada']) await caso(`Chromecast que ${modo === 'tudo' ? 'lê todas as faixas ao carregar' : 'aceita a troca e não vem buscar a legenda'}: a interna aparece na mesma (Batman, 26/12)`, async () => {
+    const loads = () => recebidas.filter((m) => m.dados && m.dados.type === 'LOAD');
+    const naTv = async () => { await espera(150); return legendaNoEcra(); };
+    const seg = (t) => new Date(t * 1000).toISOString().slice(11, 23);
+    ccLe = modo;
+    try {
+      const externa = { legendaVtt: async () => 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nExterna\n' };
+      await tx.iniciar({ aparelhoId: 'cast:cc', tipo: 'video', fonte: { origem: origem('B.webm'), nome: 'B.webm', caminho: '/B.webm', ...externa } });
+      const s = I.sessaoAtual(); Object.defineProperty(s, 'duracaoTotal', { get: () => 5000, set() {} });
+      await espera(300); // o aparelho acaba de ler o que lê ao carregar
+      let pedidas = 0;
+      const emb = (n) => ({ chave: 'B#' + modo + n, atraso: 0, janela: async (sinal, de, dur) => {
+        if (++pedidas > 3) await new Promise(() => {}); // o resto demora
+        return 'WEBVTT\n\n' + seg(de + 1) + ' --> ' + seg(de + 2) + '\nInterna ' + pedidas + '\n';
+      } });
+      const n = loads().length;
+      await tx.trocarLegenda('/B.webm', { legendaEmbutida: emb(0) }, null, 'embedded:0');
+      await espera(modo === 'tudo' ? 600 : 7500);
+      assert.match(await naTv(), /Interna 1/, 'da externa para a interna');
+      const m = loads().length;
+      assert.strictEqual(m, n + 1, 'recarrega uma vez, e não a cada bocado');
+      // Perto do fim do que a TV tem: recarrega com o resto que entretanto se leu
+      s.cliente.st.tempo = 200; s.cliente.st.atualizado = Date.now(); s.legendaNaTv.partes = [[0, 203]];
+      I.vigiarLegenda(s); await espera(500);
+      assert.strictEqual(loads().length, m + 1);
+      assert.match(await naTv(), /Interna 3/);
+      I.vigiarLegenda(s); await espera(200);
+      assert.strictEqual(loads().length, m + 1, 'já tem falas de sobra: não mexe');
+      // De volta à externa e outra vez à interna
+      await tx.trocarLegenda('/B.webm', externa, null, '/B.srt');
+      assert.match(await naTv(), /Externa/);
+      await espera(300);
+      pedidas = 0;
+      await tx.trocarLegenda('/B.webm', { legendaEmbutida: emb(1) }, null, 'embedded:0');
+      await espera(modo === 'tudo' ? 600 : 7500);
+      assert.match(await naTv(), /Interna/, 'e outra vez para a interna');
+      // Transmitir já com a interna ligada (o .mkv do Bruno): as falas só ficam prontas depois de o filme estar na TV,
+      // ou mesmo a meio de ele carregar
+      for (const demora of [400, 0]) {
+        pedidas = 0;
+        const e = emb('i' + demora), janela = e.janela;
+        e.janela = async (...x) => { await espera(demora); return janela(...x); };
+        const antes = loads().length;
+        const r = await tx.iniciar({ aparelhoId: 'cast:cc', tipo: 'video', fonte: { origem: origem('B.webm'), nome: 'B.webm', caminho: '/B.webm', duracao: 5000, legendaEmbutida: e } });
+        assert.ok(r.ativo, 'o painel fica a saber que está a transmitir');
+        await espera(modo === 'tudo' ? 1500 : 8000);
+        assert.match(await naTv(), /Interna/, 'enviado com a interna, demora ' + demora);
+        assert.ok(loads().length - antes <= 2, 'recarrega no máximo uma vez: ' + (loads().length - antes));
+        assert.strictEqual(tx.estado().aviso, '');
+      }
+    } finally { ccLe = 'ativa'; await tx.comando('parar'); }
+  });
+
+  await caso('Chromecast: as legendas embutidas entram aos poucos, a partir do ponto onde se está', async () => {
+    const loads = () => recebidas.filter((m) => m.dados && m.dados.type === 'LOAD');
+    const edita = () => recebidas.filter((m) => m.dados && m.dados.type === 'EDIT_TRACKS_INFO').pop().dados;
+    const ler = async () => (await obter(loads().pop().dados.media.tracks.find((t) => t.trackId === edita().activeTrackIds[0]).trackContentId.replace(/^http:\/\/[\d.]+:/, 'http://127.0.0.1:'))).dados.toString();
+    await tx.iniciar({ aparelhoId: 'cast:cc', tipo: 'video', fonte: { origem: origem('D.webm'), nome: 'D.webm', caminho: '/D.webm' } });
+    I.sessaoAtual().duracaoTotal = 5000;
+    const n = loads().length;
+    const pedidas = [];
+    let soltar = null;
+    const seg = (t) => new Date(t * 1000).toISOString().slice(11, 23);
+    const emb = { chave: 'D#0', atraso: 0, extrair: async () => { throw new Error('não devia ler o filme inteiro de uma vez'); },
+      janela: async (sinal, de, dur) => {
+        pedidas.push([de, dur]);
+        if (pedidas.length === 2) await new Promise((r) => { soltar = r; }); // o resto demora
+        return 'WEBVTT\n\n' + seg(de + 1) + ' --> ' + seg(de + 2) + '\nBocado ' + pedidas.length + '\n';
+      } };
+    await tx.trocarLegenda('/D.webm', { legendaEmbutida: emb }, null, 'embedded:0');
+    await espera(300);
+    assert.match(await ler(), /Bocado 1/, 'as primeiras aparecem sem esperar pelo filme inteiro');
+    assert.ok(pedidas[0][1] <= 95, 'começa por um bocado curto: ' + pedidas[0]);
+    assert.strictEqual(tx.estado().aviso, '');
+    soltar();
+    await espera(900);
+    const total = pedidas.reduce((a, x) => a + x[1], 0);
+    assert.ok(total >= 5000 && total < 5100, 'o filme é lido uma vez só: ' + total);
+    assert.strictEqual((await ler()).match(/Bocado/g).length, pedidas.length, 'no fim vai a faixa inteira');
+    assert.strictEqual(loads().length, n, 'nunca recarregou o vídeo');
+
+    // Saltar para uma parte por ler larga o bocado que estava a ser lido e passa logo para lá
+    const pedidos2 = [], largados = [];
+    const emb2 = { chave: 'D#1', atraso: 0, extrair: emb.extrair,
+      janela: (sinal, de, dur) => new Promise((ok, nao) => {
+        pedidos2.push(de);
+        if (pedidos2.length === 2) { sinal.addEventListener('abort', () => { largados.push(de); nao(new Error('Cancelado')); }); return; }
+        if (pedidos2.length > 3) return; // o resto fica por chegar
+        ok('WEBVTT\n\n' + seg(de + 3) + ' --> ' + seg(de + 4) + '\nParte ' + de + '\n');
+      }) };
+    await tx.trocarLegenda('/D.webm', { legendaEmbutida: emb2 }, null, 'embedded:1');
+    await espera(300);
+    await tx.comando('saltar', 3000);
+    await espera(400);
+    assert.strictEqual(largados.length, 1);
+    assert.strictEqual(pedidos2[2], 2996, 'lê logo o sítio para onde se saltou: ' + pedidos2);
+    assert.match(await ler(), /Parte 2996/);
+
+    // Desligar e voltar a ligar (.mkv do Bruno, 26/12): as falas já lidas aparecem logo, sem as ler outra vez
+    const pedidos3 = [];
+    const emb3 = { chave: 'D#2', atraso: 0, extrair: emb.extrair,
+      janela: (sinal, de) => new Promise((ok, nao) => {
+        pedidos3.push(de);
+        sinal.addEventListener('abort', () => nao(new Error('Cancelado')));
+        if (pedidos3.length === 1) ok('WEBVTT\n\n' + seg(de + 3) + ' --> ' + seg(de + 4) + '\nGuardada\n'); // o resto fica por chegar
+      }) };
+    await tx.trocarLegenda('/D.webm', { legendaEmbutida: emb3 }, null, 'embedded:2');
+    await espera(300);
+    await tx.trocarLegenda('/D.webm', {}, null, '');
+    assert.deepStrictEqual(edita().activeTrackIds, []);
+    await tx.trocarLegenda('/D.webm', { legendaEmbutida: emb3 }, null, 'embedded:2');
+    assert.match(await ler(), /Guardada/, 'aparecem logo');
+    assert.strictEqual(tx.estado().aviso, '');
+    await espera(200);
+    assert.strictEqual(pedidos3.length, 3);
+    assert.strictEqual(pedidos3[2], pedidos3[1], 'continua de onde ia: ' + pedidos3);
+  });
+
+  await caso('Chromecast: se a ligação cair, liga de novo e segue no mesmo ponto; à segunda, diz-o em português', async () => {
+    const loads = () => recebidas.filter((m) => m.dados && m.dados.type === 'LOAD');
+    await tx.iniciar({ aparelhoId: 'cast:cc', tipo: 'video', fonte: { origem: origem('R.webm'), nome: 'R.webm', caminho: '/R.webm' } });
+    const n = loads().length, s = I.sessaoAtual();
+    s.cliente.st.tempo = 77;
+    s.cliente.s.destroy(Object.assign(new Error('write ECONNABORTED'), { code: 'ECONNABORTED' }));
+    for (let i = 0; i < 70; i++) { // o painel dá a transmissão por acabada se vir «desligado» ou um erro
+      const x = tx.estado();
+      assert.ok(x.ativo && x.estado !== 'desligado' && !x.erro, JSON.stringify([x.ativo, x.estado, x.erro]));
+      await espera(10);
+    }
+    assert.strictEqual(loads().length, n + 1, 'recarregou uma vez');
+    assert.ok(Math.abs(loads().pop().dados.currentTime - 77) < 1, 'no mesmo ponto: ' + loads().pop().dados.currentTime); // o relógio pode ter andado um milissegundo
+    let e = tx.estado();
+    assert.deepStrictEqual([e.ativo, e.estado, e.erro, e.aviso], [true, 'a-tocar', '', '']);
+
+    // Cai a meio de carregar (trocar a faixa de som): também volta a tentar, sem erro para o painel
+    s.religouEm = 0;
+    const troca = tx.iniciar({ aparelhoId: 'cast:cc', tipo: 'video', inicio: 30, fonte: { origem: origem('R.webm'), nome: 'R.webm', caminho: '/R.webm' } });
+    s.cliente.s.destroy(Object.assign(new Error('write ECONNABORTED'), { code: 'ECONNABORTED' }));
+    e = await troca;
+    assert.deepStrictEqual([e.ativo, e.estado, e.erro], [true, 'a-tocar', '']);
+    assert.strictEqual(loads().pop().dados.currentTime, 30);
+
+    // Outra queda logo a seguir: desiste, com uma frase que se percebe
+    s.cliente.s.destroy(Object.assign(new Error('write ECONNABORTED'), { code: 'ECONNABORTED' }));
+    await espera(300);
+    e = tx.estado();
+    assert.deepStrictEqual([e.estado, e.erro, e.terminadaNaTv], ['desligado', 'A ligação a Chromecast da sala foi perdida.', false]);
+    await tx.parar();
   });
 
   await caso('Chromecast: desligado no próprio aparelho não é «outro aparelho começou a transmitir»', async () => {

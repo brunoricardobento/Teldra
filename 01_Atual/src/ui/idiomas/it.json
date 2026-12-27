@@ -1841,6 +1841,7 @@
  "Não foi possível transmitir": "Impossibile trasmettere",
  "Transmissão parada": "Trasmissione interrotta",
  "A ligação à TV foi perdida.": "La connessione alla TV è stata persa.",
+ "A ligação à TV caiu. A ligar de novo…": "La connessione alla TV è caduta. Riconnessione in corso…",
  "TV: {}": "TV: {}",
  "◀ Anterior": "◀ Precedente",
  "Seguinte ▶": "Successivo ▶",
@@ -2830,5 +2831,14 @@
  "A preparar as legendas embutidas (o Teldra lê o vídeo uma vez); aparecem na TV quando estiverem prontas.": "Preparazione dei sottotitoli incorporati (Teldra legge il video una volta); compaiono sulla TV quando sono pronti.",
  "A mudar a legenda na TV": "Cambio dei sottotitoli sulla TV",
  "Abre um vídeo, uma música ou uma foto e escolhe aqui a TV.": "Apri un video, un brano o una foto e scegli qui la TV.",
- "Abre primeiro um vídeo, uma música ou uma foto.": "Apri prima un video, un brano o una foto."
+ "Abre primeiro um vídeo, uma música ou uma foto.": "Apri prima un video, un brano o una foto.",
+ "A ler o disco «{}» pela primeira vez ({} mensagens). Os outros discos continuam a funcionar.": "Prima lettura del disco «{}» ({} messaggi). Gli altri dischi continuano a funzionare.",
+ "A pôr o disco «{}» no painel…": "Aggiunta del disco «{}» al pannello…",
+ "A tirar o disco «{}» do painel…": "Rimozione del disco «{}» dal pannello…",
+ "O disco já foi lido, mas entretanto escolheste outra ação.": "Il disco è stato letto, ma nel frattempo hai scelto un'altra azione.",
+ "Não consegui ler o disco \"{}\".": "Impossibile leggere il disco \"{}\".",
+ "⚠️ Não foi possível abrir este vídeo.": "⚠️ Impossibile aprire questo video.",
+ "⚠️ O Teldra não está a responder.": "⚠️ Teldra non risponde.",
+ "O problema não é do vídeo. Feche esta janela e abra o Teldra outra vez pelo atalho.": "Il problema non è il video. Chiudi questa finestra e riapri Teldra dal collegamento.",
+ "Por segurança, o painel não abre programas nem scripts. Se confias neste ficheiro, abre-o pelo disco montado, no explorador de ficheiros.": "Per sicurezza, il pannello non apre programmi né script. Se ti fidi di questo file, aprilo dal disco montato, in Esplora file."
 }

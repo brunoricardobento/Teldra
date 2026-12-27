@@ -43,6 +43,11 @@ function xmlUnesc(s) {
     .replace(/&amp;/g, '&');
 }
 
+/** O HTML do Word entra no painel: das ligações do documento só ficam as da web, de email e do próprio texto. */
+function semLigacoesPerigosas(html) {
+  return String(html || '').replace(/<a\b[^>]*>/gi, (a) => a.replace(/\shref="([^"]*)"/gi, (h, url) => (/^(https?:\/\/|mailto:|#)/i.test(xmlUnesc(url).trim()) ? h : '')));
+}
+
 // ==================== LEITURA ====================
 async function lerDocumento(buffer, nome) {
   const kind = tipoDocumento(nome);
@@ -56,7 +61,7 @@ async function lerDocumento(buffer, nome) {
   if (kind === 'docx') {
     if (!buf.length) return { kind: 'docx', html: '<p></p>' };
     const r = await mammoth.convertToHtml({ buffer: buf });
-    return { kind: 'docx', html: r.value || '<p></p>' };
+    return { kind: 'docx', html: semLigacoesPerigosas(r.value) || '<p></p>' };
   }
 
   if (kind === 'xlsx') {

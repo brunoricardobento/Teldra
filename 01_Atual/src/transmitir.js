@@ -21,14 +21,14 @@ const http = require('http');
 const tls = require('tls');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
-const { encontrarFerramentaMedia, sondarFormato } = require('./media-subs');
+const { encontrarFerramentaMedia, sondarFormato, pontoDeImagem } = require('./media-subs');
 const conversao = require('./conversao-video');
 const { Tampao } = require('./tampao');
 
 let log = () => {};
 function configurar(o = {}) {
   if (typeof o.log === 'function') log = o.log;
-  if (Array.isArray(o.tvs)) tvs = o.tvs.filter((t) => t && t.id && t.nome && t.url && ipPrivado(t.ip));
+  if (Array.isArray(o.tvs)) tvs = o.tvs.filter((t) => t && t.id && t.nome && t.url && ipPrivado(t.ip)).map((t) => Object.assign({}, t, { id: 'dlna:' + idSeguro(String(t.id).replace(/^dlna:/, '')) }));
   if (typeof o.aoMudarTvs === 'function') aoMudarTvs = o.aoMudarTvs;
 }
 
@@ -163,6 +163,14 @@ function lerRespostaDns(buf) {
   } catch {}
   return regs;
 }
+/**
+ * O id vem da rede, sem prova de quem o mandou: qualquer aparelho pode fazer-se passar por uma TV e escolher o seu.
+ * Só passa o que um id verdadeiro usa (letras, números, . _ : -); outro vira um resumo, sempre igual para a mesma TV.
+ */
+function idSeguro(s) {
+  s = String(s == null ? '' : s);
+  return /^[A-Za-z0-9._:-]{1,128}$/.test(s) ? s : crypto.createHash('sha256').update(s).digest('hex').slice(0, 32);
+}
 /** Junta os registos mDNS em aparelhos Cast. */
 function aparelhosCastDe(regs, ipOrigem) {
   const out = [];
@@ -178,7 +186,7 @@ function aparelhosCastDe(regs, ipOrigem) {
     const modelo = txt.md || '';
     const grupo = /group/i.test(modelo);
     out.push({
-      id: 'cast:' + (txt.id || inst),
+      id: 'cast:' + idSeguro(txt.id),
       tipo: 'chromecast',
       nome: txt.fn || inst.split('._googlecast')[0],
       modelo,
@@ -233,7 +241,7 @@ function aparelhoDlnaDe(xml, local) {
   let ip = '';
   try { ip = new URL(local).hostname; } catch {}
   return {
-    id: 'dlna:' + udn.replace(/^uuid:/i, ''),
+    id: 'dlna:' + idSeguro(udn.replace(/^uuid:/i, '')),
     tipo: 'dlna',
     nome: tag(xml, 'friendlyName') || 'DLNA',
     modelo: [tag(xml, 'manufacturer'), tag(xml, 'modelName')].filter(Boolean).join(' '),
@@ -507,6 +515,10 @@ function vttComPosicao(vtt, linha) {
 }
 
 const APP_ESPERA = 'E8C28D3C'; // o ecrã de espera do Chromecast (fotografias de fundo)
+/** A ligação caiu sem ninguém a terminar. */
+function perdida(aparelho, causa) {
+  return Object.assign(new Error(`A ligação a ${aparelho.nome} foi perdida.`), { rede: true, codigo: (causa && causa.code) || '' });
+}
 function erroTerminada(aparelho) {
   return Object.assign(new Error(`A transmissão foi terminada em ${aparelho.nome}.`), { terminada: true });
 }
@@ -549,7 +561,7 @@ class SessaoCast {
   }
   enviar(destino, ns, dados) { try { this.s.write(codificarMensagem(this.origem, destino, ns, dados)); } catch {} }
   pedir(destino, ns, dados, tempo = 15000) {
-    if (this.fechado) return Promise.reject(new Error('Ligação ao aparelho perdida'));
+    if (this.fechado) return Promise.reject(perdida(this.aparelho));
     const requestId = this.pedido++;
     return new Promise((resolve, reject) => {
       const t = setTimeout(() => { this.espera.delete(requestId); reject(new Error('O aparelho não respondeu a tempo')); }, tempo);
@@ -656,18 +668,25 @@ class SessaoCast {
   }
   /** Mostra outra legenda (ou a mesma noutra posição) numa faixa livre, sem recarregar. false = é preciso recarregar. */
   async mostrarLegenda(vtt, estilo) {
+    if (this.semTroca) return false; // já se viu que este aparelho não troca: tentar outra vez apagava a que está no ecrã
     if (!this.mediaId || !this.carregado) return false;
     const linha = POSICOES_LEGENDA[faixaDaPosicao(POSICOES_LEGENDA, estilo && estilo.linha) - 1];
     const chave = linha + ':' + crypto.createHash('sha1').update(vtt).digest('hex');
     let v = this.vagas.find((x) => x.chave === chave);
+    const nova = !v;
     if (!v) {
       // Uma faixa que o aparelho já tenha lido vazia não volta a ser lida: não serve
       v = this.vagas.find((x) => !x.chave && !x.vaga.lida());
-      if (!v) return false;
+      if (!v) { this.semTroca = `sem faixas livres (o aparelho já leu ${this.vagas.filter((x) => x.vaga.lida()).length} de ${this.vagas.length})`; return false; }
       v.chave = chave;
       v.vaga.dar(vttComPosicao(vtt, linha));
     }
-    try { await this.comandoMedia('EDIT_TRACKS_INFO', { textTrackStyle: estiloCast(estilo), activeTrackIds: [v.id] }); } catch { return false; }
+    try { await this.comandoMedia('EDIT_TRACKS_INFO', { textTrackStyle: estiloCast(estilo), activeTrackIds: [v.id] }); } catch (e) { this.semTroca = 'o aparelho recusou: ' + e.message; return false; }
+    // Há aparelhos que dizem que sim e não vêm buscar a legenda: sem isto, ficava-se à espera dela para sempre
+    for (let i = 0; nova && !v.vaga.lida(); i++) {
+      if (i >= 30) { this.semTroca = 'o aparelho aceitou, mas não veio buscar a legenda'; return false; }
+      await new Promise((r) => setTimeout(r, 100));
+    }
     this.legendaLivre = vtt;
     this.semLegendas = false;
     return true;
@@ -704,12 +723,14 @@ class SessaoCast {
   fechou(erro) {
     if (this.fechado) return;
     this.fechado = true;
+    // Um erro da rede («write ECONNABORTED») não diz nada a quem está a ver: fica no registo
+    if (!erro || erro.code) erro = perdida(this.aparelho, erro);
     clearInterval(this.batida);
     try { this.s && this.s.destroy(); } catch {}
-    for (const w of this.espera.values()) w.reject(erro || new Error('Ligação ao aparelho perdida'));
+    for (const w of this.espera.values()) w.reject(erro);
     this.espera.clear();
-    if (this.falhaLigar) this.falhaLigar(erro || new Error('Ligação ao aparelho perdida'));
-    if (!this.fechando && this.aoFechar) this.aoFechar(erro || new Error(`A ligação a ${this.aparelho.nome} foi perdida.`));
+    if (this.falhaLigar) this.falhaLigar(erro);
+    if (!this.fechando && this.aoFechar) this.aoFechar(erro);
   }
 }
 function textoErroCast(d) {
@@ -1046,7 +1067,9 @@ async function arrancarConversao(b) {
   const ffmpeg = encontrarFerramentaMedia('ffmpeg');
   if (!ffmpeg) return null;
   const entrada = ['-v', 'error', '-nostdin'];
-  if (b.inicio > 0.5) entrada.push('-ss', Number(b.inicio).toFixed(2));
+  // Com a imagem copiada, o vídeo começa na imagem completa anterior; sem -noaccurate_seek o som começava noutro ponto.
+  // O 0,2 compensa a folga que o ffmpeg desconta ao procurar (como em criarStreamCompat).
+  if (b.inicio > 0.5) entrada.push(...(b.copiarImagem ? ['-noaccurate_seek', '-ss', (Number(b.inicio) + 0.2).toFixed(3)] : ['-ss', Number(b.inicio).toFixed(2)]));
   entrada.push('-headers', 'X-Teldra-Rotulo: tv\r\n', '-i', b.origem);
   if (b.modo === 'audio') {
     return spawn(ffmpeg, [...entrada, '-vn', '-map', '0:a:0', '-c:a', 'libmp3lame', '-b:a', '256k', '-ac', '2', '-f', 'mp3', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
@@ -1093,6 +1116,22 @@ function deslocar(vtt, seg) {
   if (!seg) return vtt;
   const fmt = (t) => { t = Math.max(0, t); const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60; return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + s.toFixed(3).padStart(6, '0'); };
   return String(vtt).replace(/(?:(\d+):)?(\d{2}):(\d{2}\.\d{3})/g, (_, h, m, s) => fmt(Number(h || 0) * 3600 + Number(m) * 60 + Number(s) + seg));
+}
+
+const segVtt = (t) => String(t).split(':').reduce((a, x) => a * 60 + Number(x), 0);
+/** Junta dois WebVTT do mesmo filme: falas por ordem e sem repetir as que apanham a fronteira entre janelas. */
+function juntarVtt(a, b) {
+  const falas = new Map();
+  for (const bloco of (String(a || '') + '\n\n' + String(b || '')).replace(/\r/g, '').split(/\n\n+/)) {
+    const linhas = bloco.split('\n');
+    const k = linhas.findIndex((l) => /-->/.test(l));
+    if (k < 0) continue;
+    const de = segVtt(linhas[k].split('-->')[0].trim());
+    const texto = linhas.slice(k + 1).join('\n').trim();
+    const chave = Math.round(de * 10) + ':' + texto;
+    if (texto && !falas.has(chave)) falas.set(chave, { de, bloco: linhas[k] + '\n' + texto });
+  }
+  return 'WEBVTT\n\n' + [...falas.values()].sort((x, y) => x.de - y.de).map((f) => f.bloco).join('\n\n') + '\n';
 }
 
 // ------------------------------------------------------------------ a transmissão
@@ -1252,6 +1291,32 @@ async function decidir(aparelho, { tipo, nome, origem, inicio, faixaAudio }) {
   };
 }
 
+/** Abre a ligação ao aparelho desta transmissão. Se cair sozinha a meio (rede, PC ocupado), liga de novo uma vez. */
+function ligarCliente(s) {
+  const cliente = s.aparelho.tipo === 'chromecast' ? new SessaoCast(s.aparelho) : new SessaoDlna(s.aparelho);
+  s.cliente = cliente;
+  cliente.aoFechar = (erro) => {
+    if (sessao !== s || s.cliente !== cliente) return;
+    log(`[Transmitir] ${erro.message}${erro.codigo ? ` (${erro.codigo})` : ''}`);
+    if (!podeReligar(s, erro)) return darPorPerdida(s, erro);
+    if (s.preparar) return; // quem está a carregar o vídeo volta a ligar (carregarNoAparelho)
+    const parado = cliente.st.estado === 'pausa' && !s.autoPausa;
+    recarregarNoPonto(s, cliente)
+      .then(() => (parado && sessao === s ? s.cliente.pausar() : null))
+      .catch((e) => { if (sessao === s && !s.preparar) darPorPerdida(s, e); });
+  };
+  s.ligacao = cliente.ligar();
+  s.ligacao.catch(() => {});
+}
+const RELIGAR_ESPERA_MS = 20000; // se cair outra vez logo a seguir, não insiste
+const podeReligar = (s, erro) => !!erro && !!erro.rede && s.aparelho.tipo === 'chromecast' && !!s.decisao && Date.now() - (s.religouEm || 0) > RELIGAR_ESPERA_MS;
+function darPorPerdida(s, erro) {
+  s.erro = erro.message;
+  s.terminadaNaTv = !!erro.terminada;
+  s.fechadoEm = Date.now();
+  s.cliente.st.estado = 'desligado';
+}
+
 /**
  * Começa (ou troca) a transmissão.
  *  fonte: { origem: URL local sem token (bilhete do painel), nome, caminho, legendaVtt?: async () => texto, capa?: URL local }
@@ -1270,14 +1335,10 @@ async function iniciar({ aparelhoId, tipo, fonte, inicio = 0, faixaAudio = 0, ti
   // (ou a ligação anterior caiu: liga de novo)
   if (sessao && (sessao.aparelho.id !== aparelho.id || sessao.cliente.fechado || sessao.fechadoEm)) await parar();
   if (!sessao) {
-    const cliente = aparelho.tipo === 'chromecast' ? new SessaoCast(aparelho) : new SessaoDlna(aparelho);
-    const nova = { aparelho, cliente, seq: 0 };
-    sessao = nova;
-    cliente.aoFechar = (erro) => { if (sessao === nova) { log(`[Transmitir] ${erro.message}`); nova.erro = erro.message; nova.terminadaNaTv = !!erro.terminada; nova.fechadoEm = Date.now(); nova.cliente.st.estado = 'desligado'; } };
-    nova.ligacao = cliente.ligar();
-    nova.ligacao.catch(() => {});
+    sessao = { aparelho, cliente: null, seq: 0 };
+    ligarCliente(sessao);
     clearInterval(vigia);
-    vigia = setInterval(() => { if (sessao && !sessao.preparar) sessao.cliente.atualizar().catch(() => {}); }, 2000);
+    vigia = setInterval(() => { if (sessao && !sessao.preparar) { sessao.cliente.atualizar().catch(() => {}); vigiarLegenda(sessao); } }, 2000);
   }
   const s = sessao;
   if (s.cancelar) s.cancelar(); // outro vídeo a meio de preparar: dá lugar a este
@@ -1329,9 +1390,43 @@ async function iniciar({ aparelhoId, tipo, fonte, inicio = 0, faixaAudio = 0, ti
   return estado();
 }
 
+/** Põe o vídeo no aparelho. Se a ligação cair (ou já tiver caído), liga de novo e tenta mais uma vez. */
 async function carregarNoAparelho(s, inicio, base) {
+  const seq = s.seq;
+  try { return await carregarUmaVez(s, inicio, base); } catch (e) {
+    if (sessao !== s || s.seq !== seq || !s.cliente.fechado) throw e;
+    if (!podeReligar(s, e)) { darPorPerdida(s, e); throw e; }
+    s.religouEm = Date.now();
+    s.aviso = 'A ligação à TV caiu. A ligar de novo…';
+    log(`[Transmitir] A ligar de novo a ${s.aparelho.nome}.`);
+    try {
+      ligarCliente(s);
+      await s.ligacao;
+      if (sessao !== s || s.seq !== seq) return undefined;
+      limparBilhetes();
+      await carregarUmaVez(s, inicio, base);
+    } catch (e2) {
+      if (sessao !== s || s.seq !== seq) return undefined;
+      const erro = perdida(s.aparelho);
+      log(`[Transmitir] Não voltou a ligar: ${e2.message}`);
+      darPorPerdida(s, erro);
+      throw erro;
+    }
+    if (s.aviso === 'A ligação à TV caiu. A ligar de novo…') s.aviso = '';
+    log(`[Transmitir] Ligação a ${s.aparelho.nome} recuperada.`);
+    return undefined;
+  }
+}
+async function carregarUmaVez(s, inicio, base) {
   const d = s.decisao;
   const vivo = !!d.vivo;
+  if (vivo && d.bilhete.copiarImagem && inicio > 0.5) {
+    // O fluxo não começa no ponto pedido mas na imagem completa anterior (até vários segundos antes): é a partir daí
+    // que se contam o tempo e as legendas, senão ficavam adiantadas depois de cada recomeço
+    const real = await pontoDeImagem(s.origemTv || s.fonte.origem, null, inicio).catch(() => null);
+    if (sessao !== s) return;
+    if (real != null && real <= inicio) inicio = real;
+  }
   const tok = novoBilhete(Object.assign({}, d.bilhete, { origem: s.origemTv || s.fonte.origem, inicio: vivo ? inicio : 0, dlna: s.aparelho.tipo === 'dlna' }));
   const ficheiro = encodeURIComponent((s.fonte.nome || 'media').replace(/\.[^.]+$/, '') + (d.bilhete.modo === 'video' ? (d.bilhete.ts ? '.ts' : '.mp4') : d.bilhete.modo === 'audio' ? '.mp3' : d.bilhete.modo === 'imagem' ? '.jpg' : '.' + ext(s.fonte.nome)));
   const m = {
@@ -1347,12 +1442,15 @@ async function carregarNoAparelho(s, inicio, base) {
     duracao: vivo ? Math.max(0, (d.duracao || 0) - inicio) : (d.duracao || 0),
   };
   s.desvio = vivo ? inicio : 0;
+  s.pontoInicio = inicio || 0;
   if (s.fonte.capaDados) m.capa = base + novoBilhete({ modo: 'dados', mime: s.fonte.capaDados.mime || 'image/jpeg', dados: s.fonte.capaDados.dados }) + '/capa.jpg';
   else if (s.fonte.capa) m.capa = base + novoBilhete({ modo: 'direto', origem: s.fonte.capa, mime: mimeDe(s.fonte.capaNome || 'capa.jpg') }) + '/capa.jpg';
   const legVez = s.legVez || 0;
   if (s.tipo === 'video') {
     const vtt = await vttAtual(s);
     if (sessao !== s) return;
+    s.legendaNaTv = vtt ? s.legendaLida : null;
+    s.legendaEspera = false;
     if (vtt) {
       m.legenda = base + novoBilhete({ modo: 'texto', mime: 'text/vtt; charset=utf-8', texto: vtt }) + '/legendas.vtt';
       if (s.aparelho.tipo === 'chromecast') {
@@ -1394,16 +1492,19 @@ async function vttAtual(s) {
   let vtt = null;
   try {
     if (emb && legendasProntas.has(emb.chave)) vtt = deslocar(legendasProntas.get(emb.chave), emb.atraso || 0);
+    else if (emb && extracao && extracao.chave === emb.chave && extracao.parcial) vtt = deslocar(extracao.parcial, emb.atraso || 0);
     else if (emb) {
       s.aviso = 'A preparar as legendas embutidas (o Teldra lê o vídeo uma vez); aparecem na TV quando estiverem prontas.';
       extrairLegendasEmSegundoPlano(s, emb);
+      if (extracao && extracao.parcial) { vtt = deslocar(extracao.parcial, emb.atraso || 0); s.aviso = ''; }
     } else if (f.legendaVtt) vtt = await f.legendaVtt();
   } catch (e) { log(`[Transmitir] Legendas não foram: ${e.message}`); }
+  s.legendaLida = legendaEmbutidaLida(s); // as partes a que este texto corresponde
   if (!vtt || !/-->/.test(vtt)) return null;
   return s.desvio ? deslocar(vtt, -s.desvio) : vtt;
 }
-async function recarregarNoPonto(s) {
-  const t = (s.desvio || 0) + (s.cliente.estado().tempo || 0);
+async function recarregarNoPonto(s, cliente = s.cliente) {
+  const t = (s.desvio || 0) + (cliente.estado().tempo || 0);
   const vez = ++s.seq;
   s.preparar = true;
   try {
@@ -1414,11 +1515,50 @@ async function recarregarNoPonto(s) {
 async function aplicarLegenda(s) {
   const vez = s.legVez, seq = s.seq;
   const vtt = await vttAtual(s);
-  if (sessao !== s || s.legVez !== vez || s.seq !== seq) return;
+  if (sessao !== s || s.seq !== seq) return;
+  if (s.legVez !== vez) return aplicarLegenda(s); // entretanto mudou: vale a última
   if (!vtt && s.fonte.legendaEmbutida) return; // ainda a ser lida: entra quando estiver pronta
   const c = s.cliente;
-  if (c.mostrarLegenda && await (vtt ? c.mostrarLegenda(vtt, s.estilo) : c.tirarLegenda())) return;
-  if (sessao === s && s.seq === seq) await recarregarNoPonto(s);
+  const lida = s.legendaLida;
+  if (c.mostrarLegenda && await (vtt ? c.mostrarLegenda(vtt, s.estilo) : c.tirarLegenda())) {
+    s.legendaNaTv = lida; s.legendaEspera = false;
+    // Chegou outra (ou mais falas) enquanto o aparelho respondia: sem isto perdia-se
+    if (sessao === s && s.seq === seq && s.legVez !== vez) return aplicarLegenda(s);
+    return;
+  }
+  if (sessao !== s || s.seq !== seq) return;
+  if (c.semTroca && !c.semTrocaDito) {
+    c.semTrocaDito = true;
+    s.legendaNaTv = null; // a tentativa pode ter apagado a que lá estava
+    log(`[Transmitir] A TV não troca a legenda sem recarregar o vídeo: ${c.semTroca}.`);
+  }
+  // Embutida que chega aos poucos a um aparelho que só a aceita recarregando: recarrega já com o que há e volta a
+  // fazê-lo só quando o vídeo se aproxima do fim das falas que a TV tem (ver vigiarLegenda), e não a cada bocado.
+  if (c.mostrarLegenda && lida && !faltaLegendaNaTv(s)) { s.legendaEspera = true; return; }
+  await recarregarNoPonto(s);
+}
+/** O que já se leu da legenda embutida escolhida: { chave, partes: [[de, até]…] } em segundos do filme. */
+function legendaEmbutidaLida(s) {
+  const emb = s.fonte.legendaEmbutida;
+  if (!emb) return null;
+  const chave = emb.chave + '|' + (emb.atraso || 0);
+  if (legendasProntas.has(emb.chave)) return { chave, partes: [[0, Infinity]] };
+  return { chave, partes: extracao && extracao.chave === emb.chave && extracao.parcial ? (extracao.lidos || []).map((x) => x.slice()) : [] };
+}
+/** A TV está a ficar sem falas neste ponto, e já há mais para lhe dar? */
+function faltaLegendaNaTv(s) {
+  const ate = (partes, t) => { for (let mudou = true; mudou;) { mudou = false; for (const [a, b] of partes) if (t >= a && t < b) { t = b; mudou = true; } } return t; };
+  const lida = legendaEmbutidaLida(s);
+  if (!lida) return false;
+  const t = (s.desvio || 0) + (s.cliente.estado().tempo || 0);
+  const tem = s.legendaNaTv && s.legendaNaTv.chave === lida.chave ? ate(s.legendaNaTv.partes, t) : t;
+  return tem < t + 6 && ate(lida.partes, t) > tem + 6;
+}
+/** De 2 em 2 s: recarrega a legenda embutida antes de se acabarem as falas que a TV tem. */
+function vigiarLegenda(s) {
+  if (!s.legendaEspera || s.preparar || !s.fonte || !s.cliente.carregado || !faltaLegendaNaTv(s)) return;
+  s.legendaEspera = false;
+  recarregarNoPonto(s).catch((e) => log(`[Transmitir] A legenda não foi: ${e.message}`));
 }
 /** nova: { legendaNome, legendaVtt, legendaEmbutida } (vazio = sem legendas). */
 async function trocarLegenda(caminho, nova, estilo, legendaPainel) {
@@ -1437,8 +1577,58 @@ async function trocarLegenda(caminho, nova, estilo, legendaPainel) {
   return estado();
 }
 
-// ---- Legendas embutidas: o ffmpeg lê o filme inteiro em segundo plano; depois recarrega na TV com elas ----
+// ---- Legendas embutidas: o ffmpeg lê o filme em segundo plano; na DLNA recarrega na TV com elas no fim ----
+// No Chromecast entram aos poucos: ler um filme de 2,5 GB do Telegram demora muitos minutos e, até ao fim, não
+// aparecia nenhuma. Lê a partir do ponto onde se está, em bocados cada vez maiores (cada um gasta uma faixa livre
+// das VAGAS_LEGENDA), e no fim o que ficou para trás. Um salto para uma parte por ler passa logo para lá.
+const BOCADOS_LEGENDA = [90, 300, 600, 1200];
+async function extrairAosPoucos(s, emb, esta, aoParcial) {
+  const total = Math.ceil(s.duracaoTotal);
+  const lidos = esta.lidos = esta.lidos || []; // [de, até] já lidos, em segundos do filme
+  const porLer = (t) => { for (let mudou = true; mudou;) { mudou = false; for (const [a, b] of lidos) if (t >= a && t < b) { t = b; mudou = true; } } return t; };
+  const posicao = () => {
+    const st = s.preparar || !s.carregadoEm ? null : s.cliente.estado();
+    return Math.max(0, Math.floor(st ? (s.desvio || 0) + (st.tempo || 0) : s.pontoInicio || 0) - 2);
+  };
+  let vtt = esta.parcial || '', passo = 0, falhas = 0, alvo = null, atual = null;
+  esta.saltar = (t) => {
+    t = Math.max(0, Math.floor(t) - 2);
+    if (porLer(t) !== t || t >= total) return; // já lá estão
+    if (atual && t >= atual.de && t < atual.de + BOCADOS_LEGENDA[0]) return; // é o que está a ser lido
+    alvo = t; passo = 0;
+    if (atual) atual.ac.abort();
+  };
+  for (;;) {
+    let de = porLer(alvo != null ? alvo : posicao());
+    alvo = null;
+    if (de >= total) de = porLer(0);
+    if (de >= total) return vtt;
+    const seguinte = Math.min(total, ...lidos.map((x) => x[0]).filter((a) => a > de));
+    const ate = Math.min(seguinte, de + BOCADOS_LEGENDA[Math.min(passo, BOCADOS_LEGENDA.length - 1)]);
+    const ac = new AbortController(), parar = () => ac.abort();
+    esta.ac.signal.addEventListener('abort', parar, { once: true });
+    atual = { de, ac };
+    try {
+      const inicio = Math.max(0, de - 2); // a fala que já ia a meio
+      vtt = juntarVtt(vtt, await emb.janela(ac.signal, inicio, ate - inicio + (ate >= total ? 5 : 0)));
+      if (ac.signal.aborted) throw new Error('Cancelado');
+    } catch (e) {
+      if (esta.ac.signal.aborted) throw e;
+      if (ac.signal.aborted) continue; // saltou para outra parte
+      if (++falhas > 2) throw e;
+      await new Promise((r) => setTimeout(r, 1500));
+      continue;
+    } finally { esta.ac.signal.removeEventListener('abort', parar); atual = null; }
+    falhas = 0; passo++;
+    lidos.push([de, ate]);
+    legendasParciais.delete(emb.chave);
+    legendasParciais.set(emb.chave, { vtt, lidos: lidos.slice() });
+    while (legendasParciais.size > 4) legendasParciais.delete(legendasParciais.keys().next().value);
+    if (porLer(0) < total) await aoParcial(vtt);
+  }
+}
 const legendasProntas = new Map(); // chave -> vtt (sem atraso); guarda as últimas 10
+const legendasParciais = new Map(); // chave -> { vtt, lidos }: o que já se leu de uma legenda entretanto desligada
 let extracao = null; // { chave, ac }
 function pararExtracao() {
   if (extracao) { try { extracao.ac.abort(); } catch {} extracao = null; }
@@ -1450,14 +1640,31 @@ function extrairLegendasEmSegundoPlano(s, emb) {
   const esta = { chave: emb.chave, ac };
   extracao = esta;
   log('[Transmitir] A extrair as legendas embutidas em segundo plano.');
-  Promise.resolve().then(() => emb.extrair(ac.signal)).then(async (vtt) => {
+  const daSessao = () => sessao === s && s.fonte.legendaEmbutida && s.fonte.legendaEmbutida.chave === emb.chave;
+  const aosPoucos = s.aparelho.tipo === 'chromecast' && emb.janela && s.duracaoTotal > 0;
+  // Desligada e ligada outra vez: o que já estava lido serve logo, e a leitura continua daí
+  const antes = aosPoucos && legendasParciais.get(emb.chave);
+  if (antes) { esta.parcial = antes.vtt; esta.lidos = antes.lidos.slice(); }
+  Promise.resolve().then(async () => {
+    if (!aosPoucos) return emb.extrair(ac.signal);
+    return extrairAosPoucos(s, emb, esta, async (parcial) => {
+      if (extracao !== esta || !/-->/.test(parcial)) return;
+      if (!esta.parcial) log('[Transmitir] Primeiras legendas embutidas prontas; as restantes seguem.');
+      esta.parcial = parcial;
+      if (!daSessao()) return;
+      s.aviso = '';
+      s.legVez = (s.legVez || 0) + 1;
+      if (!s.preparar) await aplicarLegenda(s);
+    });
+  }).then(async (vtt) => {
     if (extracao !== esta) return;
     extracao = null;
     if (!vtt || !/-->/.test(vtt)) throw new Error('faixa vazia');
     legendasProntas.set(emb.chave, vtt);
+    legendasParciais.delete(emb.chave);
     while (legendasProntas.size > 10) legendasProntas.delete(legendasProntas.keys().next().value);
     // Ainda a transmitir o mesmo vídeo, com esta legenda? Mostra-a (a meio de carregar, vai no fim)
-    if (sessao !== s || !s.fonte.legendaEmbutida || s.fonte.legendaEmbutida.chave !== emb.chave) return;
+    if (!daSessao()) return;
     log('[Transmitir] Legendas embutidas prontas.');
     s.aviso = '';
     s.legVez = (s.legVez || 0) + 1;
@@ -1489,6 +1696,7 @@ async function comando(acao, valor) {
   }
   else if (acao === 'saltar') {
     const t = Math.max(0, Number(valor) || 0);
+    if (extracao && extracao.saltar) extracao.saltar(t);
     if (s.decisao && s.decisao.vivo) {
       // Conversão em tempo real: recomeça o fluxo nesse ponto
       s.preparar = true;
@@ -1528,5 +1736,5 @@ process.on('exit', () => { fecharTampao(); for (const b of bilhetes.values()) if
 module.exports = {
   configurar, procurar, listaAparelhos, adicionarTv, removerTv, iniciar, comando, trocarLegenda, parar, estado, desligar,
   // para os testes
-  _interno: { mimeParaTv, SessaoDlna, SEM_ARRANCAR_MS, AVISO_AUTORIZAR_MS, ipPrivado, enderecoDescricao, lerTv, falhasTv, vigiarCarga, sessaoAtual: () => sessao, tampaoAtual: () => tampaoAtivo, faixaDaPosicao, POSICOES_LEGENDA, estiloCast, corCast, vttComPosicao, perguntaMdns, lerRespostaDns, aparelhosCastDe, aparelhoDlnaDe, codificarMensagem, descodificarMensagem, didl, vttParaSrt, deslocar, tempoUpnp, lerTempoUpnp, enderecoLocalPara, decidir, aparelhos, tratarPedidoLan, novoBilhete, iniciarServidorLan, bilhetes },
+  _interno: { mimeParaTv, SessaoDlna, SEM_ARRANCAR_MS, AVISO_AUTORIZAR_MS, ipPrivado, enderecoDescricao, lerTv, falhasTv, vigiarCarga, vigiarLegenda, sessaoAtual: () => sessao, tampaoAtual: () => tampaoAtivo, faixaDaPosicao, POSICOES_LEGENDA, estiloCast, corCast, vttComPosicao, perguntaMdns, lerRespostaDns, aparelhosCastDe, aparelhoDlnaDe, codificarMensagem, descodificarMensagem, didl, vttParaSrt, deslocar, juntarVtt, tempoUpnp, lerTempoUpnp, enderecoLocalPara, decidir, aparelhos, tratarPedidoLan, novoBilhete, iniciarServidorLan, bilhetes },
 };

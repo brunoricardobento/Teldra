@@ -158,6 +158,7 @@ async function loadCurrentMedia() {
     return transmitirItemAtual(it);
   }
   player.compat = null;
+  if (player.kind === 'video') soltarFalas(); // as do vídeo anterior
   if (el.src !== location.origin + url) el.src = url;
   el.playbackRate = player.speed;
   bindMediaEvents(el);
@@ -221,10 +222,9 @@ function bindMediaEvents(el) {
     });
   }
   el.addEventListener('error', () => { videoCompatErro(el); });
-  el.addEventListener('seeked', () => {
-    if (player.activeSubPath && player.activeSubPath.startsWith('embedded:')) {
-      ensureEmbeddedSubForTime(el.currentTime || 0);
-    }
+  // Logo no início do salto («seeking»): o «seeked» só chega quando a imagem carrega, e as legendas perdiam esse tempo
+  for (const ev of ['seeking', 'seeked']) el.addEventListener(ev, () => {
+    if (player.activeSubPath && player.activeSubPath.startsWith('embedded:')) acompanharSaltoLegendas();
   });
   el.addEventListener('ended', () => {
     if (player.repeat === 'one') { el.currentTime = 0; el.play().catch(() => {}); }
@@ -637,9 +637,9 @@ async function discoverSubtitles(videoPath) {
     } else if (autoExt) {
       sel.value = autoExt.path;
       await selectSubtitle(autoExt.path);
-    } else if (prefEmb && externos.length === 0) {
-      sel.value = 'embedded:' + prefEmb.subIndex;
-      await selectSubtitle(sel.value);
+    } else if (externos.length === 0 && (prefEmb || internaPorOmissao(player.embeddedSubs))) {
+      sel.value = 'embedded:' + (prefEmb || internaPorOmissao(player.embeddedSubs)).subIndex;
+      await selectSubtitle(sel.value, !prefEmb);
     } else if (player.embeddedSubs.length || player.audioTracks.length) {
       toast(tx('Detetadas {} legenda(s) e {} faixa(s) de áudio (botão direito no vídeo para Áudio/CC)', player.embeddedSubs.length, player.audioTracks.length), 4200);
     }
@@ -651,31 +651,42 @@ async function discoverSubtitles(videoPath) {
   if (transmitirAtivo() && !cast.aEscolherLegendas) desenharCapaTransmitir();
 }
 
-function selectAudioTrack(val) {
+async function selectAudioTrack(val) {
   if (transmitirAtivo()) { player.activeAudio = val; return transmitirRecarregar(); }
   const v = elLeitor('vidEl');
   if (!v || !player.currentVideoPath) return;
-  const cur = v.currentTime || 0;
-  const wasPaused = v.paused;
+  const caminho = player.currentVideoPath;
   player.activeAudio = val;
-  if (player.compat) {
-    videoCompatAplicar({ tipo: player.compat.tipo, fmt: player.compat.fmt, v: player.compat.v, a: player.compat.a === 'none' ? 'none' : (player.compat.fmt === 'webm' ? 'opus' : 'aac') }, videoCompatTempo(v), !wasPaused, val === '' ? 0 : Number(val));
+  if (!player.mediaInfo || !player.mediaInfo.ok) { // a análise falhou ou ainda não chegou: sem ela não se sabe a duração
+    try { const i = await api('/_api/media-info?path=' + encodeURIComponent(caminho)); if (player.currentVideoPath === caminho) player.mediaInfo = i; } catch {}
+    if (player.currentVideoPath !== caminho || player.activeAudio !== val || elLeitor('vidEl') !== v) return; // entretanto mudou
+  }
+  const info = player.mediaInfo;
+  const faixa = val === '' ? 0 : Number(val);
+  const degrau = escolherDegrau(info, faixa);
+  const aConverter = !!player.compat && player.compat.tipo === 'conversao' && val !== ''; // versão leve escolhida: mantém-se
+  // O navegador lê esta faixa no próprio ficheiro: fica (ou volta) o vídeo direto, com a duração e os saltos todos
+  const direto = info && info.ok ? (!degrau && !aConverter) || (val === '' && tocaDiretoNoutraFaixa(caminho, degrau, info)) : val === '';
+  if (direto) {
+    if (player.compat) {
+      const ponto = videoCompatTempo(v), tocar = !v.paused || !!player.compat.tocar && !!player.compat.espera;
+      player.compat = null;
+      descongelarImagem();
+      soltarFalas();
+      v.src = encPath(caminho);
+      posicionarLegendas();
+      v.addEventListener('loadedmetadata', () => {
+        if (ponto > 0.5) v.currentTime = ponto;
+        if (tocar) v.play().catch(() => {});
+      }, { once: true });
+    }
+    toast(tx('Áudio: Original (direto)'));
     return;
   }
-  if (val === '') {
-    v.src = encPath(player.currentVideoPath);
-    v.addEventListener('loadedmetadata', () => {
-      if (cur > 0.5) v.currentTime = cur;
-      if (!wasPaused) v.play().catch(() => {});
-    }, { once: true });
-    toast(tx('Áudio: Original (direto)'));
-  } else {
-    const idx = Number(val);
-    const meta = (player.audioTracks || []).find(a => a.audioIndex === idx);
-    v.src = '/_api/video-stream?path=' + encodeURIComponent(player.currentVideoPath) + '&audio=' + idx + '&start=' + Math.floor(cur);
-    if (!wasPaused) v.play().catch(() => {});
-    toast(tx('Áudio trocado: {} (transcodificado p/ AAC)', (meta ? meta.label : (tx('Faixa #{}', (idx + 1))))));
-  }
+  // As outras passam pelo vídeo adaptado: é ele que sabe em que ponto do filme recomeçou e quanto dura
+  const c = player.compat;
+  const d = c ? { tipo: c.tipo, fmt: c.fmt, v: c.v, a: c.a === 'none' ? 'none' : (c.fmt === 'webm' ? 'opus' : 'aac') } : degrau || { tipo: 'remux', fmt: 'mp4', v: 'copy', a: 'aac' };
+  return videoCompatAplicar(d, videoCompatTempo(v), !v.paused || !!(c && c.espera && c.tocar), faixa);
 }
 
 /** ⧉ PiP: o mesmo que Minimizar (também em ecrã inteiro, onde o botão Minimizar não se vê). */
@@ -713,6 +724,9 @@ function parseVttCuesClient(vttText) {
 function clearVideoTracks() {
   if (player.subAbort) { try { player.subAbort.abort(); } catch {} player.subAbort = null; }
   player.subWindows = [];
+  player.subCues = [];
+  player.subALer = null;
+  avisoLegendas('');
   if (player.subTrackObj) {
     try {
       player.subTrackObj.mode = 'disabled';
@@ -728,52 +742,82 @@ function clearVideoTracks() {
   if (player.localSubBlobUrl) { URL.revokeObjectURL(player.localSubBlobUrl); player.localSubBlobUrl = null; }
 }
 
-function addEmbeddedCuesToTrack(trackObj, cues, offsetDelta) {
+/**
+ * As legendas guardam-se com os tempos do filme (player.subCues). O <video> nem sempre conta desde o início do filme:
+ * num vídeo adaptado, cada salto recomeça-o do zero no ponto escolhido (player.compat.inicio). Ao pôr as falas na
+ * faixa desconta-se esse início e soma-se o atraso escolhido.
+ */
+function addEmbeddedCuesToTrack(trackObj, cues) {
   if (!trackObj || !cues.length) return;
-  const existing = new Set();
-  if (trackObj.cues) {
-    for (let i = 0; i < trackObj.cues.length; i++) {
-      const c = trackObj.cues[i];
-      existing.add(Math.round(c.startTime * 10) + ':' + c.text);
-    }
-  }
+  const existing = new Set(player.subCues.map((c) => Math.round(c.start * 10) + ':' + c.text));
   for (const c of cues) {
-    const s = Math.max(0, c.start + offsetDelta);
-    const e = Math.max(s + 0.1, c.end + offsetDelta);
-    const key = Math.round(s * 10) + ':' + c.text;
+    const key = Math.round(c.start * 10) + ':' + c.text;
     if (existing.has(key)) continue;
     existing.add(key);
-    try {
-      const cue = new VTTCue(s, e, c.text);
-      cue.snapToLines = false;
-      cue.line = player.subLine;
-      try { cue.lineAlign = 'end'; } catch {}
-      trackObj.addCue(cue);
-    } catch {}
+    player.subCues.push(c);
+    porFalaNaFaixa(trackObj, c);
   }
+}
+function porFalaNaFaixa(trackObj, c) {
+  const desvio = player.subOffset - (player.compat ? player.compat.inicio : 0);
+  const e = c.end + desvio;
+  if (e <= 0) return; // ficou para trás do ponto onde o vídeo recomeçou
+  try {
+    const cue = new VTTCue(Math.max(0, c.start + desvio), e, c.text);
+    cue.snapToLines = false;
+    cue.line = player.subLine;
+    try { cue.lineAlign = 'end'; } catch {}
+    trackObj.addCue(cue);
+  } catch {}
+}
+/**
+ * Tira as falas da faixa. Antes de mudar o endereço do vídeo é obrigatório: uma fala tirada depois de o vídeo recomeçar
+ * fica desenhada para sempre no Edge e no Chrome, com as novas por cima (26/12).
+ */
+function soltarFalas() {
+  const t = player.subTrackObj;
+  try { while (t && t.cues && t.cues.length) t.removeCue(t.cues[0]); } catch {}
+}
+/** Volta a pôr as falas no sítio: mudou o atraso ou o ponto do filme onde o vídeo recomeçou. */
+function posicionarLegendas() {
+  const t = player.subTrackObj;
+  if (!t) return;
+  soltarFalas();
+  for (const c of player.subCues) porFalaNaFaixa(t, c);
 }
 
 function loadStaticVttIntoTrack(v, vttText, label) {
   const trackObj = v.addTextTrack('subtitles', label, 'pt');
   trackObj.mode = 'showing';
   player.subTrackObj = trackObj;
-  player.subAppliedOffset = player.subOffset;
-  addEmbeddedCuesToTrack(trackObj, parseVttCuesClient(vttText), player.subOffset);
+  addEmbeddedCuesToTrack(trackObj, parseVttCuesClient(vttText));
 }
 
-async function fetchEmbeddedWindow(idx, startSec, durSec, signal) {
+/** aoLer(texto, lidoAte): chamada à medida que as falas chegam; lidoAte = segundo do filme até onde já se leu. */
+async function fetchEmbeddedWindow(idx, startSec, durSec, signal, aoLer) {
   const url = '/_api/subtitle-embedded?video=' + encodeURIComponent(player.currentVideoPath || '')
-    + '&track=' + idx + '&offset=0&start=' + startSec + '&dur=' + durSec;
+    + '&track=' + idx + '&offset=0&start=' + startSec + '&dur=' + durSec + (aoLer ? '&parcial=1' : '');
   const resp = await fetch(url, { signal });
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ error: tx('Erro na legenda') }));
     throw new Error(err.error || tx('Não foi possível carregar esta legenda.'));
   }
-  return await resp.text();
-}
-
-function windowCovers(sec) {
-  return player.subWindows.some(w => sec >= w.start && (w.end === Infinity || sec < w.end));
+  if (!aoLer || !resp.body) return await resp.text();
+  const leitor = resp.body.getReader(), letras = new TextDecoder();
+  let tudo = '', porDar = '';
+  for (;;) {
+    const { done, value } = await leitor.read();
+    if (done) break;
+    const s = letras.decode(value, { stream: true });
+    tudo += s; porDar += s;
+    const corte = porDar.lastIndexOf('\n\n'); // só blocos inteiros
+    if (corte < 0) continue;
+    const pronto = porDar.slice(0, corte + 2);
+    porDar = porDar.slice(corte + 2);
+    const m = pronto.match(/NOTE lido \d+/g);
+    aoLer(pronto, m ? Number(m[m.length - 1].slice(10)) : 0);
+  }
+  return tudo;
 }
 
 async function loadEmbeddedProgressive(idx, label, startAt) {
@@ -784,72 +828,107 @@ async function loadEmbeddedProgressive(idx, label, startAt) {
   const trackObj = v.addTextTrack('subtitles', label, 'pt');
   trackObj.mode = 'showing';
   player.subTrackObj = trackObj;
-  player.subAppliedOffset = player.subOffset;
 
   const isSmall = player.videoSizeBytes > 0 && player.videoSizeBytes < 140 * 1024 * 1024;
   if (isSmall) {
     const aviso = avisoEspera(tx('A carregar legenda embutida "{}"…', label));
+    player.subALer = { start: 0, end: Infinity };
     let vtt;
     try { vtt = await fetchEmbeddedWindow(idx, 0, 0, ctrl.signal); }
     catch (e) { aviso.fim(); if (!ctrl.signal.aborted) toast(tx('Erro ao carregar a legenda: {}', (e.message || e)), 6000); return; }
     aviso.fim();
     if (ctrl.signal.aborted) return;
+    player.subALer = null;
     player.subWindows.push({ start: 0, end: Infinity });
-    addEmbeddedCuesToTrack(trackObj, parseVttCuesClient(vtt), player.subOffset);
+    addEmbeddedCuesToTrack(trackObj, parseVttCuesClient(vtt));
     toast(tx('Legenda ativada: {}', label));
     return;
   }
 
-  let curStart = Math.max(0, Math.floor((startAt || 0) - 2));
-  let firstDur = 75;
-  const avisoEx = avisoEspera(tx('A extrair legenda "{}" (janela inicial {})…', label, fmtTime(curStart)));
-  let firstVtt;
-  try { firstVtt = await fetchEmbeddedWindow(idx, curStart, firstDur, ctrl.signal); }
-  catch (e) { avisoEx.fim(); if (!ctrl.signal.aborted) toast(tx('Erro ao carregar a legenda: {}', (e.message || e)), 6000); return; }
-  avisoEx.fim();
-  if (ctrl.signal.aborted) return;
-  player.subWindows.push({ start: curStart, end: curStart + firstDur });
-  addEmbeddedCuesToTrack(trackObj, parseVttCuesClient(firstVtt), player.subOffset);
-  toast(tx('Legenda ativada: {} (a pré-carregar resto em segundo plano)', label));
-
-  // Pré-carrega blocos seguintes sequencialmente sem saturar o canal
-  let nextStart = curStart + firstDur;
-  const chunkDur = 150;
-  while (!ctrl.signal.aborted && player.activeSubPath === ('embedded:' + idx)) {
-    const durMax = isFinite(v.duration) && v.duration > 0 ? v.duration : 10800;
-    if (nextStart >= durMax) break;
-    if (windowCovers(nextStart + 5)) { nextStart += chunkDur; continue; }
-    try {
-      const vtt = await fetchEmbeddedWindow(idx, nextStart, chunkDur, ctrl.signal);
-      if (ctrl.signal.aborted) break;
-      player.subWindows.push({ start: nextStart, end: nextStart + chunkDur });
-      addEmbeddedCuesToTrack(trackObj, parseVttCuesClient(vtt), player.subOffset);
-      nextStart += chunkDur;
-    } catch (e) {
-      if (ctrl.signal.aborted) break;
-      await new Promise(r => setTimeout(r, 3000));
-    }
-  }
+  seguirLegendasInternas(idx, label, ctrl, startAt);
 }
 
-async function ensureEmbeddedSubForTime(sec) {
-  if (!player.activeSubPath.startsWith('embedded:') || !player.subTrackObj) return;
-  if (windowCovers(sec)) return;
-  const idx = Number(player.activeSubPath.slice('embedded:'.length));
-  const startSec = Math.max(0, Math.floor(sec - 2));
-  const durSec = 90;
-  if (player.subAbort) { try { player.subAbort.abort(); } catch {} }
-  const ctrl = new AbortController();
-  player.subAbort = ctrl;
-  const aviso = avisoEspera(tx('A sincronizar legenda para {}…', fmtTime(startSec)));
-  try {
-    const vtt = await fetchEmbeddedWindow(idx, startSec, durSec, ctrl.signal);
-    aviso.fim();
-    if (ctrl.signal.aborted) return;
-    player.subWindows.push({ start: startSec, end: startSec + durSec });
-    addEmbeddedCuesToTrack(player.subTrackObj, parseVttCuesClient(vtt), player.subOffset);
-    toast(tx('Legenda sincronizada em {}', fmtTime(startSec)));
-  } catch { aviso.fim(); }
+// Legendas internas de um vídeo grande: lê primeiro um bocado curto no sítio onde o vídeo está (aparecem depressa) e
+// depois vai lendo à frente dele, sem parar e sem se adiantar muito: cada leitura gasta pedidos ao Telegram.
+const LEG_PRIMEIRO_S = 20, LEG_BOCADO_S = 60, LEG_ADIANTE_S = 90;
+/** Primeiro segundo sem legendas lidas, a contar de sec. */
+function fimDasLegendasLidas(sec) {
+  let p = sec;
+  for (;;) {
+    const w = player.subWindows.find(x => p >= x.start && p < x.end);
+    if (!w) return p;
+    if (w.end === Infinity) return Infinity;
+    p = w.end;
+  }
+}
+/** Aviso dentro do vídeo (também se vê em ecrã inteiro). */
+function avisoLegendas(texto) {
+  mostrarFaixaCarga(elLeitor('videoStage'), 'legendas', texto ? '<span>💬 ' + esc(texto) + '</span> <b>' + txH('Aguarde…') + '</b>' : '');
+}
+async function seguirLegendasInternas(idx, label, ctrl, startAt) {
+  const v = elLeitor('vidEl');
+  const trackObj = player.subTrackObj;
+  const vale = () => !ctrl.signal.aborted && player.subTrackObj === trackObj && elLeitor('vidEl') === v;
+  const pausa = (ms) => new Promise(r => setTimeout(r, ms));
+  let falhas = 0;
+  while (vale()) {
+    const t = player.subWindows.length ? videoCompatTempo(v) : Math.max(videoCompatTempo(v), startAt || 0); // tempo do filme
+    const ini = fimDasLegendasLidas(t);
+    const fim = player.compat ? videoCompatDuracao(v) : v.duration;
+    if (ini > t + LEG_ADIANTE_S || (isFinite(fim) && fim > 0 && ini >= fim)) { await pausa(1000); continue; }
+    const jaFaltam = ini <= t + 1;
+    const start = Math.max(0, Math.floor(ini)), dur = jaFaltam ? LEG_PRIMEIRO_S : LEG_BOCADO_S;
+    player.subALer = { start, end: start + dur };
+    if (jaFaltam) avisoLegendas(tx('A sincronizar legenda para {}…', fmtTime(start)));
+    const primeira = !player.subWindows.length;
+    const janela = { start, end: start };
+    try {
+      // As falas aparecem mal são lidas: esperar pelo bocado inteiro atrasava-as vários segundos depois de um salto
+      const vtt = await fetchEmbeddedWindow(idx, start, dur, ctrl.signal, (texto, lido) => {
+        if (!vale()) return;
+        const falas = parseVttCuesClient(texto), agora = videoCompatTempo(v);
+        addEmbeddedCuesToTrack(trackObj, falas);
+        if (lido > agora || falas.some(c => c.end + player.subOffset > agora)) avisoLegendas('');
+        if (lido <= janela.end) return;
+        if (janela.end === start) player.subWindows.push(janela);
+        janela.end = lido;
+      });
+      if (!vale()) return;
+      if (janela.end === start) player.subWindows.push(janela);
+      janela.end = start + dur;
+      addEmbeddedCuesToTrack(trackObj, parseVttCuesClient(vtt));
+      avisoLegendas('');
+      falhas = 0;
+      if (primeira) toast(tx('Legenda ativada: {}', label));
+    } catch (e) {
+      if (!vale()) return;
+      avisoLegendas('');
+      if (!player.subWindows.length) { toast(tx('Erro ao carregar a legenda: {}', (e.message || e)), 6000); return; }
+      await pausa(Math.min(30000, 3000 * ++falhas)); // o Telegram pode estar a pedir pausas: insiste cada vez menos
+    }
+    if (vale()) player.subALer = null;
+  }
+}
+/** Depois de um salto: deixa cair a leitura que já não serve e recomeça no sítio novo. */
+function acompanharSaltoLegendas() {
+  clearTimeout(acompanharSaltoLegendas._t);
+  // Ao arrastar a barra chegam muitos saltos seguidos: só conta o último
+  acompanharSaltoLegendas._t = setTimeout(() => {
+    const v = elLeitor('vidEl');
+    if (!v || !player.subTrackObj || !player.activeSubPath.startsWith('embedded:')) return;
+    if (player.subWindows.some(w => w.end === Infinity)) return; // já lá está a legenda inteira
+    const t = videoCompatTempo(v), ler = player.subALer;
+    // Já lidas, ou a leitura a meio é a que faz falta: segue como está
+    if (ler ? (ler.end > t && ler.start <= fimDasLegendasLidas(t) + 1) : fimDasLegendasLidas(t) > t) return;
+    if (player.subAbort) { try { player.subAbort.abort(); } catch {} }
+    avisoLegendas('');
+    player.subALer = null;
+    const ctrl = new AbortController();
+    player.subAbort = ctrl;
+    const idx = Number(player.activeSubPath.slice('embedded:'.length));
+    const meta = (player.embeddedSubs || []).find(e => e.subIndex === idx);
+    seguirLegendasInternas(idx, meta ? meta.label : '', ctrl, t);
+  }, 300);
 }
 
 function subChoicePref() {
@@ -866,6 +945,15 @@ function rememberSubChoice(val) {
     if (meta && meta.label) pref = 'emb:' + meta.label;
   }
   try { if (pref) localStorage.setItem('tdd_sub_choice', pref); else localStorage.removeItem('tdd_sub_choice'); } catch {}
+}
+/**
+ * Sem ficheiro de legenda na pasta, a interna também nasce ligada (Bruno, 26/12): a marcada como principal no vídeo
+ * ou, sem marca, a única que houver. Com várias sem marca, escolhe o utilizador. As forçadas (só partes)
+ * não contam, mesmo que só o nome o diga: há filmes com «★ FORÇADA» como principal e a completa ao lado.
+ */
+function internaPorOmissao(lista) {
+  const l = (lista || []).filter((e) => !e.isBitmap && !e.forced && !/for[çc]ad|forced|forzad|forzat/i.test(e.label || ''));
+  return l.find((e) => e.default) || (l.length === 1 ? l[0] : null);
 }
 /** Ficheiros de legenda da pasta, contando o par .idx + .sub (VobSub) como um só e sem as legendas em imagem. */
 function legendasExternasUnicas(lista) {
@@ -884,8 +972,10 @@ function sincronizarMenuLegendas(val) {
   if ([...sel.options].some(o => o.value === (val || ''))) sel.value = val || '';
   marcarEscolhasTransmitir(); // e o menu do ecrã de transmissão, que é uma cópia deste
 }
-async function selectSubtitle(subVal) {
+/** porOmissao: ligada pelo Teldra ao abrir o vídeo, sem o utilizador a ter escolhido. */
+async function selectSubtitle(subVal, porOmissao) {
   player.activeSubPath = subVal || '';
+  player.subPorOmissao = !!porOmissao;
   sincronizarMenuLegendas(player.activeSubPath);
   if (transmitirAtivo()) return transmitirTrocarLegenda();
   clearVideoTracks();
@@ -896,7 +986,7 @@ async function selectSubtitle(subVal) {
       const idx = Number(subVal.slice('embedded:'.length));
       const meta = (player.embeddedSubs || []).find(e => e.subIndex === idx);
       const label = meta ? meta.label : (tx('Faixa embutida #{}', (idx + 1)));
-      await loadEmbeddedProgressive(idx, label, v.currentTime || 0);
+      await loadEmbeddedProgressive(idx, label, videoCompatTempo(v));
       return;
     }
     if (subVal.startsWith('local:')) {
@@ -924,15 +1014,7 @@ function setSubOffset(val) {
   if (typeof transmitirLegendasRecarregar === 'function') transmitirLegendasRecarregar(); // o atraso vai no ficheiro da TV
   const inp = document.getElementById('subOffInp');
   if (inp) inp.value = player.subOffset.toFixed(1);
-  if (player.subTrackObj && player.subTrackObj.cues) {
-    const diff = player.subOffset - (player.subAppliedOffset || 0);
-    player.subAppliedOffset = player.subOffset;
-    const list = [...player.subTrackObj.cues];
-    for (const c of list) {
-      c.startTime = Math.max(0, c.startTime + diff);
-      c.endTime = Math.max(c.startTime + 0.1, c.endTime + diff);
-    }
-  }
+  posicionarLegendas();
 }
 function shiftSubOffset(delta) { setSubOffset(player.subOffset + delta); }
 function resetSubOffset() { setSubOffset(0); }
