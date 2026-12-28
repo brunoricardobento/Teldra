@@ -264,6 +264,8 @@ Type: filesandordirs; Name: "{app}\vendor\electron"
 Type: filesandordirs; Name: "{app}\electron"
 ; O abridor antigo dos atalhos do Google Drive (o Defender bloqueava-o) saiu a 07/12
 Type: files; Name: "{app}\scripts\tipos-google\abrir-google.js"
+; O _postinstall.js do es5-ext (o Dr.Web marca-o) deixou de ir no instalador: tira-o das versões anteriores
+Type: files; Name: "{app}\node_modules\es5-ext\_postinstall.js"
 ; Se um componente deixar de ser escolhido numa reinstalação, sai
 #ifndef SemDeps
 Type: filesandordirs; Name: "{app}\vendor\ffmpeg"; Components: not ffmpeg
