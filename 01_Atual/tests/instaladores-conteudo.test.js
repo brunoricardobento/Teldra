@@ -1,5 +1,5 @@
 'use strict';
-// O que entra nos instaladores do Windows e do Linux (03_Instaladores/construir.js).
+// O que entra nos instaladores do Windows e do Linux e no portátil (03_Instaladores).
 // O _postinstall.js do es5-ext não pode voltar: o Dr.Web marcou o .deb 3.16.0 por causa dele (JS.Siggen5.44590).
 const assert = require('assert');
 const fs = require('fs');
@@ -42,7 +42,11 @@ for (const f of listar('linux').filter((x) => /^node_modules\/.*\.(js|cjs|mjs)$/
   assert.ok(!/(require\(|from\s*)['"][^'"]*es5-ext\/_postinstall/.test(fs.readFileSync(path.join(dir, '..', f), 'utf8')), `${f} usa o _postinstall.js`);
 }
 
-// 4) Os dois construtores usam a mesma lista, e o Windows apaga-o ao atualizar por cima de uma versão anterior
+// 4) O portátil também o deixa de fora
+const portatil = fs.readFileSync(path.join(INSTALADORES, 'Portatil', 'fazer-portatil.js'), 'utf8');
+assert.ok(portatil.includes('POSTINSTALL_ES5EXT.test(rel)'), 'o portátil leva o _postinstall.js');
+
+// 5) Os dois construtores usam a mesma lista, e o Windows apaga-o ao atualizar por cima de uma versão anterior
 const fonte = fs.readFileSync(path.join(INSTALADORES, 'construir.js'), 'utf8');
 for (const s of SISTEMAS) assert.ok(fonte.includes(`of ficheirosDaApp('${s}')`), `${s}: o construtor não usa ficheirosDaApp`);
 const iss = fs.readFileSync(path.join(INSTALADORES, 'teldra.iss'), 'utf8');

@@ -546,7 +546,7 @@ async function principal() {
   if (process.stdout.isTTY) await new Promise((r) => setTimeout(r, 8000));
 }
 
-module.exports = { ficheirosDaApp };
+module.exports = { ficheirosDaApp, POSTINSTALL_ES5EXT };
 if (require.main === module) {
   principal().catch((e) => {
     console.error('\n[ERRO] ' + (e.teldra ? e.message : (e.stack || e.message)));
