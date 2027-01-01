@@ -1,0 +1,103 @@
+name: Installers
+
+# Trial: builds the Windows and Linux installers on GitHub, installs them and opens the panel.
+# It publishes nothing, keeps no file and uses no secret.
+on:
+  push:
+    branches: [claude/project-thread-iy1s9j]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PUBLISHED: v3.17.0   # the release to compare with
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with: { node-version: lts/* }
+      - name: Dependencies
+        working-directory: 01_Atual
+        run: npm ci --omit=dev --no-audit --no-fund
+      - name: Build the .deb packages
+        run: node 03_Instaladores/construir.js --linux --com-deps --sim
+      - name: Install them and open the panel
+        run: |
+          ls -l 03_Instaladores/dist/*.deb
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ./03_Instaladores/dist/*.deb
+          /opt/teldra/vendor/rclone version | head -1
+          LD_LIBRARY_PATH=/opt/teldra/vendor/ffmpeg/lib /opt/teldra/vendor/ffmpeg/bin/ffmpeg -version | head -1
+          node .github/scripts/check-panel.js /opt/teldra/node/bin/node /opt/teldra
+      - name: Compare with the published packages
+        if: ${{ !cancelled() }}
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download "$PUBLISHED" --pattern '*.deb' --dir "$RUNNER_TEMP/pub"
+          for f in 03_Instaladores/dist/*.deb; do dpkg-deb -x "$f" "$RUNNER_TEMP/a"; done
+          for f in "$RUNNER_TEMP"/pub/*.deb; do dpkg-deb -x "$f" "$RUNNER_TEMP/b"; done
+          node .github/scripts/compare-trees.js "$RUNNER_TEMP/a" "$RUNNER_TEMP/b"
+      - name: Tests
+        if: ${{ !cancelled() }}
+        working-directory: 01_Atual
+        run: npm test
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with: { node-version: lts/* }
+      - name: Dependencies
+        working-directory: 01_Atual
+        run: npm ci --omit=dev --no-audit --no-fund
+      # Official WinFsp 2.2, the same file that is on Bruno's PC
+      - name: WinFsp
+        shell: bash
+        run: |
+          mkdir -p 01_Atual/vendor && cd 01_Atual/vendor
+          curl -fsSL --retry 3 -o winfsp.msi https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi
+          curl -fsSL --retry 3 -o LICENSE-winfsp.txt https://raw.githubusercontent.com/winfsp/winfsp/v2.2/License.txt
+          echo "36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19 *winfsp.msi" | sha256sum -c
+          echo "68ae2fa9d8e6110ebdc9a236beecf118e279f8a26530daf09c9e682c231f7879 *LICENSE-winfsp.txt" | sha256sum -c
+      - name: Build the two .exe installers
+        run: node 03_Instaladores/construir.js --windows --total --sim
+      - name: Install it and open the panel
+        run: |
+          Get-ChildItem 03_Instaladores/dist/*.exe | Format-Table Name, Length
+          $exe = (Get-ChildItem 03_Instaladores/dist/Teldra-Setup-*.exe | Where-Object Name -NotLike '*-light.exe').FullName
+          $p = Start-Process $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\built' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The installer ended with code $($p.ExitCode)" }
+          & C:\built\vendor\rclone.exe version | Select-Object -First 1
+          & C:\built\vendor\ffmpeg\bin\ffmpeg.exe -version | Select-Object -First 1
+          "WinFsp installed: $(Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')"
+          node .github/scripts/check-panel.js C:\built\node\node.exe C:\built
+          exit $LASTEXITCODE
+      - name: Compare with the published installer
+        if: ${{ !cancelled() }}
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          $name = "Teldra-Setup-$($env:PUBLISHED.TrimStart('v')).exe"
+          gh release download $env:PUBLISHED --pattern $name --dir $env:RUNNER_TEMP
+          $p = Start-Process "$env:RUNNER_TEMP\$name" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\published' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The published installer ended with code $($p.ExitCode)" }
+          node .github/scripts/compare-trees.js C:\built C:\published
+      - name: Tests
+        if: ${{ !cancelled() }}
+        working-directory: 01_Atual
+        run: npm test
