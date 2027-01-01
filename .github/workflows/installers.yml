@@ -138,6 +138,7 @@ jobs:
       - name: Build the two .exe installers
         run: node 03_Instaladores/construir.js --windows --total --sim
       - name: Install on a clean system and open the panel
+        timeout-minutes: 10
         run: |
           . .github/scripts/windows-setup.ps1
           Install-Teldra "03_Instaladores/dist/Teldra-Setup-$env:NAME.exe"
@@ -146,6 +147,7 @@ jobs:
           Test-Panel
           Uninstall-Teldra
       - name: Install the light one over the published version and open the panel
+        timeout-minutes: 10
         run: |
           . .github/scripts/windows-setup.ps1
           gh release download --pattern 'Teldra-Setup-*.exe' --dir "$env:RUNNER_TEMP\old"

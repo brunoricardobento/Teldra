@@ -14,6 +14,9 @@ function Test-Panel {
 }
 
 function Uninstall-Teldra {
+  # With data present the uninstaller asks whether to erase it, even when silent, and nobody is here to answer
+  Start-Sleep 2
+  Remove-Item "$env:LOCALAPPDATA\Teldra" -Recurse -Force
   Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
   # The uninstaller goes on in a copy of itself
   for ($i = 0; $i -lt 60 -and (Test-Path "$app\unins000.exe"); $i++) { Start-Sleep 1 }
