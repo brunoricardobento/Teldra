@@ -29,6 +29,8 @@ const APP = path.resolve(__dirname, '..', '01_Atual');
 const DIST = path.join(__dirname, 'dist');
 const CACHE = path.join(DIST, '_cache');
 const VER = JSON.parse(fs.readFileSync(path.join(APP, 'package.json'), 'utf8')).version;
+// Debian sorts 3.18.0-beta1 after 3.18.0; with ~ the final version installs over the test one
+const DEB_VER = VER.replace(/-beta/, '~beta');
 const RCLONE_VER = 'v1.76.0';
 const RCLONE_BASE = `https://github.com/rclone/rclone/releases/download/${RCLONE_VER}`;
 // ffmpeg/ffprobe (GPL, versão partilhada: executáveis pequenos + bibliotecas), dos builds do BtbN
@@ -254,7 +256,7 @@ function escreverDeb(ficheiro, entradas, control, scripts = {}) {
   const tamKb = Math.ceil(entradas.reduce((t, e) => t + (Buffer.isBuffer(e[1]) ? e[1].length : Buffer.byteLength(e[1])), 0) / 1024);
   const ctl = new Tar();
   ctl.pasta('.');
-  ctl.ficheiro('./control', [...control.slice(0, 1), `Version: ${VER}`, 'Architecture: amd64', 'Maintainer: Bruno Bento <teldra@localhost>', `Installed-Size: ${tamKb}`, ...control.slice(1), ''].join('\n'));
+  ctl.ficheiro('./control', [...control.slice(0, 1), `Version: ${DEB_VER}`, 'Architecture: amd64', 'Maintainer: Bruno Bento <teldra@localhost>', `Installed-Size: ${tamKb}`, ...control.slice(1), ''].join('\n'));
   for (const [nome, corpo] of Object.entries(scripts)) ctl.ficheiro('./' + nome, corpo, 0o755);
   fs.writeFileSync(ficheiro, ar([['debian-binary', Buffer.from('2.0\n')], ['control.tar.gz', ctl.gz()], ['data.tar.gz', dataGz]]));
   log('Pronto: ' + ficheiro);

@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 'use strict';
-// Starts an installed Teldra without drives and waits for its panel. Usage: check-panel.js <node> <folder of Teldra>
+// Starts an installed Teldra without drives and waits for its panel. Usage: check-panel.js <node> <folder of Teldra> <version>
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const [node, dir] = process.argv.slice(2);
+const [node, dir, version] = process.argv.slice(2);
+const found = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version;
+if (found !== version) { console.log(`::error::Installed ${found}, expected ${version}`); process.exit(1); }
 const PORT = 8399;
 const child = spawn(node, [path.join(dir, 'server.js'), 'serve', '--porta', String(PORT), '--sem-montar'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
 // An installed Teldra keeps its data here; the panel only answers with the token written in servidor.json (never printed)
@@ -29,7 +31,7 @@ child.on('exit', (code) => { gone = code; });
       if (r.ok && /<title>[^<]*Teldra/i.test(body)) {
         const closed = (await fetch(url)).status;
         if (closed !== 401) { last = `without the token it answered HTTP ${closed}`; break; }
-        console.log(`The panel opened: ${last}, after ${i + 1} s`); child.kill(); process.exit(0);
+        console.log(`The panel of ${version} opened: ${last}, after ${i + 1} s`); child.kill(); process.exit(0);
       }
     } catch (e) { last = e.message; }
   }

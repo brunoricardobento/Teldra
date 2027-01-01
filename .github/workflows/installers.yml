@@ -1,60 +1,114 @@
 name: Installers
 
-# Trial: builds the Windows and Linux installers on GitHub, installs them and opens the panel.
-# It publishes nothing, keeps no file and uses no secret.
+# Builds the Windows and Linux installers, installs them, opens the panel and runs the tests.
+# A push to main only does that: it never publishes.
+# By hand (Actions > Installers > Run workflow): also publishes, as a test (pre-release) or as the normal version.
 on:
   push:
-    branches: [claude/project-thread-iy1s9j]
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", LICENSE, .github/FUNDING.yml]
+  workflow_dispatch:
+    inputs:
+      tipo:
+        description: "O que fazer"
+        type: choice
+        required: true
+        default: teste
+        options:
+          - teste
+          - normal
+          - só compilar
+      versao:
+        description: "Versão a publicar, por exemplo 3.18.0 (nos testes, o -beta1, -beta2… é automático)"
+        type: string
+        default: ""
+      aceitar_alarmes:
+        description: "Publicar mesmo com alarmes do VirusTotal (só depois de os veres)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# A newer push replaces the one that is building, but nothing ever interrupts a publication.
 concurrency:
-  group: installers-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  PUBLISHED: v3.17.0   # the release to compare with
+  group: installers-${{ github.event_name == 'push' && github.ref || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
+  plan:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      kind: ${{ steps.plan.outputs.kind }}
+      name: ${{ steps.plan.outputs.name }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIND: ${{ inputs.tipo == 'teste' && 'test' || inputs.tipo == 'normal' && 'release' || 'build' }}
+          VERSION: ${{ inputs.versao }}
+          HAS_VT: ${{ secrets.VIRUSTOTAL_API_KEY != '' }}
+        run: .github/scripts/release-plan.sh
+
   linux:
     name: Linux
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      NAME: ${{ needs.plan.outputs.name }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
         with: { node-version: lts/* }
-      - name: Dependencies
+      - name: Version and dependencies
         working-directory: 01_Atual
-        run: npm ci --omit=dev --no-audit --no-fund
-      - name: Build the .deb packages
-        run: node 03_Instaladores/construir.js --linux --com-deps --sim
-      - name: Install them and open the panel
         run: |
-          ls -l 03_Instaladores/dist/*.deb
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ./03_Instaladores/dist/*.deb
-          /opt/teldra/vendor/rclone version | head -1
-          LD_LIBRARY_PATH=/opt/teldra/vendor/ffmpeg/lib /opt/teldra/vendor/ffmpeg/bin/ffmpeg -version | head -1
-          node .github/scripts/check-panel.js /opt/teldra/node/bin/node /opt/teldra
-      - name: Compare with the published packages
-        if: ${{ !cancelled() }}
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          gh release download "$PUBLISHED" --pattern '*.deb' --dir "$RUNNER_TEMP/pub"
-          for f in 03_Instaladores/dist/*.deb; do dpkg-deb -x "$f" "$RUNNER_TEMP/a"; done
-          for f in "$RUNNER_TEMP"/pub/*.deb; do dpkg-deb -x "$f" "$RUNNER_TEMP/b"; done
-          node .github/scripts/compare-trees.js "$RUNNER_TEMP/a" "$RUNNER_TEMP/b"
+          npm version "$NAME" --no-git-tag-version --allow-same-version
+          npm ci --omit=dev --no-audit --no-fund
       - name: Tests
-        if: ${{ !cancelled() }}
         working-directory: 01_Atual
         run: npm test
+      - name: Build the .deb packages
+        run: node 03_Instaladores/construir.js --linux --com-deps --sim
+      - name: Install over the published version and open the panel
+        run: |
+          gh release download --pattern '*.deb' --dir "$RUNNER_TEMP/old"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends "$RUNNER_TEMP"/old/*.deb >/dev/null
+          dpkg-query -W teldra teldra-ffmpeg
+          # Same version (a plain build of main) is a reinstall; an older one would be refused, as on a real PC
+          sudo apt-get install -y -qq --reinstall --no-install-recommends ./03_Instaladores/dist/*.deb >/dev/null
+          dpkg-query -W teldra teldra-ffmpeg
+          node .github/scripts/check-panel.js /opt/teldra/node/bin/node /opt/teldra "$NAME"
+      - name: Install on a clean system and open the panel
+        run: |
+          sudo apt-get purge -y -qq teldra teldra-ffmpeg >/dev/null
+          sudo rm -rf /opt/teldra; rm -rf ~/.local/share/teldra
+          sudo apt-get install -y -qq --no-install-recommends ./03_Instaladores/dist/*.deb >/dev/null
+          LD_LIBRARY_PATH=/opt/teldra/vendor/ffmpeg/lib /opt/teldra/vendor/ffmpeg/bin/ffmpeg -version | head -1
+          node .github/scripts/check-panel.js /opt/teldra/node/bin/node /opt/teldra "$NAME"
+      - uses: actions/upload-artifact@v7
+        if: needs.plan.outputs.kind != 'build'
+        with:
+          name: linux
+          path: 03_Instaladores/dist/*.deb
+          if-no-files-found: error
+          retention-days: 1
 
   windows:
     name: Windows
+    needs: plan
     runs-on: windows-latest
     timeout-minutes: 60
+    env:
+      NAME: ${{ needs.plan.outputs.name }}
+      GH_TOKEN: ${{ github.token }}
     defaults:
       run: { shell: pwsh }
     steps:
@@ -63,10 +117,16 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
         with: { node-version: lts/* }
-      - name: Dependencies
+      - name: Version and dependencies
+        shell: bash
         working-directory: 01_Atual
-        run: npm ci --omit=dev --no-audit --no-fund
-      # Official WinFsp 2.2, the same file that is on Bruno's PC
+        run: |
+          npm version "$NAME" --no-git-tag-version --allow-same-version
+          npm ci --omit=dev --no-audit --no-fund
+      - name: Tests
+        working-directory: 01_Atual
+        run: npm test
+      # Official WinFsp 2.2
       - name: WinFsp
         shell: bash
         run: |
@@ -77,27 +137,56 @@ jobs:
           echo "68ae2fa9d8e6110ebdc9a236beecf118e279f8a26530daf09c9e682c231f7879 *LICENSE-winfsp.txt" | sha256sum -c
       - name: Build the two .exe installers
         run: node 03_Instaladores/construir.js --windows --total --sim
-      - name: Install it and open the panel
+      - name: Install on a clean system and open the panel
         run: |
-          Get-ChildItem 03_Instaladores/dist/*.exe | Format-Table Name, Length
-          $exe = (Get-ChildItem 03_Instaladores/dist/Teldra-Setup-*.exe | Where-Object Name -NotLike '*-light.exe').FullName
-          $p = Start-Process $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\built' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "The installer ended with code $($p.ExitCode)" }
-          & C:\built\vendor\rclone.exe version | Select-Object -First 1
-          & C:\built\vendor\ffmpeg\bin\ffmpeg.exe -version | Select-Object -First 1
-          "WinFsp installed: $(Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')"
-          node .github/scripts/check-panel.js C:\built\node\node.exe C:\built
-          exit $LASTEXITCODE
-      - name: Compare with the published installer
-        if: ${{ !cancelled() }}
-        env: { GH_TOKEN: "${{ github.token }}" }
+          . .github/scripts/windows-setup.ps1
+          Install-Teldra "03_Instaladores/dist/Teldra-Setup-$env:NAME.exe"
+          & "$app\vendor\ffmpeg\bin\ffmpeg.exe" -version | Select-Object -First 1
+          if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')) { throw 'WinFsp was not installed' }
+          Test-Panel
+          Uninstall-Teldra
+      - name: Install the light one over the published version and open the panel
         run: |
-          $name = "Teldra-Setup-$($env:PUBLISHED.TrimStart('v')).exe"
-          gh release download $env:PUBLISHED --pattern $name --dir $env:RUNNER_TEMP
-          $p = Start-Process "$env:RUNNER_TEMP\$name" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\published' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "The published installer ended with code $($p.ExitCode)" }
-          node .github/scripts/compare-trees.js C:\built C:\published
-      - name: Tests
-        if: ${{ !cancelled() }}
-        working-directory: 01_Atual
-        run: npm test
+          . .github/scripts/windows-setup.ps1
+          gh release download --pattern 'Teldra-Setup-*.exe' --dir "$env:RUNNER_TEMP\old"
+          Install-Teldra (Get-ChildItem "$env:RUNNER_TEMP\old\*.exe" | Where-Object Name -NotLike '*-light.exe').FullName
+          Install-Teldra "03_Instaladores/dist/Teldra-Setup-$env:NAME-light.exe"
+          if (-not (Test-Path "$app\vendor\ffmpeg\bin\ffmpeg.exe")) { throw 'The light installer removed ffmpeg' }
+          Test-Panel
+      - uses: actions/upload-artifact@v7
+        if: needs.plan.outputs.kind != 'build'
+        with:
+          name: windows
+          path: 03_Instaladores/dist/*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  # Only when both systems are done: the four files always come out together.
+  publish:
+    name: Publish
+    needs: [plan, linux, windows]
+    if: needs.plan.outputs.kind != 'build'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    permissions:
+      contents: write
+    env:
+      KIND: ${{ needs.plan.outputs.kind }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          path: installers
+          merge-multiple: true
+      - name: VirusTotal
+        env:
+          VT_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
+          ACCEPT_ALERTS: ${{ inputs.aceitar_alarmes }}
+        run: .github/scripts/virustotal.sh installers/*
+      # Last step on purpose: whatever fails before this leaves the published version as it is.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ needs.plan.outputs.name }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: .github/scripts/publish-installers.sh installers
