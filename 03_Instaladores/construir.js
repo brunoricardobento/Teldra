@@ -203,6 +203,23 @@ const CHAVE = /(^|[\\/])chave-api\.dat$/;
 // O es5-ext (telegram → websocket → es5-ext) traz um _postinstall.js com uma mensagem política para fusos russos.
 // O Teldra não o usa, e o Dr.Web marca-o (JS.Siggen5.44590), por isso não entra nos pacotes.
 const POSTINSTALL_ES5EXT = /(^|[\\/])node_modules[\\/]es5-ext[\\/]_postinstall\.js$/;
+// Files inside node_modules that Teldra never loads: source maps, type declarations, browser builds and test data of
+// the dependencies, and native modules for other systems. Leaving them out also keeps the light .exe under the
+// 50 MB that Microsoft accepts for reviewing a false antivirus alarm. Licences and READMEs stay.
+const UNUSED = [
+  /[\\/]node_modules[\\/].*\.(map|d\.ts|d\.mts|d\.cts)$/,
+  /[\\/]node_modules[\\/]xlsx[\\/](xlsx\.mjs|dist[\\/](?!cpexcel\.js$|LICENSE$).*)$/,
+  /[\\/]node_modules[\\/]mammoth[\\/](mammoth\.browser(\.min)?\.js|test[\\/].*)$/,
+  /[\\/]node_modules[\\/]pngjs[\\/](browser\.js|coverage[\\/].*)$/,
+  /[\\/]node_modules[\\/](jszip|pako)[\\/]dist[\\/]/,
+];
+const PREBUILDS = { linux: 'linux-x64', windows: 'win32-x64' };
+/** True when a dependency file (path relative to 01_Atual) is not needed on that system. */
+function unusedFile(rel, sistema) {
+  const r = path.sep + rel;
+  const nativo = /[\\/]node_modules[\\/].*[\\/]prebuilds[\\/]([^\\/]+)[\\/]/.exec(r);
+  return (!!nativo && nativo[1] !== PREBUILDS[sistema]) || UNUSED.some((x) => x.test(r));
+}
 const FORA = {
   linux: /^scripts[\\/](.*\.ps1|.*\.vbs|instalar-mint\.sh|empacotar-linux\.sh|teldra\.service)$/,
   windows: /^scripts[\\/](bandeja-linux\.py|.*\.sh|teldra\.service|empacotar-windows\.ps1)$/,
@@ -216,7 +233,7 @@ function ficheirosDaApp(sistema, app = APP) {
   return [...COMUNS, ...LANCADORES[sistema]]
     .filter((it) => fs.existsSync(path.join(app, it)))
     .flatMap((it) => listar(app, it))
-    .filter((rel) => !FORA[sistema].test(rel) && !CHAVE.test(rel) && !POSTINSTALL_ES5EXT.test(rel));
+    .filter((rel) => !FORA[sistema].test(rel) && !CHAVE.test(rel) && !POSTINSTALL_ES5EXT.test(rel) && !unusedFile(rel, sistema));
 }
 
 // ---------------------------------------------------------------- .deb
@@ -546,7 +563,7 @@ async function principal() {
   if (process.stdout.isTTY) await new Promise((r) => setTimeout(r, 8000));
 }
 
-module.exports = { ficheirosDaApp, POSTINSTALL_ES5EXT };
+module.exports = { ficheirosDaApp, POSTINSTALL_ES5EXT, unusedFile };
 if (require.main === module) {
   principal().catch((e) => {
     console.error('\n[ERRO] ' + (e.teldra ? e.message : (e.stack || e.message)));
