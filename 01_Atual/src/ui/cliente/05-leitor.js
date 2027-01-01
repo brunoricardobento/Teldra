@@ -295,21 +295,22 @@ function openVideoCtx(ev) {
   const m = document.getElementById('vidCtxMenu');
   if (!st || !m) return;
   const tracks = player.audioTracks || [];
-  let html = `<div class="vid-ctx-hd">${txH('🔊 Faixa de Áudio')}</div>`;
-  html += `<button class="dd-item" onclick="closeVideoCtx();selectAudioTrack('')"><span>${(player.activeAudio === '' ? '✓' : '&nbsp;')}</span><span>${txH('Original (direto)')}</span></button>`;
-  for (const a of tracks) {
-    const on = String(player.activeAudio) === String(a.audioIndex);
-    html += '<button class="dd-item" onclick="closeVideoCtx();selectAudioTrack(\'' + a.audioIndex + '\')"><span>' + (on ? '✓' : '&nbsp;') + '</span><span>' + (a.default ? '★ ' : '') + esc(a.label) + '</span></button>';
-  }
-  if (!tracks.length) {
-    html += `<div style="padding:4px 8px;font-size:11.5px;color:var(--muted)">${txH('Sem faixas alternativas detetadas')}</div>`;
+  let html = '';
+  // Com uma só faixa de som não há nada para escolher (Bruno, 27/12): o menu começa logo nas legendas
+  if (tracks.length > 1) {
+    html += `<div class="vid-ctx-hd">${txH('🔊 Faixa de Áudio')}</div>`;
+    html += `<button class="dd-item" onclick="closeVideoCtx();selectAudioTrack('')"><span>${(player.activeAudio === '' ? '✓' : '&nbsp;')}</span><span>${txH('Original (direto)')}</span></button>`;
+    for (const a of tracks) {
+      const on = String(player.activeAudio) === String(a.audioIndex);
+      html += '<button class="dd-item" onclick="closeVideoCtx();selectAudioTrack(\'' + a.audioIndex + '\')"><span>' + (on ? '✓' : '&nbsp;') + '</span><span>' + (a.default ? '★ ' : '') + esc(a.label) + '</span></button>';
+    }
+    html += '<div class="ctx-sep"></div>';
   }
   const activeSubLbl = player.activeSubPath
     ? (player.activeSubPath.startsWith('embedded:')
       ? ((player.embeddedSubs || []).find(e => ('embedded:' + e.subIndex) === player.activeSubPath)?.label || tx('Embutida'))
       : player.activeSubPath.split('/').pop())
     : tx('Desligadas');
-  html += '<div class="ctx-sep"></div>';
   html += `<button class="dd-item" onclick="closeVideoCtx();toggleCcMenu(event,true)"><span>💬</span><span><b>${txH('Legendas (CC)')}</b> · ${esc(activeSubLbl)}</span></button>`;
   html += '<div class="ctx-sep"></div>';
   html += `<button class="dd-item" onclick="closeVideoCtx();abrirAtualNoSistema()"><span>↗</span><span>${txH('Abrir no programa do sistema')}</span></button>`;
@@ -640,7 +641,7 @@ async function discoverSubtitles(videoPath) {
     } else if (externos.length === 0 && (prefEmb || internaPorOmissao(player.embeddedSubs))) {
       sel.value = 'embedded:' + (prefEmb || internaPorOmissao(player.embeddedSubs)).subIndex;
       await selectSubtitle(sel.value, !prefEmb);
-    } else if (player.embeddedSubs.length || player.audioTracks.length) {
+    } else if (player.embeddedSubs.length || player.audioTracks.length > 1) {
       toast(tx('Detetadas {} legenda(s) e {} faixa(s) de áudio (botão direito no vídeo para Áudio/CC)', player.embeddedSubs.length, player.audioTracks.length), 4200);
     }
   } catch (e) {

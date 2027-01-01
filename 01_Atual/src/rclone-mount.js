@@ -10,6 +10,7 @@ const { spawn, spawnSync } = require('child_process');
 const net = require('net');
 const crypto = require('crypto');
 const envios = require('./envios');
+const { dentroDe } = require('./pasta-cache');
 const { VigiaPastas, CABECALHO, CACHE_LONGA } = require('./pastas-montagem');
 
 /** Porta TCP livre em 127.0.0.1 (para o rc do rclone, que o painel usa para ler a fila de envios). */
@@ -193,6 +194,7 @@ async function montarComRclone({
   volname = 'Teldra',
   cacheSubDir = '',
   perfil = '',
+  cacheRaiz = path.join(dadosDir, 'cache'), // outra pasta se o utilizador a escolheu (src/pasta-cache.js)
   preferLetter = 'M:',
   defaultLinuxDir = path.join(os.homedir(), 'Teldra'),
   excludeLetters = [],
@@ -212,7 +214,9 @@ async function montarComRclone({
   const alvo = await resolverPontoMontagem(ponto, { preferLetter, defaultLinuxDir, excludeLetters });
   const confName = remoteName === 'teldra' ? 'rclone.conf' : `rclone-${remoteName}.conf`;
   const arqConf = path.join(dadosDir, confName);
-  const cacheDir = cacheSubDir ? path.join(dadosDir, 'cache', cacheSubDir) : path.join(dadosDir, 'cache');
+  const cacheDir = cacheSubDir ? path.join(cacheRaiz, cacheSubDir) : cacheRaiz;
+  // Um disco montado por cima da pasta da própria cache ficava preso a escrever em si mesmo.
+  if (dentroDe(cacheDir, alvo)) throw new Error('A pasta da cache está dentro da pasta onde este disco ia ser montado. Muda uma das duas.');
   const vfsMaxSize = (cacheOpts && cacheOpts.vfsMaxSize) || '1G';
   const vfsMaxAge = (cacheOpts && cacheOpts.vfsMaxAge) || '5m';
   fs.mkdirSync(dadosDir, { recursive: true });

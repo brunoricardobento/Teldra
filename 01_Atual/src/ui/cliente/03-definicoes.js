@@ -947,6 +947,7 @@ async function refreshSettings() {
     // Aba Cache
     if (s.cache) {
       desenharCartoesCache(s.cache);
+      desenharPastaCache(s.cache.pasta);
       if (s.cache.limits) {
         document.getElementById('selVfsSize').value = s.cache.limits.vfsMaxSize || '1G';
         document.getElementById('selVfsAge').value = s.cache.limits.vfsMaxAge || '5m';
@@ -1018,6 +1019,44 @@ function desenharCartoesCache(c) {
   box.innerHTML = pend.map(function (x) {
     return `<div class="set-row" style="gap:8px"><div style="font-size:12px">${esc(tx('⏸ {} por enviar de uma sessão anterior («{}»)', fmtBytes(x.bytes), x.nome))}</div><span style="display:flex;gap:6px">${(x.podeEnviar ? `<button class="btn sm" data-sub="${esc(x.sub)}" onclick="enviarPendentesRclone(this.dataset.sub).then(refreshSettings)">${txH('Enviar agora')}</button>` : '')}<button class="btn danger sm" data-sub="${esc(x.sub)}" onclick="descartarPendentesRclone(this.dataset.sub).then(refreshSettings)">${txH('Descartar')}</button></span></div>`;
   }).join('');
+}
+// Pasta da cache (src/pasta-cache.js): a troca só vale depois de reiniciar o Teldra.
+function desenharPastaCache(p) {
+  const cartao = document.getElementById('cartaoPastaCache');
+  cartao.style.display = p ? '' : 'none';
+  if (!p) return;
+  const atual = document.getElementById('pastaCacheAtual');
+  atual.innerHTML = p.livre == null
+    ? txH('Em uso: {}', '<b translate="no">' + esc(p.emUso) + '</b>')
+    : txH('Em uso: {} ({} livres)', '<b translate="no">' + esc(p.emUso) + '</b>', esc(fmtBytes(p.livre)));
+  const aviso = document.getElementById('pastaCacheAviso');
+  const nome = '<b translate="no">' + esc(p.escolhida || p.padrao) + '</b>';
+  aviso.innerHTML = p.reiniciar ? txH('⟳ Depois de reiniciar o Teldra, passa a usar {}. Os envios por acabar não se perdem: o Teldra pergunta se os envia.', nome)
+    : p.falta ? txH('⚠️ Não encontro {}. O Teldra está a usar a pasta do costume. Liga o disco e reinicia o Teldra, ou escolhe outra pasta.', nome) : '';
+  aviso.style.display = p.reiniciar || p.falta ? '' : 'none';
+  document.getElementById('btnPastaCacheReiniciar').style.display = p.reiniciar || p.falta ? '' : 'none';
+  document.getElementById('btnPastaCachePadrao').style.display = p.escolhida ? '' : 'none';
+}
+async function procurarPastaCache() {
+  const btn = document.getElementById('btnPastaCacheProcurar');
+  const aviso = avisoEspera(tx('Abre-se uma janela do sistema para escolheres a pasta…'));
+  btn.disabled = true;
+  try {
+    const r = await api('/_api/sincronizar-pastas/escolher-pasta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ para: 'cache' }) });
+    if (r.caminho) document.getElementById('txtPastaCache').value = r.caminho;
+  } catch (e) { toast(tx('Não deu para abrir a janela de pastas: escreve o caminho à mão.')); }
+  finally { aviso.fim(); btn.disabled = false; }
+}
+async function guardarPastaCache(padrao) {
+  const campo = document.getElementById('txtPastaCache');
+  const pasta = campo.value.trim();
+  if (!padrao && !pasta) { toast(tx('Escolhe primeiro a pasta.')); return; }
+  try {
+    const r = await api('/_api/cache/pasta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(padrao ? { padrao: true } : { pasta }) });
+    campo.value = '';
+    desenharPastaCache(r.pasta);
+    toast(r.pasta.reiniciar ? tx('Pasta guardada. Reinicia o Teldra para a usar.') : tx('Pasta da cache guardada.'));
+  } catch (e) { toast(tx('Erro: {}', tx(e.message)), 7000); }
 }
 function verEnviosDaCache() {
   try { localStorage.setItem('tdd_tray_aberto', '1'); } catch (e) {}

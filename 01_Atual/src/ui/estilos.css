@@ -589,7 +589,7 @@
   .sync-comerro-item .sync-opcao input{width:auto;flex:0 0 auto;margin:3px 0 0}
   .sync-comerro-acoes{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
   .sync-comerro-aviso .btn{margin-left:6px}
-  #syncComErroModal .sync-comerro{max-height:55vh;overflow:auto}
+  #syncComErroModal .sync-comerro,#syncRepetidosModal .sync-comerro{max-height:55vh;overflow:auto}
   .sync-cartao-lista{margin:6px 0;background:var(--bg3);border-radius:9px;padding:6px 8px}
   .sync-dobra>summary{cursor:pointer;font-size:13px;margin:6px 0}
   .sync-dobra[open]>summary{font-weight:600}

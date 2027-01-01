@@ -99,6 +99,13 @@ function mimePorNome(nome) {
 const sanitizarNome = (s) =>
   String(s || 'teledrive').replace(/[\\/:*?"<>|]/g, '_').trim() || 'teledrive';
 
+/**
+ * Caminho com cada nome tal como fica guardado no Telegram (sem espaços nas pontas nem caracteres proibidos).
+ * Quem procura ou compara tem de usar este nome e não o do PC. Caso real de 29/12: a pasta « Season 1» nunca era
+ * encontrada como «Season 1», e cada sincronização enviava tudo outra vez sem substituir o que lá estava.
+ */
+const limparCaminho = (p) => String(p || '').split('/').map((s) => (s ? sanitizarNome(s) : s)).join('/');
+
 /** Normaliza um caminho relativo de pasta para o formato TeleDrive (sem barra inicial: "" ou "Filmes/2025"). */
 function caminhoRelativoTd(p) {
   const n = norm(String(p || '/'));
@@ -1210,9 +1217,9 @@ class PonteTeleDrive {
 
   caminhoInterno(p) {
     const n = norm(p || '/');
-    if (this.subRaiz === '/') return n;
+    if (this.subRaiz === '/') return limparCaminho(n);
     if (n.toLowerCase() === this.subRaiz.toLowerCase()) return '/';
-    if (n.toLowerCase().startsWith(this.subRaiz.toLowerCase() + '/')) return norm(n.slice(this.subRaiz.length));
+    if (n.toLowerCase().startsWith(this.subRaiz.toLowerCase() + '/')) return limparCaminho(norm(n.slice(this.subRaiz.length)));
     return '/';
   }
 
@@ -1718,6 +1725,65 @@ class PonteTeleDrive {
       if (p === alvo) achados.push({ tipo: 'avulso', a });
     }
     return achados;
+  }
+
+  /**
+   * Cópias repetidas dentro de uma pasta: o mesmo caminho, tamanho e cifra mais do que uma vez no canal. Fica a mais
+   * recente, que é a que o painel mostra. Se essa estiver incompleta, ou se as outras tiverem outro tamanho ou outra
+   * chave, não se mexe. Não gasta pedidos ao Telegram.
+   */
+  listarRepetidos(caminhoDrive) {
+    if (!this.ehCaminhoTeleDrive(caminhoDrive)) throw Object.assign(new Error('Fora do TeleDrive'), { code: 'EPERM' });
+    const raiz = this.caminhoInterno(caminhoDrive).toLowerCase();
+    const mapaPastas = construirMapaPastas(this.estado.pastaEstado);
+    const completo = (f) => Object.keys(f.partes || {}).length >= (f.pc || 1);
+    // O caminho só se calcula para nomes que aparecem mais do que uma vez: com dezenas de milhares de ficheiros, demorava.
+    const porNome = new Map();
+    for (const [id, f] of Object.entries(this.estado.ficheiros)) {
+      const n = sanitizarNome(f.n), k = n.toLowerCase(), l = porNome.get(k);
+      if (l) l.push({ id, f, n }); else porNome.set(k, [{ id, f, n }]);
+    }
+    const grupos = new Map();
+    for (const { id, f, n } of [...porNome.values()].filter((l) => l.length > 1).flat()) {
+      if (ehProtegido(f.n, '')) continue;
+      const caminho = norm(this._pastaDoFicheiro(f, mapaPastas) + '/' + n);
+      const k = caminho.toLowerCase();
+      if (raiz !== '/' && !k.startsWith(raiz + '/')) continue;
+      if (!grupos.has(k)) grupos.set(k, { caminho, copias: [] });
+      grupos.get(k).copias.push({ id, f });
+    }
+    const out = [];
+    for (const { caminho, copias } of grupos.values()) {
+      if (copias.length < 2) continue;
+      let fica = copias[0];
+      for (const c of copias) if ((c.f.mt || 0) >= (fica.f.mt || 0)) fica = c;
+      if (!completo(fica.f)) continue;
+      const aMais = copias.filter((c) => c !== fica && c.f.s === fica.f.s && !!c.f.e === !!fica.f.e && (c.f.kid || '') === (fica.f.kid || ''));
+      if (aMais.length) out.push({ caminho, bytes: fica.f.s || 0, ids: aMais.map((c) => c.id) });
+    }
+    return out.sort((a, b) => a.caminho.localeCompare(b.caminho));
+  }
+
+  /** Manda para a Reciclagem do Teldra as cópias pedidas, mas só as que continuam a ser repetidas neste momento. */
+  async limparRepetidos(caminhoDrive, ids, { index = null } = {}) {
+    return this._comLock(async () => {
+      const aMais = new Set(this.listarRepetidos(caminhoDrive).flatMap((g) => g.ids));
+      let feitas = 0;
+      try {
+        for (const id of ids) {
+          if (!aMais.has(id) || !this.estado.ficheiros[id]) continue;
+          await this._removerEntradaSemLock({ tipo: 'td1', id, f: this.estado.ficheiros[id] }, { lixo: true });
+          feitas++;
+        }
+      } finally {
+        if (feitas) {
+          this.guardar();
+          if (index) this.aplicar(index);
+          this.log(`Cópias repetidas para o lixo: ${feitas}.`);
+        }
+      }
+      return { feitas };
+    });
   }
 
   async _removerEntradaSemLock(item, { lixo = false } = {}) {
@@ -2291,7 +2357,7 @@ module.exports = {
   PonteTeleDrive,
   TD1, TDE1, TDK1, INTERNOS, MARCAS, PARTE_512, LIMITE_PARTE_UNICA, ARQ_PASTAS, MARCA_PASTAS,
   CANAL_TITULO_PADRAO, CANAL_MARCA_STORAGE,
-  ehProtegido, mimePorNome, sanitizarNome, caminhoRelativoTd, pastaComBarra,
+  ehProtegido, mimePorNome, sanitizarNome, limparCaminho, caminhoRelativoTd, pastaComBarra,
   codificarManifesto, decodificarManifesto, mesclarEstadoPastas, construirMapaPastas,
   // Só para os testes: partes pequenas em vez de 512 MiB.
   _tamanhosParaTestes(parte, unica) { PARTE_512 = parte; LIMITE_PARTE_UNICA = unica; },

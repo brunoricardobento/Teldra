@@ -200,6 +200,24 @@ function verificarBase() {
 }
 // Os instaladores não levam a chave da API do Telegram: cada utilizador mete a sua no primeiro arranque
 const CHAVE = /(^|[\\/])chave-api\.dat$/;
+// O es5-ext (telegram → websocket → es5-ext) traz um _postinstall.js com uma mensagem política para fusos russos.
+// O Teldra não o usa, e o Dr.Web marca-o (JS.Siggen5.44590), por isso não entra nos pacotes.
+const POSTINSTALL_ES5EXT = /(^|[\\/])node_modules[\\/]es5-ext[\\/]_postinstall\.js$/;
+const FORA = {
+  linux: /^scripts[\\/](.*\.ps1|.*\.vbs|instalar-mint\.sh|empacotar-linux\.sh|teldra\.service)$/,
+  windows: /^scripts[\\/](bandeja-linux\.py|.*\.sh|teldra\.service|empacotar-windows\.ps1)$/,
+};
+const LANCADORES = {
+  linux: ['Iniciar-Teldra-Linux.sh', 'Parar-Teldra-Linux.sh', 'Criar-Atalho-Linux.sh'],
+  windows: ['Iniciar-Teldra-Windows.bat', 'Parar-Teldra-Windows.bat'],
+};
+/** Ficheiros de `app` (01_Atual) que entram no pacote de cada sistema, em caminhos relativos. */
+function ficheirosDaApp(sistema, app = APP) {
+  return [...COMUNS, ...LANCADORES[sistema]]
+    .filter((it) => fs.existsSync(path.join(app, it)))
+    .flatMap((it) => listar(app, it))
+    .filter((rel) => !FORA[sistema].test(rel) && !CHAVE.test(rel) && !POSTINSTALL_ES5EXT.test(rel));
+}
 
 // ---------------------------------------------------------------- .deb
 /** Escreve um .deb a partir de [[destino, dados, modo]] e dos campos do control. */
@@ -250,17 +268,12 @@ async function construirDeb({ deps = true, reutilizar = false } = {}) {
 
   // 1) teldra
   const base = [];
-  const fora = /^scripts[\\/](.*\.ps1|.*\.vbs|instalar-mint\.sh|empacotar-linux\.sh|teldra\.service)$/;
-  for (const it of [...COMUNS, 'Iniciar-Teldra-Linux.sh', 'Parar-Teldra-Linux.sh', 'Criar-Atalho-Linux.sh']) {
-    if (!fs.existsSync(path.join(APP, it))) continue;
-    for (const rel of listar(APP, it)) {
-      if (fora.test(rel) || CHAVE.test(rel)) continue;
-      const relU = rel.split(path.sep).join('/');
-      let dados = fs.readFileSync(path.join(APP, rel));
-      const exec = /\.(sh|py)$/.test(relU);
-      if (exec) dados = textoLinux(dados);
-      base.push([O + relU, dados, exec ? 0o755 : 0o644]);
-    }
+  for (const rel of ficheirosDaApp('linux')) {
+    const relU = rel.split(path.sep).join('/');
+    let dados = fs.readFileSync(path.join(APP, rel));
+    const exec = /\.(sh|py)$/.test(relU);
+    if (exec) dados = textoLinux(dados);
+    base.push([O + relU, dados, exec ? 0o755 : 0o644]);
   }
   base.push([O + 'node/bin/node', nodeFich[`${nodeNome}/bin/node`], 0o755]);
   base.push([O + 'vendor/rclone', rclone, 0o755]);
@@ -376,15 +389,10 @@ async function construirExe({ deps = true } = {}) {
   const raiz = path.join(DIST, '_stage-windows');
   fs.rmSync(raiz, { recursive: true, force: true });
   const stage = path.join(raiz, 'app'); // o ffmpeg fica à parte: é um componente que se pode escolher
-  const fora = /^scripts[\\/](bandeja-linux\.py|.*\.sh|teldra\.service|empacotar-windows\.ps1)$/;
-  for (const it of [...COMUNS, 'Iniciar-Teldra-Windows.bat', 'Parar-Teldra-Windows.bat']) {
-    if (!fs.existsSync(path.join(APP, it))) continue;
-    for (const rel of listar(APP, it)) {
-      if (fora.test(rel) || CHAVE.test(rel)) continue;
-      const dest = path.join(stage, rel);
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.copyFileSync(path.join(APP, rel), dest);
-    }
+  for (const rel of ficheirosDaApp('windows')) {
+    const dest = path.join(stage, rel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(path.join(APP, rel), dest);
   }
   for (const d of ['vendor', 'node', 'licencas']) fs.mkdirSync(path.join(stage, d), { recursive: true });
   fs.copyFileSync(rcloneExe, path.join(stage, 'vendor', 'rclone.exe'));
@@ -510,7 +518,7 @@ async function escolherOpcoes() {
 }
 
 // ---------------------------------------------------------------- principal
-(async () => {
+async function principal() {
   const { sistema: alvo, deps, leve, reutilizar } = await escolherOpcoes();
   log(`\nA construir: ${alvo === 'todos' ? 'Windows e Linux' : (alvo === 'linux' ? 'Linux' : 'Windows')}, ${deps ? 'com dependências' + (reutilizar ? ' (reutiliza os .deb que já existem)' : '') : 'só o Teldra'}${deps && leve && alvo !== 'linux' ? ' + instalador leve para Windows' : ''}.`);
   fs.mkdirSync(CACHE, { recursive: true });
@@ -536,7 +544,12 @@ async function escolherOpcoes() {
   }
   // Dá tempo para ler o resumo antes de a janela fechar sozinha
   if (process.stdout.isTTY) await new Promise((r) => setTimeout(r, 8000));
-})().catch((e) => {
-  console.error('\n[ERRO] ' + (e.teldra ? e.message : (e.stack || e.message)));
-  process.exit(1);
-});
+}
+
+module.exports = { ficheirosDaApp, POSTINSTALL_ES5EXT };
+if (require.main === module) {
+  principal().catch((e) => {
+    console.error('\n[ERRO] ' + (e.teldra ? e.message : (e.stack || e.message)));
+    process.exit(1);
+  });
+}

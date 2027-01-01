@@ -12,6 +12,8 @@
 const fs = require('fs');
 const path = require('path');
 
+const { POSTINSTALL_ES5EXT } = require('../construir.js');
+
 const APP = path.resolve(__dirname, '..', '..', '01_Atual');
 const SAIDA = path.join(__dirname, 'saida');
 const VER = JSON.parse(fs.readFileSync(path.join(APP, 'package.json'), 'utf8')).version;
@@ -106,7 +108,7 @@ async function perguntar(texto, opcoes, omissao) {
   for (const it of itens) {
     if (!fs.existsSync(path.join(APP, it))) continue;
     for (const rel of listar(APP, it)) {
-      if (FORA[sistema].test(rel) || /(^|[\\/])instalado\.txt$/.test(rel)) continue;
+      if (FORA[sistema].test(rel) || POSTINSTALL_ES5EXT.test(rel) || /(^|[\\/])instalado\.txt$/.test(rel)) continue;
       if (!comDados && CHAVE.test(rel)) continue;
       if (comDados && DADOS_FORA.test(rel)) continue;
       const relU = rel.split(path.sep).join('/');

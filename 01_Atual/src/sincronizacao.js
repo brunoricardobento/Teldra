@@ -16,7 +16,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { norm, baseOf } = require('./index-store');
-const { ehProtegido } = require('./teledrive');
+const { ehProtegido, limparCaminho } = require('./teledrive');
 const conversao = require('./conversao-video');
 
 const EXCLUSOES_PADRAO = ['Thumbs.db', 'desktop.ini', '.DS_Store', '~$*', '*.tmp', '.~lock.*'];
@@ -32,7 +32,8 @@ const CONVERSAO_A_FRENTE = 2;    // MP4 temporários à espera de envio, no máx
 const MIN_LIVRE_GB = 20;         // por omissão, a conversão pausa com menos de 20 GB livres no disco do original
 const ORCAMENTO_ANALISE_MS = 20000; // na comparação, o ffprobe corre no máximo 20 s (o resto estima-se pela amostra)
 
-const chave = (rel) => rel.toLowerCase();
+// Compara-se pelo nome com que o ficheiro fica no disco: « Season 1» no PC é «Season 1» no Telegram.
+const chave = (rel) => limparCaminho(rel).toLowerCase();
 // Pastas e ficheiros do sistema (Reciclagem, restauro, verificação do disco, memória virtual…): nunca se sincronizam,
 // em qualquer nível. Caso real de 13/12: a raiz D:\ enviou a $RECYCLE.BIN (que nem aparecia na árvore das subpastas).
 const NOMES_SISTEMA = /^(\$RECYCLE\.BIN|RECYCLER|RECYCLED|System Volume Information|found\.\d{3}|\$WINDOWS\.~BT|\$WINDOWS\.~WS|\$WinREAgent|\$SysReset|\$GetCurrent|\$Windows\.~Q|Config\.Msi|\.Trash-\d+|\.Trashes|\.Spotlight-V100|\.fseventsd|\.TemporaryItems|lost\+found|pagefile\.sys|hiberfil\.sys|swapfile\.sys|DumpStack\.log(\.tmp)?)$/i;
@@ -72,6 +73,7 @@ function criarFiltro(padroes) {
 function lerPastaLocal(raiz, excluido) {
   const out = new Map();
   const erros = [];
+  const repetidos = []; // dois nomes do PC que no disco seriam o mesmo: só o primeiro conta
   const contagem = { ficheiros: 0, pastas: 0, atalhos: 0, excluidos: 0, ignorados: [] };
   const pilha = [''];
   while (pilha.length) {
@@ -99,11 +101,13 @@ function lerPastaLocal(raiz, excluido) {
       try {
         const st = fs.statSync(completo);
         contagem.ficheiros++;
+        const igual = out.get(chave(rel));
+        if (igual) { repetidos.push({ rel, aviso: `No Teldra ficava com o mesmo nome que «${igual.rel}»: não é enviado. Muda o nome de um dos dois.` }); continue; }
         out.set(chave(rel), { rel, tipo: 'file', size: st.size, mtime: Math.floor(st.mtimeMs) });
       } catch (e) { erros.push({ rel, erro: e.message }); }
     }
   }
-  return { itens: out, erros, contagem };
+  return { itens: out, erros, contagem, repetidos };
 }
 
 /** Percorre o índice do disco a partir de `destino`. Devolve Map(chave → { rel, tipo, size, mtime }). */
@@ -266,9 +270,9 @@ function normPastasExcluidas(lista) {
 
 /** Junta ao filtro das exclusões as subpastas desmarcadas: ficam de fora do envio e, no Espelho, da Reciclagem. */
 function filtroComPastas(excluido, pastas) {
-  const set = new Set((pastas || []).map((x) => x.toLowerCase()));
+  const set = new Set((pastas || []).map(chave));
   if (!set.size) return excluido;
-  return (rel) => excluido(rel) || (set.has(rel.toLowerCase()) ? 'pasta desmarcada' : null);
+  return (rel) => excluido(rel) || (set.has(chave(rel)) ? 'pasta desmarcada' : null);
 }
 
 /**
@@ -453,6 +457,12 @@ class Sincronizacao {
         comErro: d.comErro && typeof d.comErro === 'object' ? d.comErro : {},
         comErroImportado: !!d.comErroImportado,
       };
+      // Registos de antes de 29/12: as chaves guardavam os nomes do PC com os espaços das pontas.
+      for (const s of ['memoria', 'convertidos', 'comErro']) {
+        for (const reg of Object.values(this.dados[s])) {
+          for (const k of Object.keys(reg || {})) { const n = chave(k); if (n !== k) { if (!(n in reg)) reg[n] = reg[k]; delete reg[k]; } }
+        }
+      }
     } catch {}
   }
   _guardar() {
@@ -465,7 +475,11 @@ class Sincronizacao {
   }
 
   // ---------- Pares ----------
-  listarPares() { return this.dados.pares.map((p) => ({ ...p, comErro: Object.keys(this.dados.comErro[p.id] || {}).length })); }
+  listarPares() { return this.dados.pares.map((p) => ({ ...p, comErro: Object.keys(this.dados.comErro[p.id] || {}).length, repetidas: this._contarRepetidas(p.id) })); }
+  /** Cópias a mais no destino; 0 também quando não dá para saber (Google Drive, disco desligado). O painel só mostra «Cópias repetidas» se houver. */
+  _contarRepetidas(id) {
+    try { return this.listarRepetidos(id).itens.reduce((n, x) => n + x.ids.length, 0); } catch { return 0; }
+  }
   _par(id) {
     const p = this.dados.pares.find((x) => x.id === id);
     if (!p) throw Object.assign(new Error('Sincronização não encontrada.'), { code: 'ENOENT' });
@@ -577,8 +591,9 @@ class Sincronizacao {
     const pedido = norm(alvo.caminho);
     const noDrive = (par.nuvem === 'gdrive' && !/^\/Telegram(\/|$)/i.test(pedido)) || (/^\/GoogleDrive(\/|$)/i.test(pedido) && !srv.index.get('/GoogleDrive'));
     if (noDrive && srv._temGoogle && !srv._temGoogle()) throw Object.assign(new Error('O Google Drive está desligado ou desativado. Ligue-o para sincronizar esta pasta.'), { code: 'EGDLOGIN' });
-    const caminho = Sincronizacao.caminhoReal(srv, alvo.caminho, par.nuvem);
+    let caminho = Sincronizacao.caminhoReal(srv, alvo.caminho, par.nuvem);
     const b = srv._backendDe(caminho);
+    if (b && b.kind === 'teledrive') caminho = limparCaminho(caminho);
     if (!b) throw Object.assign(new Error('O destino não está dentro de um disco ligado (Telegram ou Google Drive).'), { code: 'ENOENT' });
     if (b.kind === 'gdrive' && typeof b.b.exigirSessao === 'function') b.b.exigirSessao();
     return { srv, caminho, b, discoNome: alvo.discoNome || '' };
@@ -615,7 +630,7 @@ class Sincronizacao {
     if (!st || !st.isDirectory()) throw Object.assign(new Error(`A pasta do PC não existe ou não está acessível: ${par.local}`), { code: 'ENOENT' });
     const { srv, caminho, b, discoNome } = this._resolver(par);
     const excluido = filtroComPastas(criarFiltro(par.exclusoes), par.pastasExcluidas);
-    const { itens: lidos, erros, contagem } = lerPastaLocal(par.local, excluido);
+    const { itens: lidos, erros, contagem, repetidos } = lerPastaLocal(par.local, excluido);
     const dvd = pastasDvd(lidos);
     const { local, ignorados: jaConvertidos } = aplicarConvertidos(lidos, this.dados.convertidos[par.id], dvd);
     const ceDvd = this.dados.comErro[par.id];
@@ -628,6 +643,7 @@ class Sincronizacao {
     const no = srv.index.get(caminho);
     const remoto = no && no.type === 'dir' ? lerPastaRemota(srv.index, caminho, excluido) : new Map();
     const plano = calcularPlano({ local, remoto, memoria: this.dados.memoria[par.id] || {}, modo: par.modo });
+    plano.avisos.push(...repetidos);
     plano.jaConvertidos = jaConvertidos;
     plano.comErro = comErro;
     plano.comErroLista = comErro ? (this._ultimosComErro || []) : [];
@@ -897,6 +913,8 @@ class Sincronizacao {
       const local = path.join(par.local, ...relOrig.split('/'));
       // Pouco espaço livre no disco do original: a conversão pausa sozinha (o envio continua) até haver espaço.
       if (!(await this._esperarEspaco(t, c, op, local))) break;
+      // Enquanto esperava, o sondador pode já ter visto que este não precisa de conversão (e contou-o).
+      if (item.conv.estado !== 'pendente') continue;
       item.conv.estado = 'a converter';
       let tmpMp4 = null;
       try {
@@ -989,6 +1007,21 @@ class Sincronizacao {
     }
   }
 
+  // ---------- Cópias repetidas no disco ----------
+  _discoDasCopias(id) {
+    const { srv, caminho, b } = this._resolver(this._par(id));
+    if (b.kind !== 'teledrive' || typeof b.b.listarRepetidos !== 'function') throw Object.assign(new Error('Só dá para procurar cópias repetidas num disco Telegram.'), { code: 'EINVAL' });
+    return { srv, caminho, ponte: b.b };
+  }
+  listarRepetidos(id) {
+    const { caminho, ponte } = this._discoDasCopias(id);
+    return { itens: ponte.listarRepetidos(caminho) };
+  }
+  async limparRepetidos(id, ids) {
+    const { srv, caminho, ponte } = this._discoDasCopias(id);
+    return ponte.limparRepetidos(caminho, ids, { index: srv.index });
+  }
+
   // ---------- Vídeos com erro (não converteram) ----------
   _registarComErro(par, rel, local, motivo, enviado = false, extra = {}) {
     let st = null;
@@ -1046,7 +1079,7 @@ class Sincronizacao {
       for (const par of this.dados.pares) {
         if (!par.conversao || !par.conversao.ativo) continue;
         let remoto = false;
-        try { const { srv, caminho } = this._resolver(par); remoto = !!srv.index.get(norm(caminho + '/' + rel)); } catch { faltaDisco = true; }
+        try { const { srv, caminho } = this._resolver(par); remoto = !!srv.index.get(limparCaminho(norm(caminho + '/' + rel))); } catch { faltaDisco = true; }
         const local = this._localDe(par, rel);
         if (!remoto && !fs.existsSync(local)) continue;
         const ce = this.dados.comErro[par.id] || (this.dados.comErro[par.id] = {});
@@ -1642,7 +1675,9 @@ class Sincronizacao {
   }
 
   // ---------- Escolher pasta (janela nativa do sistema) ----------
-  escolherPasta() {
+  escolherPasta(titulo = 'Pasta do PC a sincronizar') {
+    // O título entra num script: só letras simples e espaços.
+    const rotulo = String(titulo).replace(/[^A-Za-z0-9 ]/g, '');
     return new Promise((resolve) => {
       const fim = (err, out) => resolve({ caminho: err ? '' : String(out || '').trim().split(/\r?\n/).pop() || '' });
       if (process.platform === 'win32') {
@@ -1659,14 +1694,14 @@ class Sincronizacao {
           '[TeldraW.U]::keybd_event(0x12, 0, 0, [System.UIntPtr]::Zero); [TeldraW.U]::keybd_event(0x12, 0, 2, [System.UIntPtr]::Zero)',
           '[void][TeldraW.U]::SetForegroundWindow($f.Handle); $f.Activate()',
           '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
-          '$d.Description = "Pasta do PC a sincronizar"; $d.ShowNewFolderButton = $true',
+          '$d.Description = "' + rotulo + '"; $d.ShowNewFolderButton = $true',
           '$r = $d.ShowDialog($f); $f.Close()',
           'if ($r -eq "OK") { [Console]::OutputEncoding = [Text.Encoding]::UTF8; Write-Output $d.SelectedPath }',
         ].join('\n');
         const codificado = Buffer.from(ps, 'utf16le').toString('base64');
         execFile('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', codificado], { windowsHide: true, timeout: 600000 }, fim);
       } else {
-        execFile('zenity', ['--file-selection', '--directory', '--title=Pasta do PC a sincronizar'], { timeout: 600000 }, (e, out) => {
+        execFile('zenity', ['--file-selection', '--directory', '--title=' + rotulo], { timeout: 600000 }, (e, out) => {
           if (e && e.code === 'ENOENT') return execFile('kdialog', ['--getexistingdirectory', process.env.HOME || '/'], { timeout: 600000 }, fim);
           fim(e, out);
         });
@@ -1711,6 +1746,8 @@ class Sincronizacao {
       if (!local || !path.isAbsolute(local)) return srv._json(res, 400, { error: 'Indica primeiro a pasta do PC com o caminho completo.' });
       return srv._json(res, 200, { ok: true, subpastas: listarSubpastas(local, String(b.rel || '')) });
     }
+    if (p === base + '/repetidos') return srv._json(res, 200, { ok: true, ...this.listarRepetidos(String(b.id || '')) });
+    if (p === base + '/repetidos/limpar') return srv._json(res, 200, { ok: true, ...(await this.limparRepetidos(String(b.id || ''), [].concat(b.ids || []).map(String).slice(0, 50))) });
     if (p === base + '/com-erro') return srv._json(res, 200, { ok: true, ...this.listarComErro(String(b.id || '')) });
     if (p === base + '/com-erro/reciclar') return srv._json(res, 200, { ok: true, ...(await this.reciclarComErro(String(b.id || ''), [].concat(b.rels || []).map(String))) });
     if (p === base + '/com-erro/apagar-disco') return srv._json(res, 200, { ok: true, ...(await this.apagarComErroDoDisco(String(b.id || ''), [].concat(b.rels || []).map(String))) });
@@ -1719,7 +1756,7 @@ class Sincronizacao {
     if (p === base + '/com-erro/descartar-mp4') return srv._json(res, 200, { ok: true, ...this.descartarMp4ComErro(String(b.id || ''), [].concat(b.rels || []).map(String)) });
     if (p === base + '/com-erro/tentar') return srv._json(res, 200, this.tentarComErro(String(b.id || ''), String(b.rel || '')));
     if (p === base + '/com-erro/abrir') return srv._json(res, 200, this.abrirComErro(String(b.id || ''), String(b.rel || ''), String(b.onde || 'vlc')));
-    if (p === base + '/escolher-pasta') return srv._json(res, 200, await this.escolherPasta());
+    if (p === base + '/escolher-pasta') return srv._json(res, 200, await this.escolherPasta(b.para === 'cache' ? 'Teldra cache' : undefined));
     return srv._json(res, 404, { error: 'Endpoint não encontrado' });
   }
 }

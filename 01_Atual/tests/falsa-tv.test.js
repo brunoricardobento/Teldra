@@ -43,7 +43,7 @@ function carregar(lista) {
     c.botao = { dataset: { castId: a['data-cast-id'] } };
     try { vm.runInContext('(function () {' + a.onclick + '\n}).call(botao)', c); } catch {} // código partido: o navegador também só o ignora
   }
-  return { chamadas: [...c.chamadas], invadido: c.invadido };
+  return { chamadas: [...c.chamadas], invadido: c.invadido, html: pop.innerHTML };
 }
 
 caso('Menu Transmitir: o id de uma falsa TV nunca corre como código (mesmo sem a limpeza do servidor)', () => {
@@ -66,6 +66,13 @@ caso('TVs verdadeiras ficam com o mesmo id e continuam a abrir e a remover-se', 
   const samsung = tvFalsa('0d1cef00-00c8-1000-9d53-7c0a3f1b2c3d', "TV d'avó & <sala>"), cc = castFalso('5b1f0c9e8a7d4e3f');
   assert.deepStrictEqual([samsung.id, cc.id], ['dlna:0d1cef00-00c8-1000-9d53-7c0a3f1b2c3d', 'cast:5b1f0c9e8a7d4e3f']);
   assert.deepStrictEqual(carregar([Object.assign(samsung, { guardada: true }), cc]).chamadas, [samsung.id, samsung.id, cc.id]);
+});
+
+caso('Menu Transmitir: TV sem resposta apagada e discreta; só o «outro aparelho» leva aviso', () => {
+  const base = { id: 'dlna:a', tipo: 'dlna', nome: 'TV', modelo: '', video: true, guardada: true };
+  const off = carregar([Object.assign({}, base, { semResposta: 'Nenhum"><img src=x>', outroAparelho: false })]).html;
+  assert.ok(/cast-off/.test(off) && /DLNA · sem resposta/.test(off) && /Esquecer esta TV/.test(off) && !/cast-erro/.test(off), off);
+  assert.ok(/cast-erro/.test(carregar([Object.assign({}, base, { semResposta: 'Agora está outro', outroAparelho: true })]).html));
 });
 
 caso('TVs guardadas: o id já guardado passa pela mesma regra que o da procura', () => {

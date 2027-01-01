@@ -688,6 +688,140 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
     });
   });
 
+  await caso('TV usada uma vez: fica guardada e aparece sem responder à procura, ao reabrir e desligada; esquecer é até à próxima vez', async () => {
+    const rede = { [TV]: { xml: descricao('tv-1', 'Samsung') }, 'http://192.168.1.193:9197/av': { xml: '' }, 'http://192.168.1.60:80/d.xml': { xml: descricao('outra', 'Zebra') } };
+    const foto = { aparelhoId: 'dlna:tv-1', tipo: 'imagem', fonte: { origem: origem('f.jpg'), nome: 'f.jpg', caminho: '/f.jpg' } };
+    const ssdp = [['192.168.1.193', TV], ['192.168.1.60', 'http://192.168.1.60:80/d.xml']];
+    await comRede(rede, ssdp, async ({ guardadas, pedidos }) => {
+      await tx.procurar(60);
+      assert.strictEqual(guardadas(), null, 'só aparecer na procura não a guarda');
+      await tx.iniciar(foto);
+      assert.deepStrictEqual(guardadas(), [{ id: 'dlna:tv-1', nome: 'Samsung', modelo: '', video: true, ip: '192.168.1.193', url: TV }]);
+      await tx.iniciar(foto);
+      assert.strictEqual(guardadas().length, 1, 'usar outra vez não duplica');
+      await tx.parar();
+      // Reabrir o Teldra: a TV está ligada mas não responde ao multicast
+      ssdp.shift();
+      I.aparelhos.clear();
+      tx.configurar({ tvs: JSON.parse(JSON.stringify(guardadas())) });
+      let l = await tx.procurar(60);
+      assert.deepStrictEqual(l.map((a) => [a.nome, a.semResposta || '']), [['Samsung', ''], ['Zebra', '']]);
+      // Desligada: vai para o fim da lista, e as outras aparecem na mesma
+      const ligada = rede[TV]; delete rede[TV];
+      l = await tx.procurar(60);
+      assert.deepStrictEqual(l.map((a) => a.nome), ['Zebra', 'Samsung']);
+      assert.ok(l[1].semResposta && !l[1].outroAparelho);
+      // Ligada outra vez: volta sozinha na procura seguinte
+      rede[TV] = ligada;
+      l = await tx.procurar(60);
+      assert.deepStrictEqual(l.map((a) => [a.nome, a.semResposta || '']), [['Samsung', ''], ['Zebra', '']]);
+      tx.removerTv('dlna:tv-1');
+      assert.deepStrictEqual(guardadas(), []);
+      ssdp.push(['192.168.1.193', TV]);
+      await tx.procurar(60);
+      assert.deepStrictEqual(guardadas(), [], 'esquecida: a procura não a volta a guardar');
+      await tx.iniciar(foto);
+      assert.strictEqual(guardadas().length, 1, 'usada de novo, volta a ficar guardada');
+      await tx.parar();
+      assert.ok(!pedidos.some((p) => /10\.9/.test(p)));
+    });
+  });
+
+  await caso('TV recusada ou sem identificação própria: não fica guardada', async () => {
+    const semUdn = descricao('x', 'Sem UDN').replace(/<UDN>.*<\/UDN>/, '');
+    await comRede({ [TV]: { xml: semUdn }, 'http://192.168.1.193:9197/av': { xml: '' } }, [['192.168.1.193', TV]], async ({ guardadas }) => {
+      const l = await tx.procurar(60);
+      const fonte = { origem: origem('f.jpg'), nome: 'f.jpg', caminho: '/f.jpg' };
+      await tx.iniciar({ aparelhoId: l[0].id, tipo: 'imagem', fonte });
+      await tx.parar();
+      assert.strictEqual(guardadas(), null);
+    });
+    await comRede({ [TV]: { xml: descricao('tv-1', 'TV') }, 'http://192.168.1.193:9197/av': { estado: 500 } }, [['192.168.1.193', TV]], async ({ guardadas }) => {
+      await tx.procurar(60);
+      await assert.rejects(tx.iniciar({ aparelhoId: 'dlna:tv-1', tipo: 'imagem', fonte: { origem: origem('f.jpg'), nome: 'f.jpg', caminho: '/f.jpg' } }), /recusou/);
+      await tx.parar();
+      assert.strictEqual(guardadas(), null, 'a TV não aceitou o ficheiro');
+    });
+  });
+
+  await caso('Outro aparelho com o mesmo UDN não toma o lugar da TV guardada que responde, nem da primeira encontrada', async () => {
+    const falsa = 'http://192.168.1.66:80/d.xml';
+    const rede = { [TV]: { xml: descricao('tv-1', 'TV') }, [falsa]: { xml: descricao('tv-1', 'Falsa') } };
+    await comRede(rede, [['192.168.1.66', falsa]], async ({ guardadas, registo }) => {
+      tx.configurar({ tvs: [{ id: 'dlna:tv-1', nome: 'TV', modelo: '', video: true, ip: '192.168.1.193', url: TV }] });
+      const l = await tx.procurar(60);
+      assert.deepStrictEqual(l.map((a) => a.nome), ['TV']);
+      assert.strictEqual(I.aparelhos.get('dlna:tv-1').ip, '192.168.1.193');
+      assert.strictEqual(guardadas(), null, 'o endereço guardado não muda');
+      assert.ok(registo.some((t) => /192\.168\.1\.66 respondeu .*ignorado/.test(t)), registo.join('\n'));
+    });
+    await comRede(rede, [['192.168.1.193', TV], ['192.168.1.66', falsa]], async () => {
+      const l = await tx.procurar(60);
+      assert.strictEqual(l.length, 1);
+      assert.strictEqual(I.aparelhos.get('dlna:tv-1').ip, '192.168.1.193');
+    });
+  });
+
+  await caso('Procura: uma resposta que aponta para outro endereço, ou que manda os comandos para outro, é ignorada', async () => {
+    const la = 'http://10.9.9.9:80/x', aqui = 'http://192.168.1.66:80/d.xml';
+    await comRede({ [la]: { xml: descricao('a', 'A') }, [aqui]: { xml: descricao('b', 'B', '<URLBase>http://10.9.9.9/</URLBase>') }, [TV]: { xml: descricao('tv-1', 'TV') } },
+      [['192.168.1.66', la], ['192.168.1.66', aqui], ['192.168.1.66', TV], ['192.168.1.193', TV]], async ({ pedidos }) => {
+        const l = await tx.procurar(60);
+        assert.deepStrictEqual(l.map((a) => a.nome), ['TV'], 'e quem anuncia o endereço da TV não a esconde');
+        assert.ok(!pedidos.includes(la), 'nem chega a ser pedido');
+      });
+  });
+
+  await caso('Antes de transmitir confirma que é a mesma TV; se mudou de IP, espera pela procura e usa o novo', async () => {
+    const nova = 'http://192.168.1.77:9197/dmr';
+    const foto = { aparelhoId: 'dlna:tv-1', tipo: 'imagem', fonte: { origem: origem('f.jpg'), nome: 'f.jpg', caminho: '/f.jpg' } };
+    const rede = { [TV]: { xml: descricao('tv-1', 'TV') }, 'http://192.168.1.193:9197/av': { xml: '' } };
+    const ssdp = [['192.168.1.193', TV]];
+    for (const guardada of [false, true]) {
+      rede[TV] = { xml: descricao('tv-1', 'TV') };
+      await comRede(rede, ssdp, async ({ pedidos }) => {
+        if (guardada) await tx.adicionarTv('192.168.1.193');
+        await tx.procurar(60);
+        rede[TV] = { xml: descricao('outro', 'Outro') };
+        pedidos.length = 0;
+        await assert.rejects(tx.iniciar(foto), /outro aparelho em 192\.168\.1\.193/);
+        assert.deepStrictEqual(pedidos, [TV], 'nenhum comando chega ao outro aparelho');
+      });
+    }
+    await comRede({ [nova]: { xml: descricao('tv-1', 'TV') }, 'http://192.168.1.77:9197/av': { xml: '' } }, [['192.168.1.77', nova]], async ({ guardadas, pedidos }) => {
+      tx.configurar({ tvs: [{ id: 'dlna:tv-1', nome: 'TV', modelo: '', video: true, ip: '192.168.1.193', url: TV }] });
+      const p = tx.procurar(150);
+      await tx.iniciar(foto);
+      await p;
+      assert.ok(pedidos.includes('http://192.168.1.77:9197/av'));
+      assert.deepStrictEqual(guardadas().map((t) => t.url), [nova]);
+      await tx.parar();
+    });
+  });
+
+  await caso('Um aparelho que responde aos poucos e nunca acaba não prende a procura', async () => {
+    const srv = http.createServer((q, res) => { res.writeHead(200); const t = setInterval(() => res.write('x'), 20); res.on('close', () => clearInterval(t)); });
+    const porta = await ouvir(srv);
+    const t0 = Date.now();
+    await assert.rejects(I.httpTexto(`http://127.0.0.1:${porta}/`, { tempo: 5000, limite: 200 }), /Sem resposta/);
+    assert.ok(Date.now() - t0 < 2000);
+    srv.closeAllConnections(); srv.close();
+  });
+
+  await caso('Procura repetida: o registo só recebe o que mudou', async () => {
+    const rede = { [TV]: { xml: descricao('tv-1', 'TV') } };
+    await comRede(rede, [], async ({ registo }) => {
+      tx.configurar({ tvs: [{ id: 'dlna:tv-1', nome: 'TV', modelo: '', video: true, ip: '192.168.1.193', url: TV }] });
+      await tx.procurar(60);
+      const n = registo.length;
+      await tx.procurar(60); await tx.procurar(60);
+      assert.strictEqual(registo.length, n, registo.join('\n'));
+      delete rede[TV];
+      await tx.procurar(60);
+      assert.ok(registo.length > n && registo.slice(n).some((t) => /Nenhum aparelho respondeu/.test(t)));
+    });
+  });
+
   await caso('Procura: os erros de rede e as recusas ficam no registo', async () => {
     const ma = 'http://192.168.1.9:80/d.xml';
     await comRede({ erroCast: true, [ma]: { estado: 500 } }, [['192.168.1.9', ma]], async ({ registo }) => {
@@ -1049,7 +1183,9 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
     const vm = require('vm');
     const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'cliente', '17-transmitir.js'), 'utf8');
     const pedidos = [], vistos = [];
-    const ctx = { tx: (s) => s, txH: (s) => s, api: async (u) => { pedidos.push(u); return u.endsWith('firewall') ? { estado: 'ok' } : { aparelhos: u.includes('procurar=1') ? ['box', 'tv'] : ['box'] }; } };
+    const esperas = [];
+    let aberto = true, comTv = true;
+    const ctx = { setTimeout: (f, ms) => { esperas.push([f, ms]); }, document: { hidden: false, getElementById: () => (aberto ? {} : null) }, tx: (s) => s, txH: (s) => s, api: async (u) => { pedidos.push(u); return u.endsWith('firewall') ? { estado: 'ok' } : { aparelhos: u.includes('procurar=1') && comTv ? ['box', 'tv'] : ['box'] }; } };
     vm.createContext(ctx);
     vm.runInContext(cli.slice(0, cli.indexOf('/** Aviso da Firewall')) + '\nfunction desenharPopTransmitir() { vistos.push(cast.lista.join() + (cast.aProcurar ? " a procurar" : "")); } this.cast = cast;', Object.assign(ctx, { vistos }));
     ctx.cast.lista = ['box'];
@@ -1057,6 +1193,24 @@ function respostaCast({ inst, id, fn, md, ca, ip, porta = 8009 }) {
     assert.ok(pedidos.includes('/_api/transmitir/aparelhos?procurar=1'), 'procura mesmo com a lista cheia');
     assert.strictEqual(vistos[0], 'box a procurar', 'a lista guardada aparece logo');
     assert.strictEqual(vistos[vistos.length - 1], 'box,tv');
+    // Repete-se com o menu aberto, só desenha quando a lista muda, e acaba ao fechar
+    const seguinte = async () => { assert.strictEqual(esperas.length, 1, 'uma só repetição marcada'); const [f, ms] = esperas.shift(); assert.ok(ms > 1000 && ms <= 6000, String(ms)); await f(); };
+    let n = vistos.length;
+    await seguinte();
+    assert.strictEqual(vistos.length, n, 'lista igual: não pisca');
+    comTv = false; await seguinte();
+    assert.strictEqual(vistos.length, n + 1);
+    assert.strictEqual(vistos[n], 'box', 'sem «a procurar»');
+    ctx.document.hidden = true; n = pedidos.length; await seguinte();
+    assert.strictEqual(pedidos.length, n, 'janela escondida: não procura');
+    ctx.document.hidden = false;
+    // «↻ Procurar» recomeça: a repetição antiga acaba, fica só a nova
+    const [antiga] = esperas.shift();
+    await ctx.atualizarPopTransmitir();
+    n = pedidos.length; await antiga();
+    assert.strictEqual(pedidos.length, n); assert.strictEqual(esperas.length, 1);
+    aberto = false; await seguinte();
+    assert.strictEqual(pedidos.length, n); assert.strictEqual(esperas.length, 0, 'menu fechado: acaba');
   });
 
   await caso('Firewall do Windows: falta de regra, bloqueio que ganha à Allow, rede pública e desligada', async () => {

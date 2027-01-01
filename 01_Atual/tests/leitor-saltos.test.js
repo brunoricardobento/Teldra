@@ -130,6 +130,25 @@ async function painel() {
   assert.strictEqual(await nasce([int(0, { default: true })], [], 'off'), '', 'desligadas pelo utilizador: respeita-se');
   assert.strictEqual(await nasce([int(0, { isBitmap: true }), int(1, { forced: true, default: true })], []), '', 'em imagem ou forçada não se liga');
   console.log('  [PASS] Legenda interna: nasce ligada quando só há uma ou há uma marcada como principal');
+
+  // A faixa de som só se escolhe quando há duas ou mais (Bruno, 27/12): com uma só, o menu não a mostra
+  const menu = { innerHTML: '', style: {}, classList: { add() {}, remove() {} } };
+  const palco = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 450 }), classList: { add() {}, remove() {} } };
+  ctx.elLeitor = (id) => (id === 'videoStage' ? palco : null);
+  ctx.document.getElementById = (id) => (id === 'vidCtxMenu' ? menu : null);
+  const abre = (n) => {
+    ctx.player.audioTracks = Array.from({ length: n }, (_, i) => ({ audioIndex: i, label: 'Som ' + i }));
+    ctx.player.activeAudio = ''; ctx.player.vidCtxOpen = false;
+    ctx.openVideoCtx({ preventDefault() {}, stopPropagation() {}, clientX: 10, clientY: 10 });
+    assert.ok(menu.innerHTML.includes('Legendas (CC)') && menu.innerHTML.includes('Abrir no programa do sistema'), 'o resto do menu fica sempre');
+    return menu.innerHTML;
+  };
+  for (const n of [0, 1]) { const h = abre(n); assert.ok(!/Faixa de Áudio|selectAudioTrack/.test(h) && !h.startsWith('<div class="ctx-sep">'), n + ' faixa(s): sem seletor'); }
+  const duas = abre(2);
+  assert.ok(duas.includes('Faixa de Áudio') && duas.includes("selectAudioTrack('0')") && duas.includes("selectAudioTrack('1')"), 'duas faixas: com seletor');
+  // Na capa da transmissão a regra é a mesma
+  assert.ok(cliente('17-transmitir.js').includes('if (faixas.length > 1) {'), 'a transmitir: seletor só com duas ou mais');
+  console.log('  [PASS] Faixa de som: o seletor só aparece com duas ou mais');
 }
 
 async function somEImagem() {

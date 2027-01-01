@@ -179,7 +179,7 @@
       var u = p.ultimo;
       var ult = u ? (tx('Última: {} · {} · {} enviado(s){}{}{}', fmtDate(u.quando), e(faseTxt(u.fase)), (u.enviados || 0), (u.apagados ? tx(', {} para a Reciclagem', u.apagados) : ''), (u.erros ? tx(', {} erro(s)', u.erros) : ''), (u.erroMsg ? ' (' + e(u.erroMsg) + ')' : ''))) : tx('Ainda não correu.');
       var prog = progressoHtml(p.id);
-      h += `<div class="set-card sync-par${(prog ? ' sync-par-ativo' : '')}"><div style="display:flex;justify-content:space-between;gap:8px"><b>${e(p.nome)}</b><span class="sync-modo">${modoTxt(p.modo)}</span></div><div class="sync-caminhos"><span title="${txH('Pasta do PC')}">💻 ${e(p.local)}</span><span class="sync-seta">→</span><span title="${txH('Pasta no Teldra')}">☁️ ${e(p.destino)}${(nomeDisco(p.discoId) ? ' <i translate="no">(' + e(nomeDisco(p.discoId)) + ')</i>' : '')}</span></div>${(prog ? '<div class="sync-progresso" id="syncProg-' + p.id + '">' + prog + '</div>' : '')}${(p.comErro ? `<div class="sync-sub"><button class="btn sm" onclick="syncComErro('${p.id}')">🎞 <span>${txH('Vídeos com erro')}</span> (${p.comErro})</button></div>` : '')}<div class="sync-sub">${(p.intervaloMin ? tx('⏱ Automática de {} em {} min, com o Teldra aberto. ', p.intervaloMin, p.intervaloMin) : tx('Só à mão. '))}${ult}</div><div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn sm" onclick="syncEditar('${p.id}')">✎ Editar</button><button class="btn sm danger" onclick="syncApagarPar('${p.id}')">🗑 Remover</button><button class="btn sm" ${(correA(p.id) ? 'disabled' : '')} onclick="syncComparar('${p.id}')">🔍 Comparar</button></div></div>`;
+      h += `<div class="set-card sync-par${(prog ? ' sync-par-ativo' : '')}"><div style="display:flex;justify-content:space-between;gap:8px"><b>${e(p.nome)}</b><span class="sync-modo">${modoTxt(p.modo)}</span></div><div class="sync-caminhos"><span title="${txH('Pasta do PC')}">💻 ${e(p.local)}</span><span class="sync-seta">→</span><span title="${txH('Pasta no Teldra')}">☁️ ${e(p.destino)}${(nomeDisco(p.discoId) ? ' <i translate="no">(' + e(nomeDisco(p.discoId)) + ')</i>' : '')}</span></div>${(prog ? '<div class="sync-progresso" id="syncProg-' + p.id + '">' + prog + '</div>' : '')}${(p.comErro ? `<div class="sync-sub"><button class="btn sm" onclick="syncComErro('${p.id}')">🎞 <span>${txH('Vídeos com erro')}</span> (${p.comErro})</button></div>` : '')}<div class="sync-sub">${(p.intervaloMin ? tx('⏱ Automática de {} em {} min, com o Teldra aberto. ', p.intervaloMin, p.intervaloMin) : tx('Só à mão. '))}${ult}</div><div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">${(p.nuvem !== 'gdrive' && p.repetidas !== 0 ? `<button class="btn sm" onclick="syncRepetidos('${p.id}')">🧹 <span>${txH('Cópias repetidas')}</span></button>` : '')}<button class="btn sm" onclick="syncEditar('${p.id}')">✎ <span>${txH('Editar')}</span></button><button class="btn sm danger" onclick="syncApagarPar('${p.id}')">🗑 <span>${txH('Remover')}</span></button><button class="btn sm" ${(correA(p.id) ? 'disabled' : '')} onclick="syncComparar('${p.id}')">🔍 <span>${txH('Comparar')}</span></button></div></div>`;
     });
     h += `<div style="display:flex;justify-content:flex-end"><button class="btn primary" onclick="syncEditar('')">${txH('＋ Nova sincronização')}</button></div>`;
     return h;
@@ -283,6 +283,64 @@
     // Escolha feita e nada mais por decidir (lista vazia ou só vídeos já a enviar como estão): a janela sai da frente.
     var resta = S.comErroLista || [];
     if (S.comErroPar && resta.every(function (x) { return x.aEnviar; })) syncComErroFechar();
+  };
+
+  /** Janela «Cópias repetidas»: o mesmo ficheiro mais do que uma vez no canal; as cópias a mais vão para a Reciclagem do Teldra. */
+  function desenharRepetidos() {
+    var el = document.getElementById('syncRepetidosModal');
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'modal-bg'; el.id = 'syncRepetidosModal';
+      el.innerHTML = `<div class="modal wide sync-modal"><div class="modal-hd"><h3>🧹 <span>${txH('Cópias repetidas')}</span></h3><button class="btn sm" onclick="syncRepetidosFechar()" title="${txH('Fechar')}">✕</button></div><div class="modal-bd" id="syncRepetidosCorpo"></div></div>`;
+      document.body.appendChild(el);
+    }
+    el.classList.toggle('show', !!S.repPar);
+    var c = document.getElementById('syncRepetidosCorpo'), l = S.repLista;
+    if (!l) { c.innerHTML = `<div class="sync-sub">${txH('A procurar cópias repetidas…')}</div>`; return; }
+    if (!l.length) { c.innerHTML = `<div class="set-card"><b>${txH('✅ Não há cópias repetidas.')}</b></div>`; return; }
+    var n = 0, bytes = 0;
+    l.forEach(function (x) { n += x.ids.length; bytes += x.ids.length * x.bytes; });
+    var h = `<div class="sync-sub">${txH('O mesmo ficheiro está mais do que uma vez no disco, com o mesmo nome e o mesmo tamanho. Fica sempre a cópia mais recente.')}</div><div class="set-card"><b>${txH('{} ficheiro(s) · {} cópia(s) a mais · {}', l.length, n, fmtBytes(bytes))}</b></div><div class="sync-comerro">`;
+    l.forEach(function (x) { h += `<div class="sync-comerro-item"><span translate="no">${e(x.caminho)}</span><div class="sync-sub">${fmtBytes(x.bytes)} · <span>${txH('{} cópia(s) a mais', x.ids.length)}</span></div></div>`; });
+    h += '</div><div class="sync-comerro-acoes">' + (S.repFeito
+      ? `<span class="sync-sub">${txH('A limpar… {} de {}', S.repFeito.feitas, S.repFeito.total)}</span>`
+      : `<button class="btn danger" onclick="syncRepetidosLimpar()">${txH('Mandar {} cópia(s) para a Reciclagem do Teldra', n)}</button>`) + '</div>';
+    var lista = c.querySelector('.sync-comerro'), topo = lista ? lista.scrollTop : 0;
+    c.innerHTML = h;
+    lista = c.querySelector('.sync-comerro'); if (lista) lista.scrollTop = topo;
+  }
+  async function lerRepetidos() {
+    var id = S.repPar; if (!id) return;
+    var l = [];
+    try { l = (await pedir(BASE + '/repetidos', { id: id })).itens; }
+    catch (x) { toast(x.message, 6000); if (S.repPar === id) syncRepetidosFechar(); return; }
+    var p = S.pares.find(function (x) { return x.id === id; });
+    if (p) { p.repetidas = l.reduce(function (n, x) { return n + x.ids.length; }, 0); if (S.vista === 'lista') desenhar(); }
+    if (S.repPar !== id) return;
+    S.repLista = l; desenharRepetidos();
+  }
+  window.syncRepetidos = function (id) {
+    if (S.repFeito) return; // uma limpeza de cada vez
+    S.repPar = id; S.repLista = null; desenharRepetidos(); lerRepetidos();
+  };
+  window.syncRepetidosFechar = function () { S.repPar = null; desenharRepetidos(); };
+  window.syncRepetidosLimpar = async function () {
+    var id = S.repPar, ids = [];
+    if (!id || S.repFeito) return;
+    (S.repLista || []).forEach(function (x) { ids = ids.concat(x.ids); });
+    if (!ids.length || !confirm(tx('Mandar {} cópia(s) a mais para a Reciclagem do Teldra? Fica uma de cada ficheiro. Podes repô-las enquanto não esvaziares a Reciclagem.', ids.length))) return;
+    S.repFeito = { feitas: 0, total: ids.length }; desenharRepetidos();
+    try {
+      // Aos poucos, para mostrar o andamento; fechar a janela para depois do grupo em curso.
+      for (var i = 0; i < ids.length && S.repPar === id; i += 10) {
+        await pedir(BASE + '/repetidos/limpar', { id: id, ids: ids.slice(i, i + 10) });
+        S.repFeito.feitas = Math.min(ids.length, i + 10);
+        if (S.repPar === id) desenharRepetidos();
+      }
+      toast(tx('Feito: {}', S.repFeito.feitas), 4000);
+    } catch (x) { toast(x.message, 7000); }
+    S.repFeito = null;
+    await lerRepetidos();
   };
 
   function formEditar() {

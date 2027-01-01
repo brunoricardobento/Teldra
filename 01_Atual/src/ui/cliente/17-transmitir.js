@@ -57,9 +57,33 @@ async function abrirTransmitir(ev, procurarDeNovo) {
   atualizarPopTransmitir();
 }
 
-/** Mostra logo a lista guardada e procura sempre por trás: uma TV ligada depois aparece sozinha. */
+const REPETIR_PROCURA_MS = 6000;
+/**
+ * Com o menu aberto, a procura repete-se por trás a cada 6 s: uma TV lenta ou acabada de ligar aparece sozinha.
+ * Só se volta a desenhar quando a lista muda, para o menu não piscar nem perder um clique.
+ */
+function repetirProcuraTransmitir(vez, inicio) {
+  setTimeout(async () => {
+    if (vez !== cast.procuraVez || !document.getElementById('castPop')) return;
+    const agora = Date.now();
+    if (!document.hidden) {
+      try {
+        const r = await api('/_api/transmitir/aparelhos?procurar=1');
+        if (vez !== cast.procuraVez || !document.getElementById('castPop')) return;
+        const mudou = cast.erroProcura || JSON.stringify(r.aparelhos || []) !== JSON.stringify(cast.lista);
+        cast.lista = r.aparelhos || [];
+        cast.erroProcura = '';
+        if (mudou) desenharPopTransmitir();
+      } catch {} // falhou uma repetição: fica a lista que havia e tenta-se na próxima
+    }
+    repetirProcuraTransmitir(vez, agora);
+  }, Math.max(1000, REPETIR_PROCURA_MS - (Date.now() - inicio)));
+}
+
+/** Mostra logo a lista guardada e procura sempre por trás. */
 async function atualizarPopTransmitir() {
   const vez = ++cast.procuraVez;
+  const inicio = Date.now();
   cast.aProcurar = true;
   cast.erroProcura = '';
   desenharPopTransmitir();
@@ -81,6 +105,7 @@ async function atualizarPopTransmitir() {
     cast.erroProcura = e.message || String(e);
     desenharPopTransmitir();
   }
+  repetirProcuraTransmitir(vez, inicio);
 }
 
 /** Aviso da Firewall do Windows (só quando há mesmo um problema) e o botão que o resolve. */
@@ -191,12 +216,12 @@ function desenharPopTransmitir() {
   // O id vai em data-cast-id e nunca dentro do onclick: o navegador desfaz o &#39; e o texto da TV passava a código
   for (const a of lista) {
     const atual = agora && agora.aparelho && agora.aparelho.id === a.id;
-    h += '<div class="cast-linha"><button class="cast-dev' + (atual ? ' on' : '') + (a.semResposta ? ' cast-off' : '') + '" data-cast-id="' + esc(a.id) + '" onclick="transmitirPara(this.dataset.castId)">'
+    h += '<div class="cast-linha"><button class="cast-dev' + (atual ? ' on' : '') + (a.semResposta ? ' cast-off' : '') + '" data-cast-id="' + esc(a.id) + '"' + (a.semResposta ? ' title="' + esc(tx(a.semResposta)) + '"' : '') + ' onclick="transmitirPara(this.dataset.castId)">'
       + '<span class="cast-ico">' + (a.tipo === 'chromecast' ? (a.video ? '📺' : '🔊') : '🖥️') + '</span>'
-      + '<span class="cast-nm"><span translate="no">' + esc(a.nome) + '</span><small>' + (a.tipo === 'chromecast' ? 'Chromecast' : 'DLNA') + (a.modelo ? ' · <span translate="no">' + esc(a.modelo) + '</span>' : '') + '</small></span>'
+      + '<span class="cast-nm"><span translate="no">' + esc(a.nome) + '</span><small>' + (a.tipo === 'chromecast' ? 'Chromecast' : 'DLNA') + (a.semResposta ? ' · ' + txH('sem resposta') : '') + (a.modelo ? ' · <span translate="no">' + esc(a.modelo) + '</span>' : '') + '</small></span>'
       + (atual ? '<span class="cast-ok">✓</span>' : '') + '</button>'
-      + (a.guardada ? `<button class="btn sm" data-cast-id="${esc(a.id)}" onclick="removerTvGuardada(this.dataset.castId)" title="${txH('Remover esta TV da lista')}">✕</button>` : '') + '</div>';
-    if (a.semResposta) h += `<div class="cast-pop-msg small cast-erro">${esc(tx(a.semResposta))}</div>`;
+      + (a.guardada ? `<button class="btn sm" data-cast-id="${esc(a.id)}" onclick="removerTvGuardada(this.dataset.castId)" title="${txH('Esquecer esta TV')}">✕</button>` : '') + '</div>';
+    if (a.outroAparelho) h += `<div class="cast-pop-msg small cast-erro">${esc(tx(a.semResposta))}</div>`;
   }
   if (cast.erroProcura) h += `<div class="cast-pop-msg cast-erro">${txH('A procura falhou: {}', esc(tx(cast.erroProcura)))}</div>`;
   else if (!aProcurar && !lista.length) {

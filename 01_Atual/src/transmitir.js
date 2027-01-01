@@ -26,10 +26,12 @@ const conversao = require('./conversao-video');
 const { Tampao } = require('./tampao');
 
 let log = () => {};
+let pastaTampao = ''; // '' = pasta temporária do sistema; outra se o utilizador mudou a pasta da cache
 function configurar(o = {}) {
-  if (typeof o.log === 'function') log = o.log;
+  if (typeof o.log === 'function') { log = o.log; ditoAntes = { quando: 0, linhas: new Set() }; }
   if (Array.isArray(o.tvs)) tvs = o.tvs.filter((t) => t && t.id && t.nome && t.url && ipPrivado(t.ip)).map((t) => Object.assign({}, t, { id: 'dlna:' + idSeguro(String(t.id).replace(/^dlna:/, '')) }));
   if (typeof o.aoMudarTvs === 'function') aoMudarTvs = o.aoMudarTvs;
+  if (typeof o.pastaTampao === 'string') pastaTampao = o.pastaTampao;
 }
 
 // ------------------------------------------------------------------ tipos de ficheiro
@@ -204,17 +206,23 @@ function aparelhosCastDe(regs, ipOrigem) {
 
 // ------------------------------------------------------------------ SSDP (DLNA)
 
-function httpTexto(url, { metodo = 'GET', corpo = null, cabecalhos = {}, tempo = 5000 } = {}) {
-  return new Promise((resolve, reject) => {
-    let u;
+/** [tempo]: máximo sem receber nada; [limite]: máximo no total (0 = sem limite), para quem responde aos poucos. */
+function httpTexto(url, { metodo = 'GET', corpo = null, cabecalhos = {}, tempo = 5000, limite = 0 } = {}) {
+  return new Promise((resolver, rejeitar) => {
+    let u, prazo = null;
+    const resolve = (r) => { clearTimeout(prazo); resolver(r); };
+    const reject = (e) => { clearTimeout(prazo); rejeitar(e); };
     try { u = new URL(url); } catch (e) { return reject(e); }
     const req = http.request({ hostname: u.hostname, port: u.port || 80, path: u.pathname + u.search, method: metodo, headers: Object.assign(corpo ? { 'Content-Length': Buffer.byteLength(corpo) } : {}, cabecalhos) }, (res) => {
       let b = '';
       res.setEncoding('utf8');
       res.on('data', (d) => { if (b.length < 2e6) b += d; });
+      res.on('error', reject);
       res.on('end', () => resolve({ estado: res.statusCode, texto: b }));
     });
-    req.setTimeout(tempo, () => req.destroy(new Error('Sem resposta do aparelho')));
+    const desistir = () => { const e = new Error('Sem resposta do aparelho'); req.destroy(e); reject(e); };
+    if (limite) prazo = setTimeout(desistir, limite);
+    req.setTimeout(tempo, desistir);
     req.on('error', reject);
     if (corpo) req.write(corpo);
     req.end();
@@ -236,7 +244,8 @@ function aparelhoDlnaDe(xml, local) {
   if (!av || !av.controlo) return null;
   const rc = servicos.find((s) => /:service:RenderingControl:/i.test(s.tipo));
   const cm = servicos.find((s) => /:service:ConnectionManager:/i.test(s.tipo));
-  const udn = tag(xml, 'UDN') || local;
+  const udnDito = tag(xml, 'UDN');
+  const udn = udnDito || local;
   const tipoAparelho = tag(xml, 'deviceType');
   let ip = '';
   try { ip = new URL(local).hostname; } catch {}
@@ -246,6 +255,8 @@ function aparelhoDlnaDe(xml, local) {
     nome: tag(xml, 'friendlyName') || 'DLNA',
     modelo: [tag(xml, 'manufacturer'), tag(xml, 'modelName')].filter(Boolean).join(' '),
     ip,
+    url: local,
+    temUdn: !!udnDito,
     avTransport: abs(av.controlo),
     servicoAv: av.tipo,
     renderingControl: rc ? abs(rc.controlo) : '',
@@ -263,11 +274,11 @@ const aparelhos = new Map(); // id -> { ...aparelho, visto }
 let procura = null;
 const limpo = (s) => String(s == null ? '' : s).replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 200); // o que vem da rede não parte o registo
 
-// ---- TVs adicionadas pelo IP: guardadas na configuração e verificadas em cada procura ----
+// ---- TVs guardadas na configuração (adicionadas pelo IP ou já usadas) e verificadas em cada procura ----
 const PORTA_SAMSUNG = 9197;
 let tvs = [];                 // { id, nome, modelo, video, ip, url }
 let aoMudarTvs = () => {};
-const falhasTv = new Map();   // id -> razão de não ter respondido na última verificação
+const falhasTv = new Map();   // id -> erro da última verificação (porque não respondeu)
 
 /** IPv4 escrito por inteiro e de uma rede privada (10/8, 172.16/12, 192.168/16). */
 function ipPrivado(ip) {
@@ -288,7 +299,7 @@ function enderecoDescricao(ip, url) {
 /** Lê a descrição e devolve o aparelho; o erro diz porque é que não serve. */
 async function lerAparelhoEm(url, tempo = 3000) {
   let r;
-  try { r = await httpTexto(url, { tempo }); } catch (e) {
+  try { r = await httpTexto(url, { tempo, limite: tempo + 2000 }); } catch (e) {
     const c = e.code || '';
     if (c === 'ECONNREFUSED') throw new Error(`O aparelho recusou a ligação em ${url}. Se a TV não for Samsung, escreve o endereço completo da descrição.`);
     if (!c || /^(ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EHOSTDOWN)$/.test(c)) throw new Error(`Nenhum aparelho respondeu em ${url}. Confirma que a TV está ligada e na mesma rede que este PC.`);
@@ -299,7 +310,7 @@ async function lerAparelhoEm(url, tempo = 3000) {
   if (!a) throw new Error(`O aparelho em ${url} respondeu, mas não recebe vídeos por DLNA (falta o AVTransport).`);
   return a;
 }
-/** O mesmo, para as TVs postas à mão: os comandos têm de ir para o IP que o utilizador escreveu. */
+/** O mesmo, mas os comandos têm de ir para o próprio aparelho ([ip]), nunca para outro endereço. */
 async function lerTv(ip, url, tempo) {
   const a = await lerAparelhoEm(url, tempo);
   for (const c of [a.avTransport, a.renderingControl, a.connectionManager]) {
@@ -307,21 +318,57 @@ async function lerTv(ip, url, tempo) {
   }
   return a;
 }
+/** A descrição anunciada na procura tem de estar em quem respondeu ([ip]). */
+function anuncioDoProprio(url, ip) {
+  try { const u = new URL(url); return u.protocol === 'http:' && u.hostname === ip && !u.username && !u.password; } catch { return false; }
+}
 function registar(a) { aparelhos.set(a.id, Object.assign(a, { visto: Date.now() })); falhasTv.delete(a.id); return a; }
 const resumoTv = (a, url) => ({ id: a.id, nome: a.nome, modelo: a.modelo, video: a.video, ip: a.ip, url });
 function guardarTvs(lista) { aoMudarTvs(lista); tvs = lista; }
 
-async function verificarTv(tv) {
+const outroAparelhoEm = (ip) => Object.assign(new Error(`Agora está outro aparelho em ${ip}. Procura de novo ou adiciona a TV outra vez pelo IP.`), { outroAparelho: true });
+async function verificarTv(tv, dizer = (t) => log('[Transmitir] ' + t)) {
   try {
     const a = await lerTv(tv.ip, tv.url);
-    if (a.id !== tv.id) throw new Error(`Agora está outro aparelho em ${tv.ip}. Remove esta TV e adiciona-a outra vez.`);
-    log(`[Transmitir] TV guardada ${limpo(tv.nome)} (${tv.url}): respondeu.`);
+    if (a.id !== tv.id) throw outroAparelhoEm(tv.ip);
+    dizer(`TV guardada ${limpo(tv.nome)} (${tv.url}): respondeu.`);
     return registar(a);
   } catch (e) {
-    falhasTv.set(tv.id, e.message);
-    log(`[Transmitir] TV guardada ${limpo(tv.nome)}: ${limpo(e.message)}`);
+    falhasTv.set(tv.id, e);
+    dizer(`TV guardada ${limpo(tv.nome)}: ${limpo(e.message)}`);
     throw e;
   }
+}
+/**
+ * Antes de transmitir para uma TV DLNA: confirma que no endereço dela continua a mesma TV (o router pode ter dado esse
+ * IP a outro aparelho). Se não estiver lá e houver uma procura a decorrer, espera por ela: pode ter mudado de IP.
+ */
+async function confirmarTv(id) {
+  const tv = tvs.find((t) => t.id === id);
+  const alvo = tv || aparelhos.get(id);
+  try {
+    if (tv) return await verificarTv(tv);
+    const a = await lerTv(alvo.ip, alvo.url);
+    if (a.id !== id) throw outroAparelhoEm(alvo.ip);
+    return registar(a);
+  } catch (e) {
+    if (procura) {
+      await procura;
+      const a = aparelhos.get(id);
+      if (a && a.url !== alvo.url) return a; // acabou de ser lida no endereço novo
+    }
+    if (!tv && !(sessao && sessao.aparelho.id === id)) aparelhos.delete(id);
+    throw e;
+  }
+}
+/** Uma TV DLNA que já aceitou um ficheiro fica guardada, como as adicionadas pelo IP. */
+function lembrarTv(a) {
+  if (a.tipo !== 'dlna' || !a.temUdn || !a.url || tvs.some((t) => t.id === a.id)) return;
+  try {
+    enderecoDescricao(a.ip, a.url); // só de redes privadas, por http e no próprio IP
+    guardarTvs([...tvs, resumoTv(a, a.url)]);
+    log(`[Transmitir] TV guardada depois de usada: ${limpo(a.nome)} (${limpo(a.url)}).`);
+  } catch (e) { log(`[Transmitir] A TV ${limpo(a.nome)} não ficou guardada: ${limpo(e.message)}`); }
 }
 /** Junta uma TV pelo IP. A mesma TV (mesmo UDN) fica uma só vez, venha da procura ou do IP. */
 async function adicionarTv(ip, url) {
@@ -342,6 +389,7 @@ function removerTv(id) {
   return listaAparelhos();
 }
 
+let ditoAntes = { quando: 0, linhas: new Set() }; // com o menu aberto a procura repete-se: só vai para o registo o que mudou
 /** Procura aparelhos durante [ms] (mDNS e SSDP em todas as placas de rede) e verifica as TVs guardadas. */
 function procurar(ms = 3500) {
   if (procura) return procura;
@@ -352,9 +400,11 @@ function procurar(ms = 3500) {
     const agora = Date.now();
     const placas = interfacesIPv4();
     const minhas = new Set(placas.map((p) => p.endereco));
-    const dizer = (t) => { if (!jaDito.has(t)) { jaDito.add(t); log('[Transmitir] ' + t); } }; // cada linha uma vez por procura
+    const antes = agora - ditoAntes.quando < 30000 ? ditoAntes.linhas : new Set();
+    const dizer = (t) => { if (!jaDito.has(t)) { jaDito.add(t); if (!antes.has(t)) log('[Transmitir] ' + t); } }; // cada linha uma vez por procura
     dizer('A procurar em: ' + (placas.map((p) => `${p.nome} ${p.endereco}`).join(', ') || 'nenhuma placa de rede ligada') + '.');
-    const pedidosDesc = tvs.map((tv) => verificarTv(tv).catch(() => {}));
+    const verificacoes = new Map(tvs.map((tv) => [tv.id, verificarTv(tv, dizer).catch(() => null)]));
+    const pedidosDesc = [...verificacoes.values()];
     const fechar = () => { for (const s of sockets) { try { s.close(); } catch {} } };
     const aoCast = (msg, rinfo) => {
       if (minhas.has(rinfo.address)) return; // a nossa própria pergunta
@@ -366,15 +416,20 @@ function procurar(ms = 3500) {
     const aoSsdp = (msg, rinfo) => {
       const loc = /^location:\s*(\S+)/im.exec(msg.toString('utf8'));
       if (!loc) { dizer(`${rinfo.address} respondeu (DLNA) sem o endereço da descrição: ignorado.`); return; }
-      if (locaisVistos.has(loc[1])) return;
-      locaisVistos.add(loc[1]);
       const url = loc[1];
-      pedidosDesc.push(lerAparelhoEm(url).then((a) => {
+      if (!anuncioDoProprio(url, rinfo.address)) { dizer(`${rinfo.address} respondeu (DLNA) com um endereço que não é o dele (${limpo(url)}): ignorado.`); return; }
+      if (locaisVistos.has(url)) return;
+      locaisVistos.add(url);
+      pedidosDesc.push(lerTv(rinfo.address, url).then(async (a) => {
+        // O UDN é público, qualquer aparelho o pode copiar: enquanto a TV guardada responder no endereço dela, é essa
+        const guardada = await verificacoes.get(a.id);
+        const ja = guardada || aparelhos.get(a.id);
+        if (ja && ja.url !== a.url && (guardada || ja.visto >= agora)) { dizer(`${rinfo.address} respondeu (DLNA) com a identificação de ${limpo(ja.nome)}, que já respondeu em ${ja.ip}: ignorado.`); return; }
         registar(a);
         dizer(`${rinfo.address} respondeu (DLNA): ${limpo(a.nome)} em ${limpo(url)}.`);
         // A TV guardada mudou de IP (o router deu-lhe outro): fica com o novo
         const tv = tvs.find((t) => t.id === a.id);
-        if (tv && tv.ip !== a.ip && ipPrivado(a.ip)) guardarTvs(tvs.map((t) => (t === tv ? resumoTv(a, url) : t)));
+        if (tv && tv.url !== a.url && ipPrivado(a.ip)) guardarTvs(tvs.map((t) => (t === tv ? resumoTv(a, url) : t)));
       }).catch((e) => dizer(`${rinfo.address} respondeu (DLNA), mas foi recusado: ${limpo(e.message)}`)));
     };
     const pergunta = perguntaMdns('_googlecast._tcp.local');
@@ -414,6 +469,7 @@ function procurar(ms = 3500) {
       procura = null;
       const lista = listaAparelhos();
       dizer(`Procura terminada: ${lista.filter((a) => !a.semResposta).length} aparelho(s).`);
+      ditoAntes = { quando: Date.now(), linhas: jaDito };
       resolve(lista);
     }, ms);
   });
@@ -424,8 +480,8 @@ function listaAparelhos() {
   for (const [id, a] of aparelhos) todos.set(id, a);
   return [...todos.values()]
     .map(({ id, tipo, nome, modelo, video, audio }) => Object.assign({ id, tipo: tipo || 'dlna', nome, modelo, video, audio: audio !== false },
-      tvs.some((t) => t.id === id) ? { guardada: true, semResposta: falhasTv.get(id) || '' } : {}))
-    .sort((a, b) => a.nome.localeCompare(b.nome, 'pt'));
+      tvs.some((t) => t.id === id) ? { guardada: true, semResposta: (falhasTv.get(id) || {}).message || '', outroAparelho: !!(falhasTv.get(id) || {}).outroAparelho } : {}))
+    .sort((a, b) => !!a.semResposta - !!b.semResposta || a.nome.localeCompare(b.nome, 'pt'));
 }
 
 // ------------------------------------------------------------------ Google Cast (castv2)
@@ -1150,7 +1206,7 @@ async function prepararTampao(s, duracao) {
   fecharTampao();
   try {
     const fonte = s.fonte;
-    const tp = await new Tampao({ origem: fonte.origem, pasta: path.join(os.tmpdir(), 'teldra-tv'), log }).iniciar();
+    const tp = await new Tampao({ origem: fonte.origem, pasta: pastaTampao || path.join(os.tmpdir(), 'teldra-tv'), log }).iniciar();
     if (sessao !== s || s.fonte !== fonte) { tp.fechar(); return null; } // parou ou mudou de vídeo entretanto
     tampaoAtivo = { origem: fonte.origem, id: crypto.randomBytes(10).toString('hex'), tampao: tp };
   } catch (e) { log(`[Transmitir] Sem leitura antecipada: ${e.message}`); return null; }
@@ -1322,9 +1378,10 @@ function darPorPerdida(s, erro) {
  *  fonte: { origem: URL local sem token (bilhete do painel), nome, caminho, legendaVtt?: async () => texto, capa?: URL local }
  */
 async function iniciar({ aparelhoId, tipo, fonte, inicio = 0, faixaAudio = 0, titulo, artista, album, estilo }) {
-  // TV guardada que ainda não respondeu desde que o Teldra abriu: verifica-a agora
-  const tv = tvs.find((t) => t.id === aparelhoId);
-  const aparelho = aparelhos.get(aparelhoId) || (tv && await verificarTv(tv));
+  let aparelho = aparelhos.get(aparelhoId) || tvs.find((t) => t.id === aparelhoId);
+  // Confirma que é mesmo esta TV, menos quando a transmissão para ela já está ligada
+  const ligada = sessao && sessao.aparelho.id === aparelhoId && !sessao.cliente.fechado && !sessao.fechadoEm;
+  if (aparelho && aparelho.url && !ligada) aparelho = await confirmarTv(aparelhoId);
   if (!aparelho) throw new Error('Aparelho não encontrado. Procura de novo.');
   if (!['video', 'audio', 'imagem'].includes(tipo)) throw new Error('Tipo de ficheiro que não se transmite.');
   await iniciarServidorLan();
@@ -1374,6 +1431,7 @@ async function iniciar({ aparelhoId, tipo, fonte, inicio = 0, faixaAudio = 0, ti
     clearInterval(vigiaCarga);
     vigiaCarga = setInterval(vigiarCarga, 1000);
     await carregarNoAparelho(s, inicio, base);
+    if (atual()) lembrarTv(s.aparelho);
     if (atual()) log(`[Transmitir] ${s.titulo} → ${aparelho.nome} (${aparelho.tipo}${d.convertido ? ', convertido para ' + d.convertido : ''}).`);
   };
   try {
@@ -1736,5 +1794,5 @@ process.on('exit', () => { fecharTampao(); for (const b of bilhetes.values()) if
 module.exports = {
   configurar, procurar, listaAparelhos, adicionarTv, removerTv, iniciar, comando, trocarLegenda, parar, estado, desligar,
   // para os testes
-  _interno: { mimeParaTv, SessaoDlna, SEM_ARRANCAR_MS, AVISO_AUTORIZAR_MS, ipPrivado, enderecoDescricao, lerTv, falhasTv, vigiarCarga, vigiarLegenda, sessaoAtual: () => sessao, tampaoAtual: () => tampaoAtivo, faixaDaPosicao, POSICOES_LEGENDA, estiloCast, corCast, vttComPosicao, perguntaMdns, lerRespostaDns, aparelhosCastDe, aparelhoDlnaDe, codificarMensagem, descodificarMensagem, didl, vttParaSrt, deslocar, juntarVtt, tempoUpnp, lerTempoUpnp, enderecoLocalPara, decidir, aparelhos, tratarPedidoLan, novoBilhete, iniciarServidorLan, bilhetes },
+  _interno: { httpTexto, mimeParaTv, SessaoDlna, SEM_ARRANCAR_MS, AVISO_AUTORIZAR_MS, ipPrivado, enderecoDescricao, lerTv, falhasTv, vigiarCarga, vigiarLegenda, sessaoAtual: () => sessao, tampaoAtual: () => tampaoAtivo, faixaDaPosicao, POSICOES_LEGENDA, estiloCast, corCast, vttComPosicao, perguntaMdns, lerRespostaDns, aparelhosCastDe, aparelhoDlnaDe, codificarMensagem, descodificarMensagem, didl, vttParaSrt, deslocar, juntarVtt, tempoUpnp, lerTempoUpnp, enderecoLocalPara, decidir, aparelhos, tratarPedidoLan, novoBilhete, iniciarServidorLan, bilhetes },
 };

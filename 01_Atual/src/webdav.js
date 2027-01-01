@@ -117,12 +117,13 @@ function linkDriveDe(n, origem) {
 }
 
 class DriveServer {
-  constructor({ index, storage, ponte, gdrive, tmpDir, token, log, onActivity, ganchos, metaInfo, onSync, ctrl }) {
+  constructor({ index, storage, ponte, gdrive, tmpDir, previasDir, token, log, onActivity, ganchos, metaInfo, onSync, ctrl }) {
     this.index = index;
     this.storage = storage || null;
     this.ponte = ponte || null;
     this.gdrive = gdrive || null;
     this.tmpDir = tmpDir;
+    this.previasDir = previasDir || path.join(tmpDir, '..', 'previas');
     this.token = token || null;
     this.log = log || (() => {});
     this.onActivity = onActivity || (() => {});
@@ -1203,7 +1204,7 @@ class DriveServer {
           atraso: desvio,
           extrair: (sinal) => extrairFaixaEmbutidaVtt({
             videoUrl: origem, authHeader: '', subIndex: indice, offsetSec: 0, sinal, tempoMax: 0, rotulo: 'tv',
-            cacheKey: `${node.path}:${node.size || 0}:${node.mtime || 0}`, cacheDir: path.join(this.tmpDir, '..', 'previas'),
+            cacheKey: `${node.path}:${node.size || 0}:${node.mtime || 0}`, cacheDir: this.previasDir,
           }),
         };
       }
@@ -1474,6 +1475,7 @@ class DriveServer {
         '/_api/janela/abrir': 'janelaAbrir',
         '/_api/janela/fechar': 'janelaFechar',
         '/_api/servidor/reiniciar': 'servidorReiniciar',
+        '/_api/cache/pasta': 'cachePastaMudar',
         '/_api/atualizacoes/procurar': 'atualizacoesProcurar',
         '/_api/atualizacoes/responder': 'atualizacoesResponder',
         '/_api/atualizacoes/cancelar': 'atualizacoesCancelar',
@@ -2044,7 +2046,7 @@ class DriveServer {
         startSec,
         durSec,
         cacheKey,
-        cacheDir: path.join(this.tmpDir, '..', 'previas'),
+        cacheDir: this.previasDir,
         // parcial=1: cada fala segue para o leitor mal é lida, sem esperar pelo resto do bocado
         aoLer: u.searchParams.get('parcial') === '1' ? (texto) => {
           if (ac.signal.aborted) return;

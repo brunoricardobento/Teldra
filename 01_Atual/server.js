@@ -143,6 +143,7 @@ const EXT_MEDIA_SISTEMA = /\.(mp4|m4v|mkv|webm|avi|mov|wmv|flv|mpg|mpeg|ts|m2ts|
 const { listarLetrasWindows, estadoArranqueAutomatico, definirArranqueAutomatico } = require('./src/system-settings');
 const { migrarArranqueAntigo, traduzirPontoAntigo } = require('./src/migracao-nome');
 const { normalizarConfigCache, limparTempOrfaos, estatisticasCache, limparTudoCache, apagarMiniaturas, pendentesRclone, descartarPendentes } = require('./src/cache-manager');
+const pastaCache = require('./src/pasta-cache');
 const { obscureToken, revealToken } = require('./src/gdrive');
 
 // A chave da API do Telegram (api_id/api_hash) vive na pasta de dados (config.json), para sobreviver a
@@ -261,7 +262,18 @@ async function iniciarServidor(cfg, opts) {
   const tokenReinicio = process.env.TELDRA_TOKEN_REINICIO || '';
   delete process.env.TELDRA_TOKEN_REINICIO;
   // Limpeza automática de temporários órfãos no arranque (evita acumulação em disco!)
-  const tmpDir = path.join(DIR, 'temp');
+  // Onde ficam a cache dos discos, os temporários e a leitura antecipada da TV: a pasta do costume, ou a que o
+  // utilizador escolheu (src/pasta-cache.js). Decide-se aqui, uma vez por arranque.
+  const locais = await pastaCache.resolverComEspera(DIR, cfg.pastaCache, { log: (m) => log(m) });
+  if (locais.falta) log(`[Cache] A pasta da cache escolhida não está acessível (${locais.falta}): nesta sessão uso a do costume.`);
+  else if (locais.pasta) log(`[Cache] Pasta da cache: ${locais.pasta}`);
+  if (locais.pasta) { limparTempOrfaos(locais.tv, 0); transmitir.configurar({ pastaTampao: locais.tv }); }
+  const locaisCache = () => ({ ...locais, antigas: pastaCache.cachesAntigas(DIR, cfg.pastaCache, locais) });
+  /** O disco da cache foi desligado a meio da sessão? Diz-se antes de montar, em vez de criar a pasta noutro sítio. */
+  function exigirPastaCache() {
+    if (locais.pasta && !pastaCache.disponivel(locais.pasta, (cfg.pastaCache || {}).id)) throw new Error('A pasta da cache não está acessível. Liga o disco onde ela está, ou reinicia o Teldra para usar a do costume.');
+  }
+  const tmpDir = locais.temp;
   const orfaos = limparTempOrfaos(tmpDir, 0);
   try { migrarArranqueAntigo(definirArranqueAutomatico, (m) => log(m)); } catch {}
   if (orfaos.removidos > 0) {
@@ -479,7 +491,9 @@ async function iniciarServidor(cfg, opts) {
       throw new Error(`O ponto de montagem "${alvo}" já está em uso pela outra unidade virtual (${outroTipo === 'gdrive' ? 'Google Drive' : 'Telegram'}). Escolha outra letra/pasta.`);
     }
     const isGd = alvoTipo === 'gdrive';
+    exigirPastaCache();
     const m = await montarComRclone({
+      cacheRaiz: locais.cache,
       porta: server.port,
       token: server.token,
       ponto: alvo,
@@ -819,7 +833,7 @@ async function iniciarServidor(cfg, opts) {
     });
     const idx = base ? base.index : new IndexStore(path.join(DIR, `indice-${d.id}.json`));
     const srv = new DriveServer({
-      index: idx, storage: tg, ponte: p, gdrive: null, tmpDir,
+      index: idx, storage: tg, ponte: p, gdrive: null, tmpDir, previasDir: path.join(DIR, 'previas'),
       token: crypto.randomBytes(24).toString('hex'),
       log: (...m) => log(...m), onActivity: () => {},
       metaInfo: { account: metaInfo.account, mount: '', mounts: { telegram: '', gdrive: '' }, syncPaused: false },
@@ -832,7 +846,9 @@ async function iniciarServidor(cfg, opts) {
     // Linux: ~/<nome do disco> (o Nemo mostra o nome da pasta). Windows: a letra pedida ou a última usada.
     const pontoFinal = ehPontoAutoLinux(pedido) ? pontoAutoLinux(d.nome || d.title, 'Telegram') : (pedido || undefined);
     try {
+      exigirPastaCache();
       x.mount = await montarComRclone({
+        cacheRaiz: locais.cache,
         porta: srv.port,
         token: srv.token,
         ponto: pontoFinal,
@@ -927,7 +943,7 @@ async function iniciarServidor(cfg, opts) {
       p.aplicar(idx, '/');
     }
     const srv = new DriveServer({
-      index: idx, storage: tg, ponte: p, gdrive: null, tmpDir,
+      index: idx, storage: tg, ponte: p, gdrive: null, tmpDir, previasDir: path.join(DIR, 'previas'),
       token: server ? server.token : null,
       log: (...m) => log(...m), onActivity: () => {},
       metaInfo: { account: metaInfo.account, mount: '', mounts: { telegram: '', gdrive: '' }, syncPaused: false },
@@ -2746,7 +2762,7 @@ async function iniciarServidor(cfg, opts) {
   // reterPendentes) and the panel asks «Enviar agora» / «Descartar» until the user decides (Bruno, 18/12).
   let pendCache = { em: 0, lista: [] };
   function pendentesAgora(forcar = false) {
-    if (forcar || Date.now() - pendCache.em > 15000) pendCache = { em: Date.now(), lista: pendentesRclone(DIR) };
+    if (forcar || Date.now() - pendCache.em > 15000) pendCache = { em: Date.now(), lista: pendentesRclone(DIR, locaisCache()) };
     return pendCache.lista;
   }
   function discoDoPendente(sub) {
@@ -2832,6 +2848,13 @@ async function iniciarServidor(cfg, opts) {
     },
   };
 
+  /** Para o painel: a pasta em uso, a escolhida, e se falta reiniciar ou ligar o disco. */
+  function estadoPastaCache() {
+    const escolhida = pastaCache.normalizar(cfg.pastaCache).pasta;
+    const emUso = locais.pasta || DIR;
+    return { emUso, padrao: DIR, escolhida, falta: locais.falta && locais.falta === escolhida ? escolhida : '', reiniciar: escolhida !== (locais.falta || locais.pasta), livre: pastaCache.espacoLivre(emUso) };
+  }
+
   const ctrl = {
     ...ctrlCanais,
     ...ctrlJanela,
@@ -2913,7 +2936,7 @@ async function iniciarServidor(cfg, opts) {
             ? [process.env['ProgramFiles(x86)'], process.env.ProgramFiles].filter(Boolean).some((p) => fs.existsSync(path.join(p, 'WinFsp', 'bin', 'winfsp-x64.dll')))
             : null,
         },
-        cache: { ...estatisticasCache(DIR, cfg.cache), pendentes: ctrlPendentes.pendentesResumo() },
+        cache: { ...estatisticasCache(DIR, cfg.cache, locaisCache()), pendentes: ctrlPendentes.pendentesResumo(), pasta: estadoPastaCache() },
         telegramRate: tg ? tg.rateInfo() : normalizarRate(cfg.telegram),
         proxy: estadoProxy(),
       };
@@ -3096,7 +3119,26 @@ async function iniciarServidor(cfg, opts) {
     },
 
     // ---- Cache ----
-    getCache() { return { ...estatisticasCache(DIR, cfg.cache), pendentes: ctrlPendentes.pendentesResumo() }; },
+    getCache() { return { ...estatisticasCache(DIR, cfg.cache, locaisCache()), pendentes: ctrlPendentes.pendentesResumo(), pasta: estadoPastaCache() }; },
+    /** Definições > Cache > Pasta da cache: guarda a escolha ({ pasta }) ou volta à do costume ({ padrao: true }).
+     *  Só vale no arranque seguinte; nada se move nem se apaga agora. */
+    async cachePastaMudar(body = {}) {
+      if (body.padrao) cfg.pastaCache = pastaCache.voltarAoPadrao(cfg.pastaCache);
+      else {
+        cfg.pastaCache = pastaCache.escolher(body.pasta, {
+          dadosDir: DIR, cfgPasta: cfg.pastaCache,
+          pontos: [
+            ...['telegram', 'gdrive'].flatMap((k) => [montagens[k] && montagens[k].ponto, pontoConfigurado(k)]),
+            ...pontosExtras(), ...Object.values(cfg.canaisMontados || {}), ...Object.values(cfg.canaisUltimoPonto || {}),
+          ].filter((p) => p && typeof p === 'string' && p !== 'auto').map(expandirCasa),
+          sincronizadas: ((server.sincronizacao && server.sincronizacao.dados.pares) || []).map((p) => p.local),
+        });
+      }
+      gravarConfig(cfg);
+      const e = estadoPastaCache();
+      log(`[Cache] Pasta da cache: ${e.escolhida || 'a do costume'}${e.reiniciar ? ' (a partir do próximo arranque)' : ''}.`);
+      return this.getCache();
+    },
     async updateCacheSettings(body) {
       const novo = normalizarConfigCache({ ...(cfg.cache || {}), ...(body || {}) });
       const mudouVfs = (cfg.cache?.vfsMaxSize !== novo.vfsMaxSize) || (cfg.cache?.vfsMaxAge !== novo.vfsMaxAge);
@@ -3123,12 +3165,12 @@ async function iniciarServidor(cfg, opts) {
     },
     // Não toca nas miniaturas (dados/miniaturas): essas só saem com clearMiniaturas().
     async clearCache() {
-      return await limparTudoCache(DIR, tg?.previas || null, cfg.cache);
+      return await limparTudoCache(DIR, tg?.previas || null, cfg.cache, locaisCache());
     },
     clearMiniaturas() {
       const r = apagarMiniaturas(DIR);
       log(`[Cache] Miniaturas apagadas pelo utilizador: ${r.removidos} ficheiro(s), ${(r.bytes / 1024 / 1024).toFixed(1)} MB.`);
-      return { ok: true, freedBytes: r.bytes, removidos: r.removidos, cache: estatisticasCache(DIR, cfg.cache) };
+      return { ok: true, freedBytes: r.bytes, removidos: r.removidos, cache: estatisticasCache(DIR, cfg.cache, locaisCache()) };
     },
 
     // ---- Telegram Auth ----
@@ -3349,6 +3391,7 @@ async function iniciarServidor(cfg, opts) {
     ponte: null,
     gdrive: null,
     tmpDir,
+    previasDir: path.join(DIR, 'previas'),
     token: /^[0-9a-f]{48}$/.test(tokenReinicio) ? tokenReinicio : crypto.randomBytes(24).toString('hex'),
     log: (...m) => log(...m),
     onActivity: () => {},
@@ -3436,6 +3479,11 @@ async function iniciarServidor(cfg, opts) {
   atualizarServidorJson();
   // Só depois de ter a porta (é a única instância): letras que uma sessão anterior deixou penduradas.
   try { limparMontagensOrfas(DIR, log); } catch {}
+  // Depois de uma mudança de pasta da cache: liberta a anterior, menos os envios por acabar.
+  try {
+    const ficam = pastaCache.limparAntigas(DIR, cfg.pastaCache, locais, (m) => log(m));
+    if (cfg.pastaCache && ficam.length !== (cfg.pastaCache.anteriores || []).length) { cfg.pastaCache = { ...cfg.pastaCache, anteriores: ficam }; gravarConfig(cfg); }
+  } catch (e) { log('[Cache] Limpeza da pasta anterior:', e.message); }
 
   if (!opts.semMontar) {
     // «--montar auto» (o que os lançadores passam) segue a memória/caixa de cada disco;
@@ -3713,7 +3761,7 @@ if (require.main === module) {
       console.log('Telegram:', cfg.session ? 'sessão guardada' : 'não ligado');
       const gd = new PonteGoogleDrive({ dadosDir: DIR });
       console.log('Google Drive:', gd.estaConectado() ? `ligado (${gd.auth.email})` : 'não ligado');
-      console.log('Cache atual:', (estatisticasCache(DIR, cfg.cache).totalBytes / 1024 / 1024).toFixed(1), 'MB');
+      console.log('Cache atual:', (estatisticasCache(DIR, cfg.cache, pastaCache.resolver(DIR, cfg.pastaCache)).totalBytes / 1024 / 1024).toFixed(1), 'MB');
       console.log('Arranque automático:', estadoArranqueAutomatico() ? 'Ligado' : 'Desligado');
       try {
         const s = JSON.parse(fs.readFileSync(ARQ_SERVIDOR, 'utf8'));

@@ -3,6 +3,8 @@
  * Gestor de cache e espaço local em disco (`dados/cache`, `dados/previas`, `dados/temp`).
  * - Limpa ficheiros temporários órfãos no arranque (evita acumulação após falhas/reinícios).
  * - Mede espaço real ocupado em cada pasta e permite limpeza com 1 clique.
+ * `cache` e `temp` podem estar noutra pasta, escolhida pelo utilizador (src/pasta-cache.js): quem chama passa
+ * `locais` = { cache, temp, antigas: [caches fora de uso onde pode haver envios por acabar] }.
  * As miniaturas (`dados/miniaturas`) têm regras próprias: por omissão nunca se apagam sozinhas
  * (miniaturasMaxMb 0 = sem limite) e o «Limpar Cache Agora» não lhes toca. Só apagarMiniaturas()
  * (botão «Apagar miniaturas») as remove, porque refazê-las obriga a ler outra vez o Telegram.
@@ -86,12 +88,14 @@ function basesRclone(cacheDir) {
  * Clears the READING cache of rclone (`vfs` and `vfsMeta` of every disk), skipping files in use.
  * Files still waiting to be uploaded (Dirty, and the ones held from a previous session) are not touched:
  * they are the user's own files on their way, not a copy (Bruno, 18/12).
+ * soConfirmados: only files whose meta says they are already sent (a file without readable meta stays).
  */
-function limparCacheRclone(cacheDir) {
+function limparCacheRclone(cacheDir, { soConfirmados = false } = {}) {
   let removidos = 0, bytes = 0;
   for (const base of basesRclone(cacheDir)) {
     const sujos = new Set();
     for (const f of sujosEm(base)) { sujos.add(path.resolve(f.dados)); sujos.add(path.resolve(f.meta)); }
+    const enviados = soConfirmados ? enviadosEm(base) : null;
     for (const sub of ['vfs', 'vfsMeta']) {
       const dir = path.join(base, sub);
       if (!fs.existsSync(dir)) continue;
@@ -103,7 +107,7 @@ function limparCacheRclone(cacheDir) {
           if (e.isDirectory()) {
             walkClean(p);
             try { if (!fs.readdirSync(p).length) fs.rmdirSync(p); } catch {}
-          } else if (!sujos.has(path.resolve(p))) {
+          } else if (!sujos.has(path.resolve(p)) && (!enviados || enviados.has(path.resolve(p)))) {
             try {
               const sz = fs.statSync(p).size;
               fs.unlinkSync(p);
@@ -138,25 +142,40 @@ function porEnviarRclone(cacheDir) {
  * [{ sub: 'telegram' | 'gdrive' | 'telegram-<id>', bytes, ficheiros: [{ rel, bytes, dados, meta }] }].
  * `rel` is the path inside the disk (as on T:), `dados`/`meta` the cache files.
  */
-function pendentesRclone(dadosDir) {
-  const raiz = path.join(dadosDir, 'cache');
-  let subs = [];
-  try { subs = fs.readdirSync(raiz, { withFileTypes: true }).filter((d) => d.isDirectory() && /^(telegram|gdrive)(-[\w-]+)?$/.test(d.name)).map((d) => d.name); } catch { return []; }
-  const out = [];
-  for (const sub of subs) {
-    const ficheiros = [];
-    // In rclone's own folders (disk not mounted since) and the ones the Teldra held back on mounting.
-    for (const [base, retido] of [[path.join(raiz, sub), false], [path.join(raiz, sub, RETIDOS), true]]) {
-      for (const f of sujosEm(base)) ficheiros.push({ ...f, retido });
+function pendentesRclone(dadosDir, locais) {
+  const porSub = new Map();
+  // Cache folders no longer in use come first (older files): no disk is mounted on them, so all theirs are held.
+  const raizes = [...((locais && locais.antigas) || []).map((r) => [r, true]), [cacheDe(dadosDir, locais), false]];
+  for (const [raiz, antiga] of raizes) {
+    let subs = [];
+    try { subs = fs.readdirSync(raiz, { withFileTypes: true }).filter((d) => d.isDirectory() && /^(telegram|gdrive)(-[\w-]+)?$/.test(d.name)).map((d) => d.name); } catch { continue; }
+    for (const sub of subs) {
+      // In rclone's own folders (disk not mounted since) and the ones the Teldra held back on mounting.
+      for (const [base, retido] of [[path.join(raiz, sub), antiga], [path.join(raiz, sub, RETIDOS), true]]) {
+        for (const f of sujosEm(base)) {
+          if (!porSub.has(sub)) porSub.set(sub, []);
+          porSub.get(sub).push({ ...f, retido });
+        }
+      }
     }
-    if (ficheiros.length) out.push({ sub, bytes: ficheiros.reduce((t, f) => t + f.bytes, 0), ficheiros });
   }
-  return out;
+  return [...porSub].map(([sub, ficheiros]) => ({ sub, bytes: ficheiros.reduce((t, f) => t + f.bytes, 0), ficheiros }));
 }
+const cacheDe = (dadosDir, locais) => (locais && locais.cache) || path.join(dadosDir, 'cache');
+const tempDe = (dadosDir, locais) => (locais && locais.temp) || path.join(dadosDir, 'temp');
 
 const RETIDOS = 'teldra-held';
-/** Dirty files under <base>/vfsMeta/<remote>/…: [{ rel, bytes, meta, dados, remoto, metaRel }]. */
+/** Files (data and meta) under <base> whose meta can be read and says they are not waiting to be sent. */
+function enviadosEm(base) {
+  const out = new Set();
+  for (const f of metasEm(base)) if (!f.sujo) { out.add(path.resolve(f.dados)); out.add(path.resolve(f.meta)); }
+  return out;
+}
+/** Dirty files under <base>/vfsMeta/<remote>/…: [{ rel, bytes, meta, dados, remoto }]. */
 function sujosEm(base) {
+  return metasEm(base).filter((f) => f.sujo).map(({ sujo, ...f }) => f);
+}
+function metasEm(base) {
   const metaRaiz = path.join(base, 'vfsMeta');
   let remotos = [];
   try { remotos = fs.readdirSync(metaRaiz, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name); } catch { return []; }
@@ -171,7 +190,7 @@ function sujosEm(base) {
         if (e.isDirectory()) { andar(p, r); continue; }
         try {
           const j = JSON.parse(fs.readFileSync(p, 'utf8'));
-          if (j && j.Dirty) out.push({ rel: r, bytes: Number(j.Size) || 0, meta: p, dados: path.join(base, 'vfs', remoto, ...r.split('/').filter(Boolean)), remoto });
+          if (j && typeof j === 'object') out.push({ sujo: !!j.Dirty, rel: r, bytes: Number(j.Size) || 0, meta: p, dados: path.join(base, 'vfs', remoto, ...r.split('/').filter(Boolean)), remoto });
         } catch {}
       }
     };
@@ -217,11 +236,17 @@ function descartarPendentes(ficheiros) {
   return bytes;
 }
 
-function estatisticasCache(dadosDir, cacheCfg) {
-  const vfs = medirPasta(path.join(dadosDir, 'cache'));
-  const porEnviar = porEnviarRclone(path.join(dadosDir, 'cache'));
+function estatisticasCache(dadosDir, cacheCfg, locais) {
+  const vfs = medirPasta(cacheDe(dadosDir, locais));
+  const porEnviar = porEnviarRclone(cacheDe(dadosDir, locais));
+  // Unfinished uploads left in a cache folder no longer in use (the user changed it): they count as uploads.
+  for (const r of (locais && locais.antigas) || []) {
+    const a = porEnviarRclone(r);
+    porEnviar.bytes += a.bytes; porEnviar.ficheiros += a.ficheiros;
+    vfs.bytes += a.bytes; vfs.files += a.ficheiros;
+  }
   const previas = medirPasta(path.join(dadosDir, 'previas'));
-  const temp = medirPasta(path.join(dadosDir, 'temp'));
+  const temp = medirPasta(tempDe(dadosDir, locais));
   const mini = medirPasta(path.join(dadosDir, 'miniaturas'));
   return {
     miniaturasBytes: mini.bytes, // à parte: não conta no total da cache nem se limpa com ela
@@ -244,16 +269,16 @@ function estatisticasCache(dadosDir, cacheCfg) {
   };
 }
 
-async function limparTudoCache(dadosDir, previasInst, cacheCfg) {
-  const antes = estatisticasCache(dadosDir, cacheCfg);
+async function limparTudoCache(dadosDir, previasInst, cacheCfg, locais) {
+  const antes = estatisticasCache(dadosDir, cacheCfg, locais);
   if (previasInst && typeof previasInst.limpar === 'function') {
     await previasInst.limpar().catch(() => {});
   } else {
     limparTempOrfaos(path.join(dadosDir, 'previas'), 0);
   }
   // dados/temp holds uploads on their way: not touched here (orphans go at each start).
-  limparCacheRclone(path.join(dadosDir, 'cache'));
-  const depois = estatisticasCache(dadosDir, cacheCfg);
+  limparCacheRclone(cacheDe(dadosDir, locais));
+  const depois = estatisticasCache(dadosDir, cacheCfg, locais);
   return {
     freedBytes: Math.max(0, antes.leituraBytes - depois.leituraBytes),
     before: antes,
