@@ -1,0 +1,41 @@
+name: Compare (temporary)
+on:
+  push:
+    branches: [claude/project-thread-iy1s9j]
+    paths: [.github/workflows/compare-tmp.yml]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - run: |
+          foreach ($v in '3.17.0', '3.17.1-beta1') {
+            gh release download "v$v" --pattern "Teldra-Setup-$v.exe" --pattern "Teldra-Setup-$v-light.exe" --dir dl
+            foreach ($k in '', '-light') {
+              $d = "C:\cmp\$v$k"
+              $p = Start-Process (Resolve-Path "dl\Teldra-Setup-$v$k.exe") -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$d" -Wait -PassThru
+              "installed $v$k code $($p.ExitCode) files $((Get-ChildItem $d -Recurse -File -Force).Count)"
+            }
+          }
+          function Tree($d) { $h = @{}; Get-ChildItem $d -Recurse -File -Force | ForEach-Object { $h[$_.FullName.Substring($d.Length)] = (Get-FileHash $_.FullName).Hash }; $h }
+          foreach ($k in '', '-light') {
+            "== compare$k"
+            $a = Tree "C:\cmp\3.17.0$k"; $b = Tree "C:\cmp\3.17.1-beta1$k"
+            foreach ($f in ($a.Keys + $b.Keys | Sort-Object -Unique)) {
+              if (-not $b[$f]) { "only 3.17.0: $f" } elseif (-not $a[$f]) { "only beta: $f" } elseif ($a[$f] -ne $b[$f]) { "differs: $f" }
+            }
+          }
+      - name: Defender
+        continue-on-error: true
+        run: |
+          $m = Get-ChildItem 'C:\ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe', 'C:\Program Files\Windows Defender\MpCmdRun.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          & $m.FullName -SignatureUpdate | Select-Object -Last 2
+          foreach ($p in (Resolve-Path dl).Path, 'C:\cmp\3.17.1-beta1', 'C:\cmp\3.17.1-beta1-light') { "scan $p"; & $m.FullName -Scan -ScanType 3 -File $p -DisableRemediation; "code $LASTEXITCODE" }
+          exit 0
